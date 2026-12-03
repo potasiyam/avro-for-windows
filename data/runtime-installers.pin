@@ -1,0 +1,4 @@
+# Pinned runtime installers for the Burn setup bundle (see tools/fetch-runtime-installers.ps1).
+# name|url|sha256
+windowsappruntimeinstall-x64.exe|https://aka.ms/windowsappsdk/1.8/1.8.260921001/windowsappruntimeinstall-x64.exe|7c092e85fc1e3e7cb2bd7d549aaab03caf924131f15d9b20b1855457a98205aa
+windowsappruntimeinstall-arm64.exe|https://aka.ms/windowsappsdk/1.8/1.8.260921001/windowsappruntimeinstall-arm64.exe|03f25794a74f0881ddfc4a7c35082db1ba5a5a4d91b1fa755ac916eca880771f

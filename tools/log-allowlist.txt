@@ -1,0 +1,221 @@
+# Allowlisted log format strings (issue #66, criterion 1) - lines starting
+# with ### are comments. The CI log-gate (tools/log-gate.ps1) fails on any
+# alog!/probe( format string NOT listed here. Every entry was hand-audited
+# to carry only counts, HRESULT codes, timings, paths, VK/HKL/flag values
+# and static labels - NEVER search queries, composition, or candidate text.
+# Regenerate with -Update, but REVIEW the diff: the gate is only as good
+# as the audit behind this file.
+{}: committing word
+{}: no context, word state dropped
+{tag}: hkl=0x{:X}
+a11y: IME_CHANGE
+a11y: UIA ElementSelected({index})
+a11y: UIA Menu{}
+a11y: UIA pending selection superseded by key
+a11y: UIA Select({})
+activation sink: advised on profiles object
+activation sink: advised on thread mgr (in-thread)
+activation sink: CoCreateInstance failed: {e}
+activation sink: CoInitializeEx failed 0x{:08X}
+activation sink: no channel advised — badge falls back to fg-hook
+activation sink: profiles AdviseSink failed: {e}
+activation sink: profiles CoCreateInstance failed: {e}
+activation sink: profiles ITfSource QI failed
+activation sink: profiles UnadviseSink failed: {e}
+activation sink: thread mgr activated, client={client}
+activation sink: ThreadMgr Activate failed: {e} — continuing
+activation sink: thread-mgr AdviseSink failed: {e}
+activation sink: thread-mgr ITfSource QI failed: {e}
+activation sink: thread-mgr UnadviseSink failed: {e}
+activation sink: unadvised
+badge: announced activate tid={tid}
+badge: announced deactivate tid={tid}
+badge: PostMessageW failed for hwnd=0x{hwnd:X}: {e}
+badge: published hwnd=0x{hwnd:X} not alive — announce dropped
+cand: first show cloak_hr={:?} cloak={cloak}
+candidate window created
+candidate window destroyed
+caret anchor [{}] (GetTextExt): {:?}
+composition terminated by host; engine reset
+deactivate: keystroke-mgr cast failed: {err}
+deactivate: thread-mgr ITfSource cast failed: {err}
+deactivate: UnadviseKeyEventSink failed: {err}
+deactivate: UnadviseSink({cookie}) failed: {err}
+DllRegisterServer: begin
+DllRegisterServer: module path resolved: {dll_path}
+DllRegisterServer: profile bn-BD (0x0845) registered
+DllRegisterServer: profile bn-IN (0x0445) registered
+DllRegisterServer: profile en-US (0x0409) registered
+DllRegisterServer: TSF sees bn-BD profile immediately: {visible}
+DoEditSession Cancel (empty)
+DoEditSession Commit
+DoEditSession PredictSelect({idx})
+EndComposition (cancel) failed: {e}
+EndComposition failed: {e}
+host badge: {}
+host badge: ChangeWindowMessageFilterEx failed: {e}
+host badge: icon build FAILED — keeping the previous icon
+host badge: NIM_MODIFY failed
+host badge[{src}]: fg={fg:?} tids={} -> {}
+host exit: settings windows asked to close
+host exit: tray removed, posting quit
+host hotkey: persisted combo unparsable ({vk_str} / {mods_str})
+host hotkey: registered VK 0x{vk:X} mods {mods}
+host hotkey: registration FAILED ({e}) — no combo until it changes
+host settings launch: {}
+host settings launch: app already running — signaled show
+host settings launch: AvroKeyboardConfig.exe not found
+host startup: CreateWindowExW attempt {attempt} failed: {}
+host startup: CreateWindowExW failed 10x — exiting
+host startup: GetModuleHandleW(None) failed — exiting
+host toggle: {result}
+host touch keyboard: toggle FAILED
+host touch keyboard: toggled
+host update: check failed (failures={failures})
+host update: message filter setup failed
+host update: newer release {}
+host update: NIM_MODIFY balloon failed
+host update: release URL failed the prefix guard
+host update: SetTimer failed — automatic checks suspended
+host update: up to date
+host: dpi {name} unavailable: {e}
+host: dpi awareness {name}
+host: host-signal event unavailable — settings Save will not wake us (degraded, tray stays up)
+host: hwnd=0x{:X} valid={} tray={}
+host: loop running (event-driven)
+host: popup menu creation failed — click ignored
+host: re-armed
+host: repeat while held ignored (release-gate)
+host: second instance — signaled, exiting
+host: show settings — signaled the running config app
+host: starting
+host: tray icon could not be created — running headless
+host: tray left-click toggling
+host: tray left-click within debounce — ignored
+host: versions host={} dll={}
+host: WM_HOTKEY (armed={})
+host: WM_QUIT — exiting
+host: WTS session event {event} — republished badge hwnd
+host: WTS session registration failed: {e}
+hostclass: [{}] flags=0x{flags:08X} ({})
+hotkey: {result}
+hotkey: re-armed
+hotkey: repeat while held ignored (release-gate)
+hotkey: WM_HOTKEY received (armed={armed})
+hotkey: worker started vk=0x{vk:X} mods={mods} registered={}
+input scope: dwStaticFlags=0x{:08X} transitory={} tkb_autocorrect={} tkb_prediction={}
+input scope: edit session refused hr={:?} — fail open
+input scope: password scope suppresses (vk=0x{:02X})
+input scope: property read failed hr={:?} — fail open
+input scope: scopes=[{}] count={} suppress={}
+input scope: unreadable on the focused range — fail open
+keyboard disabled compartment: {}
+keyboard disabled compartment: advised (initial {})
+keystroke: engine stage {:?} µs out_chars={} pattern_cache {}/{} hits
+keystroke: total {:?} µs
+lang profile sink: advised (global language broadcast)
+lang profile sink: AdviseSink failed: {e}
+lang profile sink: UnadviseSink failed: {e}
+layout reanchor: edit session refused hr={:?} — fail open
+langbar: button added
+langbar: button removed
+langbar: click toggled compartment
+langbar: GetIcon queried
+langbar: GetInfo queried
+langbar: GetStatus queried
+langbar: Show({})
+latin-preedit final SetText failed: {e}
+lm attached: {:?} variant={}
+lm blobs unreadable: {:?}
+loading bundled autocorrect from {:?}
+loading user autocorrect from {:?}
+mode pill: created
+mode pill: destroyed
+openclose compartment: {}
+openclose: advised (initial {})
+pill: click toggled compartment
+process_key vk=0x{:02X} eaten={} composing={} predicting={}
+provider: AdviseSingleSink FAILED hr={e:?}
+provider: FnConfigure Show - opening settings
+provider: function provider advised
+provider: function provider unadvised
+provider: GetFunction -> configure
+provider: GetFunction -> reconversion
+provider: GetFunction -> search provider
+provider: GetFunction -> linguistic alternates
+provider: GetFunction -> show help
+provider: GetFunction no match guid={guid:?} iid={iid:?}
+provider: GetAlternates len={} -> {} candidates
+provider: GetAlternates with no range -> E_INVALIDARG
+provider: GetSearchCandidates len={} -> {} candidates
+provider: self-cast to IUnknown failed
+provider: SetResult len={} (ignored)
+provider: settings exe spawn failed: {e}
+provider: ShowHelp invoked - opening config GUI
+reconversion: GetReconversion len={} -> {} candidates
+reconversion: in-session range text mismatch -> abort
+reconversion: QueryRange range text mismatch -> refuse
+reconversion: Reconvert range text mismatch -> refuse
+reconversion: Reconvert has no context; composition not reopened
+reconversion: Reconvert session requested
+reconvert GetRange failed: {e}
+reconvert SetText failed: {e}
+reconvert StartComposition failed: {e}
+request {} -> {:?}
+selection left composition range: finalizing word
+session-active gate: ours={} hkl_bangla={} en_avro={} (was={})
+SetCompositionLanguage failed: {e}
+settings version {ver}: re-reading registry
+StartComposition failed: {e}
+switch_back: {s}
+switch_back: remembered input failed ({e}); falling back to English
+switch_back: restoring {}
+switch_to_bangla: {status}
+switch_to_bangla: {text}
+switch_to_english: {status}
+switch_to_english: {text}
+tabtip: COM toggle failed ({e}) — trying tabtip.exe
+tabtip: COM toggle ok
+tabtip: TabTip.exe not found under Program Files
+tabtip: killed for preference re-read — relaunching
+tabtip: layout preference already in sync — no restart
+tabtip: layout preference synced (TabTip restarted)
+tabtip: not running — no relaunch needed
+tabtip: spawn {} failed: {e}
+tabtip: spawned {} /ManualLaunch
+tkb: Hiding
+tkb: InputPane advised (cookie={cookie})
+tkb: InputPane unadvised
+tkb: Showing -> {:?}
+toggle: propagation lag — re-activating
+toggle: switch did not take effect on this window
+toggle: switching_to_bangla={switching_to_bangla} fg={:?} current={}
+UILess element begun (host-drawn), id={id}
+UILess element ended
+uiless: Abort
+uiless: BeginUIElement FAILED in [{}] hr={:?}
+uiless: BeginUIElement in [{}] -> id={id} show={}
+uiless: Finalize
+uiless: FinalizeExactCompositionString
+uiless: OnKeyDown VK_DOWN
+uiless: OnKeyDown VK_ESCAPE
+uiless: OnKeyDown VK_RETURN
+uiless: OnKeyDown VK_UP
+uiless: SetIntegrationStyle searchbox={}
+uiless: SetSelection({nindex})
+uiless: UpdateUIElement id={id} ok={}
+WM_INPUTLANGCHANGEREQUEST hkl=0x{:X} -> focus window {:?}: {}
+WM_INPUTLANGCHANGEREQUEST hkl=0x{:X} -> foreground {:?}: {} (targets {targets})
+word db attached: {:?} (open+suffix load {:?})
+word db not found near {:?} (installed or dev layout); dictionary candidates inactive
+word db open FAILED: {:?}
+
+deactivate: UnadviseKeyEventSink failed: {err}
+deactivate: keystroke-mgr cast failed: {err}
+deactivate: UnadviseSink({cookie}) failed: {err}
+deactivate: thread-mgr ITfSource cast failed: {err}
+
+alternates: edit session refused hr={:?} — empty list
+alternates: range has no context hr={:?} — empty list
+alternates: range read failed hr={:?} — empty list
+alternates: read range len={} chars

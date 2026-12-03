@@ -1,0 +1,306 @@
+using AvroKeyboardConfig.Core;
+using AvroKeyboardConfig.Services;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.UI;
+
+namespace AvroKeyboardConfig.Pages;
+
+/// Status row view-model for the templated ItemsControl (static-function
+/// visibility per the winui-design skill — no IValueConverter). Rows are
+/// rebuilt wholesale on every reprobe, so their x:Bind stays OneTime.
+public sealed record StatusRow(
+    string Key,
+    Health.Status State,
+    string Title,
+    string Detail,
+    string? ActionLabel);
+
+public sealed partial class HomePage : Page
+{
+    /// Session view of the active input. Starts as the DLL's ModeOpen mirror;
+    /// an explicit switch here updates it (ModeOpen itself only changes when
+    /// the DLL next toggles).
+    bool? _active;
+
+    // The hero exists twice (wide side-by-side / narrow stacked) with paired
+    // controls. Every state write goes through these tuples — no per-control
+    // N-suffix writes to drift apart.
+    (TextBlock Title, TextBlock Sub)[] _inputHero = null!;
+    (Border Roundel, FontIcon Glyph, AnimatedIcon Check, TextBlock Title, TextBlock Sub)[] _healthHero = null!;
+    Button[] _switchButtons = null!;
+    Button[] _rerunButtons = null!;
+
+    public HomePage()
+    {
+        InitializeComponent();
+        _inputHero = new[] { (InputTitle, InputSub), (InputTitleN, InputSubN) };
+        _healthHero = new[]
+        {
+            (HealthRoundel, HealthGlyph, HealthCheck, HealthTitle, HealthSub),
+            (HealthRoundelN, HealthGlyphN, HealthCheckN, HealthTitleN, HealthSubN),
+        };
+        _switchButtons = new[] { SwitchInput, SwitchInputN };
+        _rerunButtons = new[] { HeroReRun, HeroReRunN };
+
+        _active = Persist.ModeOpen();
+        Reprobe();
+        UpdateInputHero();
+        ApplyStrings();
+        PageScroll.SizeChanged += (_, e) => Ui.PageSizing(PageScroll, PageColumn, e.NewSize, narrow =>
+        {
+            WideHero.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
+            NarrowHero.Visibility = narrow ? Visibility.Visible : Visibility.Collapsed;
+        });
+        Strings.LangChanged += () => DispatcherQueue.TryEnqueue(ApplyStrings);
+        App.Main?.SetFooterState(_active);
+    }
+
+    // Static visibility/icon functions for x:Bind (skill: prefer these over
+    // converters). Fixed colors — code-side theme-brush lookup would not
+    // resolve ThemeDictionaries.
+    public static Visibility HasAction(string? label) =>
+        string.IsNullOrEmpty(label) ? Visibility.Collapsed : Visibility.Visible;
+
+    public static string GlyphFor(Health.Status s) => s switch
+    {
+        Health.Status.Ok => "\uE73E",
+        Health.Status.Fail => "\uE711",
+        _ => "\uE7BA",
+    };
+
+    public static Brush BrushFor(Health.Status s) => new SolidColorBrush(s switch
+    {
+        Health.Status.Ok => Color.FromArgb(0xFF, 0x0F, 0x7B, 0x0F),
+        Health.Status.Fail => Color.FromArgb(0xFF, 0xC4, 0x2B, 0x1C),
+        _ => Color.FromArgb(0xFF, 0x8A, 0x8A, 0x8A),
+    });
+
+    void ApplyStrings()
+    {
+        PageTitle.Text = Strings.S("nav_home");
+        GoToHeader.Text = UiText.Section("quick_title");
+        StatusHeader.Text = UiText.Section("section_status");
+        DisplayHeader.Text = UiText.Section("section_display");
+        DangerHeader.Text = UiText.Section("section_recovery");
+
+        GoToTyping.Header = Strings.S("nav_typing");
+        GoToDictionary.Header = Strings.S("nav_dictionary");
+        GoToPlayground.Header = Strings.S("nav_playground");
+        ThemeCard.Header = Strings.S("theme_title");
+        ThemeCard.Description = Strings.S("theme_sub");
+        ResetCard.Header = Strings.S("reset_title");
+        ResetCard.Description = Strings.S("reset_sub");
+
+        foreach (var b in _rerunButtons) b.Content = Strings.S("rerun_checks");
+        foreach (var b in _switchButtons) b.Content = Strings.S("btn_switch");
+        ResetBtn.Content = Strings.S("btn_reset");
+
+        ThemeSystemItem.Content = Strings.S("theme_system");
+        ThemeDarkItem.Content = Strings.S("theme_dark");
+        ThemeLightItem.Content = Strings.S("theme_light");
+
+        UpdateInputHero();
+    }
+
+    // ---- input hero --------------------------------------------------------
+
+    void UpdateInputHero()
+    {
+        bool bangla = _active ?? true;
+        string title = bangla ? Strings.S("btn_avro") : Strings.S("btn_english");
+        string sub = bangla
+            ? "Phonetic Bangla typing is active for this session."
+            : "English typing is active — Avro is idle.";
+        foreach (var (titleBlock, subBlock) in _inputHero)
+        {
+            titleBlock.Text = title;
+            subBlock.Text = sub;
+        }
+    }
+
+    void SwitchInput_Click(object sender, RoutedEventArgs e)
+    {
+        bool toBangla = !(_active ?? true);
+        bool ok = toBangla ? SwitchInterop.SwitchToBangla() : SwitchInterop.SwitchToEnglish();
+        if (!ok)
+        {
+            App.Main?.Toast.ShowError(toBangla
+                ? Strings.S("msg_bangla_activate_failed")
+                : Strings.S("msg_english_layout_missing"));
+            return;
+        }
+        _active = toBangla;
+        UpdateInputHero();
+        App.Main?.SetFooterState(_active);
+        App.Main?.Toast.ShowOk(toBangla
+            ? Strings.S("msg_bangla_active")
+            : Strings.S("msg_english_active"));
+    }
+
+    // ---- health hero + status rows ------------------------------------------
+
+    void RerunChecks_Click(object sender, RoutedEventArgs e)
+    {
+        Reprobe();
+        App.Main?.Toast.ShowOk(Strings.S("checks_rerun"));
+    }
+
+    void Reprobe()
+    {
+        var probes = Health.RunAll(Persist.LoadLocaleTag()).ToList();
+        StatusRows.ItemsSource = probes
+            .Select(p => new StatusRow(
+                p.Kind.ToString(),
+                p.Status,
+                p.Title,
+                p.Detail,
+                ActionLabelFor(p)))
+            .ToList();
+        UpdateHealthHero(probes);
+    }
+
+    void UpdateHealthHero(List<Health.Probe> probes)
+    {
+        int fails = probes.Count(p => p.Status == Health.Status.Fail);
+        int unknowns = probes.Count(p => p.Status == Health.Status.Unknown);
+        var roundel = new SolidColorBrush(fails > 0
+            ? Color.FromArgb(0xFF, 0xC4, 0x2B, 0x1C)
+            : unknowns > 0
+                ? Color.FromArgb(0xFF, 0x8A, 0x8A, 0x8A)
+                : Color.FromArgb(0xFF, 0x0F, 0x7B, 0x0F));
+        string glyph = fails > 0 ? "\uE711" : unknowns > 0 ? "\uE7BA" : "\uE73E";
+        string title = fails > 0
+            ? $"{fails} check{(fails == 1 ? "" : "s")} need attention"
+            : "All checks passed";
+        string sub = fails > 0
+            ? "Fix the flagged rows below."
+            : unknowns > 0
+                ? "Some probes could not run on this machine."
+                : "Registration, input list and dictionaries look healthy.";
+
+        foreach (var (card, icon, check, titleBlock, subBlock) in _healthHero)
+        {
+            card.Background = roundel;
+            // All-pass gets the animated accept draw-in; fail/warn keep the
+            // static FontIcon glyphs (the accept source has no cross variants).
+            bool allPass = fails == 0 && unknowns == 0;
+            icon.Visibility = allPass ? Visibility.Collapsed : Visibility.Visible;
+            check.Visibility = allPass ? Visibility.Visible : Visibility.Collapsed;
+            if (!allPass)
+                icon.Glyph = glyph;
+            titleBlock.Text = title;
+            subBlock.Text = sub;
+            if (allPass)
+            {
+                AnimatedIcon.SetState(check, "Normal");
+                DispatcherQueue.TryEnqueue(() => AnimatedIcon.SetState(check, "PointerOver"));
+            }
+        }
+    }
+
+    static string? ActionLabelFor(Health.Probe probe) => probe.Kind switch
+    {
+        Health.Kind.Registration when probe.Status == Health.Status.Fail => Strings.S("btn_copy_fix"),
+        Health.Kind.InputList when probe.Status == Health.Status.Fail => Strings.S("btn_repair"),
+        Health.Kind.ActiveInput when probe.Status == Health.Status.Fail => Strings.S("btn_switch"),
+        Health.Kind.Dictionary when probe.Status == Health.Status.Ok => "Open",
+        _ => null,
+    };
+
+    void StatusAction_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as Button)?.Tag is not string key) return;
+        var probe = Health.RunAll(Persist.LoadLocaleTag()).First(p => p.Kind.ToString() == key);
+        switch (probe.Kind)
+        {
+            case Health.Kind.Registration when probe.Status == Health.Status.Fail:
+                var package = new DataPackage();
+                package.SetText($"regsvr32 \"{probe.Detail}\"");
+                Clipboard.SetContent(package);
+                App.Main?.Toast.ShowOk(Strings.S("msg_repair_copied"));
+                break;
+            case Health.Kind.InputList when probe.Status == Health.Status.Fail:
+                if (TipInterop.EnsureTipEnabled(Persist.LoadLocaleTag()))
+                {
+                    App.Main?.Toast.ShowOk(Strings.S("repair_added"));
+                    Reprobe();
+                }
+                else
+                {
+                    App.Main?.Toast.ShowError(Strings.S("msg_repair_failed"));
+                }
+                break;
+            case Health.Kind.ActiveInput when probe.Status == Health.Status.Fail:
+                // health.rs Repair::SwitchToBangla twin.
+                if (SwitchInterop.SwitchToBangla())
+                {
+                    App.Main?.Toast.ShowOk(Strings.S("msg_bangla_active"));
+                    Reprobe();
+                }
+                else
+                {
+                    App.Main?.Toast.ShowError(Strings.S("msg_bangla_activate_failed"));
+                }
+                break;
+            case Health.Kind.Dictionary when probe.Status == Health.Status.Ok:
+                if (File.Exists(probe.Detail))
+                    System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{probe.Detail}\"");
+                break;
+        }
+    }
+
+    // ---- theme picker -------------------------------------------------------
+
+    void ThemeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (App.Main is null) return;
+        var mode = ThemeCombo.SelectedIndex switch
+        {
+            1 => ThemeMode.Dark,
+            2 => ThemeMode.Light,
+            _ => ThemeMode.System,
+        };
+        App.Main.ApplyTheme(mode);
+    }
+
+    // ---- go-to rows --------------------------------------------------------
+
+    void GoToTyping_Click(object sender, RoutedEventArgs e) => App.Main?.Navigate("typing");
+    void GoToPlayground_Click(object sender, RoutedEventArgs e) => App.Main?.Navigate("playground");
+    void GoToDictionary_Click(object sender, RoutedEventArgs e) => App.Main?.Navigate("dictionary");
+
+    // ---- danger zone -------------------------------------------------------
+
+    // Destructive confirmation per the winui-design skill: ContentDialog with
+    // a verb-labelled primary, Cancel as the default, and the consequence
+    // (plus what is kept) stated in the body.
+    async void Reset_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new ContentDialog
+        {
+            Title = Strings.S("reset_title"),
+            Content = Strings.S("reset_armed_note"),
+            PrimaryButtonText = Strings.S("btn_confirm_reset"),
+            CloseButtonText = Strings.S("btn_cancel"),
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = Content.XamlRoot,
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+            return;
+
+        if (Persist.ResetAll())
+        {
+            Reload.BumpSettingsVersion();
+            AppState.ReloadFromRegistry();
+            Reprobe();
+            App.Main?.Toast.ShowSuccess(Strings.S("reset_done"));
+        }
+        else
+        {
+            App.Main?.Toast.ShowError(Strings.S("reset_failed"));
+        }
+    }
+}

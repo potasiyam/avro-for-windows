@@ -1,0 +1,57 @@
+# #115 extra measure: cheap twice-monthly report of Actions minute burn so a
+# blackout is visible before 100%. Runs on the 1st + 15th (cron, UTC) and on
+# demand. FAIL-SOFT: every path exits 0 with a loud notice/warning - this job
+# must never block a merge or a release.
+#
+# Uses the runs API (GITHUB_TOKEN has actions:read) and sums run_duration_ms
+# for runs created this month. That is WALL-CLOCK minutes: private-repo Windows
+# jobs bill at 2x, so the figure is a conservative LOWER BOUND on the real bill.
+# The 2,000-minute budget is the included private-repo allowance from #115;
+# adjust MINUTE_BUDGET below if the plan changes. Scheduled workflows only fire
+# on the default branch, so this becomes live once tiered CI lands on main.
+name: minutes watchdog
+
+on:
+  schedule:
+    - cron: '0 0 1,15 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  MINUTE_BUDGET: '2000'
+
+jobs:
+  usage:
+    name: report monthly Actions minute usage (fail-soft)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report Actions usage via gh api
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          month_start="$(date -u +%Y-%m-01)"
+          # --paginate emits one jq result per page; awk sums them. jq filters
+          # to this month so a long run history cannot inflate the number.
+          if ! used_ms=$(gh api "repos/$GH_REPO/actions/runs?per_page=100&status=completed" --paginate \
+              --jq "[.workflow_runs[] | select(.created_at >= \"$month_start\") | .run_duration_ms] | add // 0" \
+              | awk '{s+=$1} END{print s+0}'); then
+            echo "::notice::minutes watchdog: gh api could not query Actions runs; nothing to report (fail-soft)."
+            exit 0
+          fi
+          used=$(( used_ms / 60000 ))
+          pct=$(( used * 100 / MINUTE_BUDGET ))
+          echo "Actions minutes so far this month (wall-clock, lower bound): $used / $MINUTE_BUDGET ($pct%)"
+          if [ "$pct" -ge 80 ]; then
+            echo "::warning::Actions minutes at ${pct}% ($used/$MINUTE_BUDGET, lower bound) - near blackout, see #115."
+          elif [ "$pct" -ge 50 ]; then
+            echo "::warning::Actions minutes at ${pct}% ($used/$MINUTE_BUDGET, lower bound) - half the budget used."
+          else
+            echo "::notice::Actions minutes at ${pct}% ($used/$MINUTE_BUDGET, lower bound) - healthy."
+          fi
+          exit 0

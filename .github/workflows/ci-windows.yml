@@ -1,0 +1,66 @@
+# Tier 1 of #115: Windows-only checks, billed at 2x. Since the 2026-11-27
+# trigger policy (Actions NEVER run per-commit; minimal = Tier 0 on PRs;
+# maximal on release) this tier is ON-DEMAND ONLY: workflow_dispatch from the
+# Actions tab when a PR needs CI-level Windows verification before merge.
+# release.yml still runs the full workspace tests + MSI round-trip on every
+# tag, so the release path never regresses; local gates cover PR merges
+# day-to-day. No MSI, no silent-install round-trip, no draft release: those
+# live in release.yml (Tier 2).
+#
+# The jobs below are the exact Windows jobs that used to live in ci.yml - same
+# commands, same asserts. The shared rust-cache keeps warm builds cheap.
+name: CI Windows
+
+on:
+  workflow_dispatch:
+
+# A newer run on the same ref supersedes in-flight ones. Distinct from the
+# Tier 0 group so the two tiers never cancel EACH OTHER - only their own
+# superseded runs. cancel-in-progress: true stops double-billing on force-push.
+concurrency:
+  group: ci-tier1-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: tsf + config + installer (windows-latest)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+      # §ci: catch cdylib link breakage early.
+      - run: cargo build -p avro-keyboard
+
+  winui:
+    name: winui settings app (windows-latest)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      # The solution = app (WinUI XAML) + Core + Core.Tests; building it
+      # runs the XAML compiler, so XAML/resource errors fail here.
+      - run: dotnet build crates/config-winui/AvroKeyboardConfig.sln
+      - run: dotnet test crates/config-winui/Tests/AvroKeyboardConfig.Core.Tests.csproj
+
+  # Issue #64 (notices freshness): THIRD-PARTY-NOTICES.md must always equal
+  # what cargo-about regenerates — the MSI build's warn-and-keep fallback
+  # (no cargo-about) must never be able to ship a stale notices file. This
+  # job installs cargo-about and runs make-notices.ps1 -CheckDrift, which
+  # FAILS on any diff instead of rewriting the file.
+  notices:
+    name: notices freshness (windows-latest)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Version pinned to the generator that produced the committed
+      # THIRD-PARTY-NOTICES.md — cargo-about's template output changes
+      # between minor versions, and an unpinned latest would flag drift
+      # that is really a generator-version mismatch.
+      - run: cargo install cargo-about --locked --version 0.9.3 --features cli
+      - run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/make-notices.ps1 -CheckDrift

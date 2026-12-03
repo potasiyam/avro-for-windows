@@ -1,0 +1,4 @@
+# Codex project-scoped config (repo root .codex/). The trust gate is USER-level
+# (~/.codex/config.toml `projects.<path>.trust_level`), so this file applies only
+# to users who trust this repo - an untrusted clone ignores it entirely. Refs #100.
+project_doc_max_bytes = 65536

@@ -1,0 +1,4 @@
+# Markdown is LF everywhere — kills the CRLF-checkout vs LF-blob size
+# divergence that caused the #99 measurement incident and keeps the
+# AGENTS.md 32 KiB cap check identical on every machine (#100).
+*.md text eol=lf

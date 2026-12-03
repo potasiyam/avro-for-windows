@@ -1,0 +1,17 @@
+[package]
+name = "avro-build-lm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Offline n-gram table builder for the Avro LM (tools/build_lm)."
+publish = false
+
+[dependencies]
+avro-keyboard-parser = { path = "../../crates/parser" }
+# Writer only — no mmap needed for in-memory builders.
+fst = { version = "0.4", default-features = false }
+# `--checksum` mode (audit Defect 2): SHA-256 manifest for the lm pack.
+sha2 = "0.10"
+[[bin]]
+name = "build_lm"
+path = "src/main.rs"

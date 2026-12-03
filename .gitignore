@@ -1,0 +1,41 @@
+# Rust
+/target
+**/*.rs.bk
+
+# Installer / build artifacts
+*.msi
+*.wixobj
+*.wixpdb
+
+# C# / .NET build trees (config-winui, config-winui-cs) — a bare `git add -A`
+# once swept 652 obj/bin files (2026-11-13); these patterns close that hole.
+[Bb]in/
+[Oo]bj/
+*.user
+
+# Windows
+*.pdb
+*.dll
+*.exe
+Thumbs.db
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Local agent plan store
+.zcode/
+data/lm-*/
+tools/build_lm/sample60.txt
+
+# LM blobs — build artifacts; shipping mechanics undecided (pack download vs MSI)
+/data/lm/
+/data/ref/
+.wt-*/
+__pycache__/
+
+# generated packaging artifacts
+crates/config-winui/publish-slim/
+crates/installer/wix/ConfigApp.wxs

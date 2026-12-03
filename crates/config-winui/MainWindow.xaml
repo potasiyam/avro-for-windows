@@ -1,0 +1,137 @@
+﻿<Window
+    x:Class="AvroKeyboardConfig.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:AvroKeyboardConfig.Controls"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    mc:Ignorable="d">
+
+    <Grid x:Name="Root">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- TitleBar control (WASDK 1.8): drag regions + app identity; caption
+             buttons stay native (colors set per-theme in ApplyTheme, Title/Subtitle
+             live in ApplyStrings). -->
+        <TitleBar
+            x:Name="AppTitleBar"
+            Grid.Row="0"
+            Title="Avro Keyboard"
+            Subtitle="Settings">
+            <TitleBar.IconSource>
+                <BitmapIconSource UriSource="ms-appx:///Assets/avro-titlebar-48.png" ShowAsMonochrome="False" />
+            </TitleBar.IconSource>
+        </TitleBar>
+
+
+        <NavigationView
+            x:Name="Nav"
+            Grid.Row="1"
+            IsBackButtonVisible="Collapsed"
+            IsSettingsVisible="False"
+            OpenPaneLength="252"
+            PaneDisplayMode="Auto"
+            SelectionChanged="Nav_SelectionChanged">
+
+            <NavigationView.MenuItems>
+                <NavigationViewItem x:Name="NavHome" Tag="home">
+                    <NavigationViewItem.Icon>
+                        <SymbolIcon Symbol="Home" />
+                    </NavigationViewItem.Icon>
+                    <TextBlock x:Name="NavHomeText" Text="Home" VerticalAlignment="Center" />
+                </NavigationViewItem>
+                <NavigationViewItem x:Name="NavTyping" Tag="typing">
+                    <NavigationViewItem.Icon>
+                        <SymbolIcon Symbol="Keyboard" />
+                    </NavigationViewItem.Icon>
+                    <TextBlock x:Name="NavTypingText" Text="Typing" VerticalAlignment="Center" />
+                </NavigationViewItem>
+                <NavigationViewItem x:Name="NavDictionary" Tag="dictionary">
+                    <NavigationViewItem.Icon>
+                        <SymbolIcon Symbol="Read" />
+                    </NavigationViewItem.Icon>
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="NavDictionaryText" Text="Dictionary" VerticalAlignment="Center" />
+                        <!-- Dirty indicator for staged dictionary edits — an
+                             Ellipse, NOT an InfoBadge (an InfoBadge on a
+                             NavigationViewItem blanks the whole window). -->
+                        <Ellipse
+                            x:Name="DictDot"
+                            Grid.Column="1"
+                            Width="7"
+                            Height="7"
+                            Fill="{ThemeResource SystemFillColorAttentionBrush}"
+                            Visibility="Collapsed"
+                            VerticalAlignment="Center" />
+                    </Grid>
+                </NavigationViewItem>
+                <NavigationViewItem x:Name="NavLanguage" Tag="language">
+                    <NavigationViewItem.Icon>
+                        <SymbolIcon Symbol="World" />
+                    </NavigationViewItem.Icon>
+                    <TextBlock x:Name="NavLanguageText" Text="Language &amp; Keys" VerticalAlignment="Center" />
+                </NavigationViewItem>
+                <NavigationViewItem x:Name="NavPlayground" Tag="playground">
+                    <NavigationViewItem.Icon>
+                        <SymbolIcon Symbol="Play" />
+                    </NavigationViewItem.Icon>
+                    <TextBlock x:Name="NavPlaygroundText" Text="Playground" VerticalAlignment="Center" />
+                </NavigationViewItem>
+                <NavigationViewItem x:Name="NavAbout" Tag="about">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE946;" />
+                    </NavigationViewItem.Icon>
+                    <TextBlock x:Name="NavAboutText" Text="About" VerticalAlignment="Center" />
+                </NavigationViewItem>
+            </NavigationView.MenuItems>
+
+            <!-- Two-line status footer (the mockup's pane card): state row +
+                 hotkey hint. Version details live on the About page. -->
+            <NavigationView.PaneFooter>
+                <StackPanel x:Name="PaneFooterHost" Margin="16,8,16,12" Spacing="3">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Ellipse
+                            x:Name="FooterDot"
+                            Width="8"
+                            Height="8"
+                            Fill="{ThemeResource SystemFillColorSuccessBrush}"
+                            VerticalAlignment="Center" />
+                        <TextBlock
+                            x:Name="FooterState"
+                            Text="বাংলা phonetic"
+                            Style="{StaticResource BodyStrongTextBlockStyle}"
+                            VerticalAlignment="Center" />
+                    </StackPanel>
+                    <TextBlock
+                        x:Name="FooterHint"
+                        Text="Ctrl+F12 switches to English"
+                        Style="{StaticResource CaptionTextBlockStyle}"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+            </NavigationView.PaneFooter>
+
+            <!-- Content slide on every navigation; pages cache themselves
+                 (NavigationCacheMode) so Dictionary staging survives navigating
+                 away. -->
+            <Frame
+                x:Name="ContentFrame"
+                Background="{ThemeResource SolidBackgroundFillColorBaseBrush}">
+                <Frame.ContentTransitions>
+                    <TransitionCollection>
+                        <NavigationThemeTransition />
+                    </TransitionCollection>
+                </Frame.ContentTransitions>
+            </Frame>
+        </NavigationView>
+
+        <controls:ToastOverlay x:Name="Toasts" Grid.Row="1" />
+    </Grid>
+</Window>

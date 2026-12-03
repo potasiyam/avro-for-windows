@@ -1,0 +1,16 @@
+<UserControl
+    x:Class="AvroKeyboardConfig.Controls.ToastOverlay"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- Mirror of the redesign mockup's toast: bottom-left pill. ok = green
+         severity check, auto-dismiss 1.7 s; error = danger, sticky with close. -->
+    <Grid VerticalAlignment="Bottom" HorizontalAlignment="Left" Margin="16,0,0,16">
+        <InfoBar
+            x:Name="Bar"
+            IsOpen="False"
+            IsClosable="True"
+            CornerRadius="{StaticResource ControlCornerRadius}"
+            Margin="0" />
+    </Grid>
+</UserControl>

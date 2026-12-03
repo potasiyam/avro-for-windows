@@ -1,0 +1,111 @@
+<local:SettingsPage
+    x:Class="AvroKeyboardConfig.Pages.TypingPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:local="using:AvroKeyboardConfig.Pages"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xmlns:settings="using:CommunityToolkit.WinUI.Controls"
+    mc:Ignorable="d"
+    NavigationCacheMode="Required">
+
+    <ScrollViewer x:Name="PageScroll">
+        <StackPanel x:Name="PageColumn" Padding="44,32,44,48" Spacing="4">
+
+            <TextBlock x:Name="PageTitle" Text="Typing" Style="{StaticResource TitleTextBlockStyle}" />
+
+            <Grid Margin="0,14,0,8" ColumnSpacing="10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <!-- SelectorBar: the Windows 11 segmented control. -->
+                <SelectorBar x:Name="PresetSelector" SelectionChanged="PresetSelector_SelectionChanged" AutomationProperties.Name="Typing preset">
+                    <SelectorBarItem x:Name="PresetClassic" Text="Classic Avro" Tag="Classic" />
+                    <SelectorBarItem x:Name="PresetDictFirst" Text="Dictionary default" Tag="DictFirst" />
+                    <SelectorBarItem x:Name="PresetTypewriter" Text="Typewriter" Tag="Typewriter" />
+                </SelectorBar>
+                <Border
+                    x:Name="CustomChip"
+                    Grid.Column="1"
+                    Visibility="Collapsed"
+                    Padding="14,5"
+                    CornerRadius="14"
+                    BorderThickness="1"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    VerticalAlignment="Center">
+                    <TextBlock x:Name="CustomChipText" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                </Border>
+            </Grid>
+
+            <settings:SettingsExpander x:Name="PhoneticExpander" IsExpanded="True">
+                <settings:SettingsExpander.HeaderIcon>
+                    <SymbolIcon Symbol="Keyboard" />
+                </settings:SettingsExpander.HeaderIcon>
+                <settings:SettingsExpander.Items>
+                    <settings:SettingsCard x:Name="AutoCard">
+                        <ToggleSwitch x:Name="AutocorrectToggle" OnContent="" OffContent="" Toggled="AutocorrectToggle_Toggled" />
+                    </settings:SettingsCard>
+                    <settings:SettingsCard x:Name="JoNuktaCard">
+                        <ToggleSwitch x:Name="JoNuktaToggle" OnContent="" OffContent="" Toggled="JoNuktaToggle_Toggled" />
+                    </settings:SettingsCard>
+                    <settings:SettingsCard x:Name="PipeCard">
+                        <ToggleSwitch x:Name="PipeToDotToggle" OnContent="" OffContent="" Toggled="PipeToDotToggle_Toggled" />
+                    </settings:SettingsCard>
+                </settings:SettingsExpander.Items>
+            </settings:SettingsExpander>
+
+            <settings:SettingsExpander x:Name="SuggestionsExpander" IsExpanded="True">
+                <settings:SettingsExpander.HeaderIcon>
+                    <SymbolIcon Symbol="Find" />
+                </settings:SettingsExpander.HeaderIcon>
+                <settings:SettingsExpander.Items>
+                    <settings:SettingsCard x:Name="ModeCard">
+                        <ComboBox x:Name="ModeCombo" MinWidth="180" SelectedIndex="0" SelectionChanged="ModeCombo_SelectionChanged" AutomationProperties.Name="Default suggestion">
+                            <ComboBoxItem x:Name="ModeDictItem" Tag="Dict" />
+                            <ComboBoxItem x:Name="ModeCharItem" Tag="Char" />
+                            <ComboBoxItem x:Name="ModeOnlyItem" Tag="OnlyChar" />
+                        </ComboBox>
+                    </settings:SettingsCard>
+                    <settings:SettingsCard x:Name="PreviewCard">
+                        <ToggleSwitch x:Name="PreviewToggle" OnContent="" OffContent="" Toggled="PreviewToggle_Toggled" />
+                    </settings:SettingsCard>
+                    <settings:SettingsCard x:Name="TabCard">
+                        <ToggleSwitch x:Name="TabToggle" OnContent="" OffContent="" Toggled="TabToggle_Toggled" />
+                    </settings:SettingsCard>
+                    <settings:SettingsCard x:Name="FollowCard">
+                        <ToggleSwitch x:Name="FollowToggle" OnContent="" OffContent="" Toggled="FollowToggle_Toggled" />
+                    </settings:SettingsCard>
+                </settings:SettingsExpander.Items>
+            </settings:SettingsExpander>
+
+            <settings:SettingsExpander x:Name="ExperimentalExpander">
+                <settings:SettingsExpander.HeaderIcon>
+                    <SymbolIcon Symbol="Play" />
+                </settings:SettingsExpander.HeaderIcon>
+                <settings:SettingsExpander.Items>
+                    <settings:SettingsCard x:Name="SmartRankCard">
+                        <ToggleSwitch x:Name="SmartRankToggle" OnContent="" OffContent="" Toggled="SmartRankToggle_Toggled" />
+                    </settings:SettingsCard>
+                    <settings:SettingsCard x:Name="PredictCard">
+                        <ToggleSwitch x:Name="PredictToggle" OnContent="" OffContent="" Toggled="PredictToggle_Toggled" />
+                    </settings:SettingsCard>
+                    <settings:SettingsCard x:Name="CompletionCard">
+                        <ToggleSwitch x:Name="CompletionToggle" OnContent="" OffContent="" Toggled="CompletionToggle_Toggled" />
+                    </settings:SettingsCard>
+                </settings:SettingsExpander.Items>
+            </settings:SettingsExpander>
+
+            <settings:SettingsExpander x:Name="CompatExpander">
+                <settings:SettingsExpander.HeaderIcon>
+                    <SymbolIcon Symbol="World" />
+                </settings:SettingsExpander.HeaderIcon>
+                <settings:SettingsExpander.Items>
+                    <settings:SettingsCard x:Name="LatinCard">
+                        <ToggleSwitch x:Name="LatinToggle" OnContent="" OffContent="" Toggled="LatinToggle_Toggled" />
+                    </settings:SettingsCard>
+                </settings:SettingsExpander.Items>
+            </settings:SettingsExpander>
+        </StackPanel>
+    </ScrollViewer>
+</local:SettingsPage>

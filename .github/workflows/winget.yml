@@ -1,0 +1,88 @@
+name: winget
+# Per-release winget submission (Plan-GitHubRelease-Pipeline-2026-11-09
+# Phase R3), a SEPARATE MANUAL workflow on purpose: the release flow is
+# draft-first, so an in-pipeline submission inside release.yml would race
+# the hand-publish and point winget at an unpublished asset. Run this AFTER
+# publishing the draft:
+#
+#   Actions -> winget -> Run workflow -> tag
+#
+# DORMANT until BOTH exist (mirrors hydra's secrets-optional skip):
+#   - repo VARIABLE  winget_package_id — the winget PackageIdentifier. Set
+#     it ONLY after the first MANUAL microsoft/winget-pkgs PR merges:
+#     `komac update` can only update an EXISTING package; the first
+#     submission is a hand-authored PR (Komac drafts the manifests:
+#     `komac <id> --version <v>` interactive flow). Probe `winget search
+#     avro` first — classic Avro Keyboard's id must NOT be reused for this
+#     port (its upgrade chain is a different product).
+#   - repo SECRET    WINGET_TOKEN — a GitHub PAT (classic, public-repo
+#     scope) that komac uses to open the PR against microsoft/winget-pkgs.
+#
+# Only STABLE releases: an -rc tag or an unpublished draft is refused.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Published stable tag, e.g. v0.0.1'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  submit:
+    runs-on: ubuntu-latest
+    env:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+      PACKAGE_ID: ${{ vars.winget_package_id }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Guard (wired? stable? published?)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${WINGET_TOKEN:-}" ] || [ -z "${PACKAGE_ID:-}" ]; then
+            echo "::notice::winget not wired yet (needs repo variable winget_package_id + secret WINGET_TOKEN); nothing to do."
+            exit 0
+          fi
+          case "$TAG" in
+            v*-rc.*) echo "::error::refusing to submit a release candidate to winget: $TAG"; exit 1 ;;
+          esac
+          # Capture + explicit handler, NOT `gh ... && { exit 1; }`: under
+          # set -e a failing LEFT side of && does NOT exit the script, so the
+          # old form failed OPEN — a typo'd/missing release (gh nonzero)
+          # sailed through, and a DRAFT release 404s for the contents:read
+          # token (drafts need write access to view), which would have
+          # pointed winget at an unpublished asset — the exact race this
+          # workflow split exists to prevent. Both now fail CLOSED.
+          state=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --json isDraft,isPrerelease --jq '[.isDraft, .isPrerelease] | any') || {
+            echo "::error::release $TAG not found or not viewable by this token; refusing to submit"
+            exit 1
+          }
+          if [ "$state" = "true" ]; then
+            echo "::error::$TAG must be a PUBLISHED STABLE release (not draft, not prerelease) before winget submission"
+            exit 1
+          fi
+
+      - name: Submit via Komac (pinned + checksum-verified)
+        if: env.WINGET_TOKEN != '' && env.PACKAGE_ID != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          KOMAC_VERSION=2.16.0
+          KOMAC_TAR="komac-${KOMAC_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          KOMAC_URL="https://github.com/russellbanks/Komac/releases/download/v${KOMAC_VERSION}"
+          curl -fsSL --retry 3 -o "$KOMAC_TAR" "$KOMAC_URL/$KOMAC_TAR"
+          curl -fsSL --retry 3 "$KOMAC_URL/SHA256SUMS" | grep -F " *$KOMAC_TAR" | sed 's/ \*/  /' | sha256sum -c -
+          tar xzf "$KOMAC_TAR" komac
+          VER="${TAG#v}"
+          ./komac update "$PACKAGE_ID" \
+            --version "$VER" \
+            --urls "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/AvroKeyboard-${VER}.msi" \
+            --release-notes-url "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}" \
+            --submit \
+            --token "$WINGET_TOKEN"

@@ -1,0 +1,144 @@
+//! RestoreSavedCandidate (OUR extension): a remembered CandidateDict pick is
+//! INJECTED into the preview list when the regex search can't produce it;
+//! off = classic contains() gate, set-identical list. Expectations from the
+//! spec (classic has no injection); off-switch tests pin classic behavior.
+
+use avro_keyboard_parser::bangla::{B_AA, B_AAKAR, B_IKAR, B_M, B_R};
+use avro_keyboard_parser::{Engine, EngineOptions, PhoneticMode, WordDb};
+
+fn db_path() -> std::path::PathBuf {
+    let baked = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/Database.db3");
+    if baked.exists() {
+        return baked;
+    }
+    // A stale test binary may have been built in a temp worktree that shared
+    // this repo's target dir — env!() then bakes a dead path. Fall back to
+    // the repo the running exe actually lives in (target/<profile>/deps →
+    // repo root).
+    let exe = std::env::current_exe().expect("current exe");
+    for dir in exe.ancestors() {
+        let cand = dir.join("data/Database.db3");
+        if cand.exists() {
+            return cand;
+        }
+    }
+    baked
+}
+
+fn ami() -> String {
+    format!("{B_AA}{B_M}{B_IKAR}")
+}
+
+fn amra() -> String {
+    format!("{B_AA}{B_M}{B_R}{B_AAKAR}")
+}
+
+fn build(restore: bool, save: bool) -> Engine {
+    let mut e = Engine::new(EngineOptions {
+        phonetic_mode: PhoneticMode::Dict,
+        save_candidate: save,
+        restore_saved_candidate: restore,
+        ..Default::default()
+    });
+    e.attach_db(WordDb::open(&db_path()).expect("real db"));
+    e
+}
+
+/// Type `ami` with no memories: the classic commit (the baseline the other
+/// tests perturb). Keeps the test honest if the classic pipeline changes.
+#[test]
+fn baseline_ami_commits_classic_without_memories() {
+    let mut e = build(false, true);
+    let mut out = String::new();
+    for c in "ami".chars() {
+        out = e.translate(c);
+    }
+    assert_eq!(out, ami());
+}
+
+#[test]
+fn remembered_pick_injected_and_selected_when_search_misses_it() {
+    let mut e = build(true, true);
+    // আমরা is a real dictionary word the "ami" regex can never produce —
+    // a Case-2 word. The memory lives in CandidateOptions.dat, so it is
+    // seeded directly (it could never have been picked from the list).
+    let saved = amra();
+    e.with_candidate_dict(std::iter::once(("ami".to_string(), saved.clone())).collect());
+
+    let mut out = String::new();
+    for c in "ami".chars() {
+        out = e.translate(c);
+    }
+
+    assert_eq!(out, saved, "the remembered pick must be committed");
+    let list = e.last_candidates();
+    assert!(
+        list.iter().filter(|c| *c == &saved).count() == 1,
+        "injected exactly once, list: {list:?}"
+    );
+    assert_eq!(
+        list.last(),
+        Some(&"ami".to_string()),
+        "the raw-English row stays last"
+    );
+    assert_eq!(
+        list.iter().position(|c| *c == saved),
+        Some(list.len() - 2),
+        "injected row sits right before the raw-English row"
+    );
+}
+
+#[test]
+fn remembered_pick_already_listed_is_not_duplicated() {
+    let mut e = build(true, true);
+    let saved = ami(); // আমি IS in the classic list for "ami"
+    e.with_candidate_dict(std::iter::once(("ami".to_string(), saved.clone())).collect());
+
+    let mut out = String::new();
+    for c in "ami".chars() {
+        out = e.translate(c);
+    }
+
+    assert_eq!(out, saved);
+    let list = e.last_candidates();
+    assert!(
+        list.iter().filter(|c| *c == &saved).count() == 1,
+        "no duplicate injection, list: {list:?}"
+    );
+}
+
+#[test]
+fn restore_off_keeps_classic_contains_gate() {
+    let mut e = build(false, true);
+    let saved = amra();
+    e.with_candidate_dict(std::iter::once(("ami".to_string(), saved.clone())).collect());
+
+    let mut out = String::new();
+    for c in "ami".chars() {
+        out = e.translate(c);
+    }
+
+    assert_eq!(out, ami(), "classic commit, not the remembered pick");
+    let list = e.last_candidates();
+    assert!(
+        !list.contains(&saved),
+        "switch off = set-identical classic list, list: {list:?}"
+    );
+}
+
+#[test]
+fn restore_requires_save_candidate_to_be_on() {
+    // SaveCandidate=NO opts out of the memory feature entirely; Restore must
+    // not resurrect entries behind its back.
+    let mut e = build(true, false);
+    let saved = amra();
+    e.with_candidate_dict(std::iter::once(("ami".to_string(), saved.clone())).collect());
+
+    let mut out = String::new();
+    for c in "ami".chars() {
+        out = e.translate(c);
+    }
+
+    assert_eq!(out, ami());
+    assert!(!e.last_candidates().contains(&saved));
+}

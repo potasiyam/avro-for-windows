@@ -1,0 +1,104 @@
+<local:SettingsPage
+    x:Class="AvroKeyboardConfig.Pages.LanguagePage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:local="using:AvroKeyboardConfig.Pages"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xmlns:settings="using:CommunityToolkit.WinUI.Controls"
+    mc:Ignorable="d"
+    NavigationCacheMode="Required">
+
+    <ScrollViewer x:Name="PageScroll">
+        <StackPanel x:Name="PageColumn" Padding="44,32,44,48" Spacing="4">
+
+            <TextBlock x:Name="PageTitle" Text="Language &amp; Keys" Style="{StaticResource TitleTextBlockStyle}" />
+
+            <TextBlock x:Name="AppLangHeader" Style="{StaticResource SectionHeader}" />
+            <settings:SettingsCard x:Name="LangCard">
+                <settings:SettingsCard.HeaderIcon>
+                    <SymbolIcon Symbol="World" />
+                </settings:SettingsCard.HeaderIcon>
+                <RadioButtons x:Name="LangGroup" MaxColumns="2" SelectionChanged="LangGroup_SelectionChanged" AutomationProperties.Name="Settings window language">
+                    <RadioButton x:Name="LangEn" />
+                    <RadioButton x:Name="LangBn" FontFamily="Nirmala UI" />
+                </RadioButtons>
+            </settings:SettingsCard>
+
+            <TextBlock x:Name="LocaleHeader" Style="{StaticResource SectionHeader}" />
+            <settings:SettingsCard x:Name="LocaleCard">
+                <settings:SettingsCard.HeaderIcon>
+                    <SymbolIcon Symbol="Globe" />
+                </settings:SettingsCard.HeaderIcon>
+                <RadioButtons x:Name="LocaleGroup" MaxColumns="2" SelectionChanged="LocaleGroup_SelectionChanged" AutomationProperties.Name="Language entry">
+                    <RadioButton x:Name="LocaleBd" FontFamily="Nirmala UI" />
+                    <RadioButton x:Name="LocaleIn" FontFamily="Nirmala UI" />
+                </RadioButtons>
+            </settings:SettingsCard>
+
+            <TextBlock x:Name="WindowsHeader" Style="{StaticResource SectionHeader}" />
+            <settings:SettingsCard x:Name="PerAppCard">
+                <settings:SettingsCard.HeaderIcon>
+                    <SymbolIcon Symbol="World" />
+                </settings:SettingsCard.HeaderIcon>
+                <ToggleSwitch x:Name="PerAppToggle" OnContent="" OffContent="" Toggled="PerAppToggle_Toggled" AutomationProperties.Name="Use a different input method for each app window" />
+            </settings:SettingsCard>
+
+            <TextBlock x:Name="HotkeyHeader" Style="{StaticResource SectionHeader}" />
+            <settings:SettingsCard x:Name="HotkeyCard">
+                <settings:SettingsCard.HeaderIcon>
+                    <SymbolIcon Symbol="Keyboard" />
+                </settings:SettingsCard.HeaderIcon>
+                <StackPanel Orientation="Horizontal" Spacing="12">
+                    <ItemsControl x:Name="HotkeyChips" ItemsSource="{x:Null}" VerticalAlignment="Center">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Orientation="Horizontal" Spacing="6" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="x:String">
+                                <Border Style="{StaticResource KbdChip}">
+                                    <TextBlock Text="{x:Bind}" Style="{StaticResource CaptionTextBlockStyle}" />
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <Button x:Name="ChangeHotkey" Click="ChangeHotkey_Click" AutomationProperties.Name="Change mode-switch hotkey" />
+                </StackPanel>
+            </settings:SettingsCard>
+            <TextBox
+                x:Name="CaptureBox"
+                Visibility="Collapsed"
+                Margin="2,8,0,8"
+                IsReadOnly="True"
+                KeyDown="CaptureBox_KeyDown"
+                AutomationProperties.Name="Hotkey capture" />
+            <TeachingTip
+                x:Name="HotkeyTip"
+                Target="{x:Bind ChangeHotkey}"
+                CloseButtonContent="Got it"
+                IsOpen="False" />
+            <settings:SettingsCard x:Name="PillCard">
+                <settings:SettingsCard.HeaderIcon>
+                    <SymbolIcon Symbol="TouchPointer" />
+                </settings:SettingsCard.HeaderIcon>
+                <ToggleSwitch x:Name="PillToggle" OnContent="" OffContent="" Toggled="PillToggle_Toggled" AutomationProperties.Name="Touch mode pill" />
+            </settings:SettingsCard>
+            <settings:SettingsCard x:Name="TkbCard">
+                <settings:SettingsCard.HeaderIcon>
+                    <SymbolIcon Symbol="TouchPointer" />
+                </settings:SettingsCard.HeaderIcon>
+                <ToggleSwitch x:Name="TkbAwareToggle" OnContent="" OffContent="" Toggled="TkbAwareToggle_Toggled" AutomationProperties.Name="Touch keyboard state in the tray" />
+            </settings:SettingsCard>
+
+            <TextBlock x:Name="StartupHeader" Style="{StaticResource SectionHeader}" />
+            <settings:SettingsCard x:Name="StartupCard">
+                <settings:SettingsCard.HeaderIcon>
+                    <SymbolIcon Symbol="Play" />
+                </settings:SettingsCard.HeaderIcon>
+                <ToggleSwitch x:Name="StartupToggle" OnContent="" OffContent="" Toggled="StartupToggle_Toggled" AutomationProperties.Name="Start with Windows" />
+            </settings:SettingsCard>
+        </StackPanel>
+    </ScrollViewer>
+</local:SettingsPage>

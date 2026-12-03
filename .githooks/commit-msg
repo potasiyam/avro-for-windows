@@ -1,0 +1,8 @@
+#!/bin/sh
+# Strip a UTF-8 BOM from the first line of the commit message.
+# Anomaly-register P1 (Report-CandidateEngine-Design-2026-09-02.md §13): the
+# Windows editor writes COMMIT_EDITMSG as UTF-8-BOM; 12 subjects in this
+# repo's history start with U+FEFF, which leaves a stray glyph in
+# `git log --oneline` and makes `git log --grep '^fix('` miss them.
+# Enable repo-locally: git config core.hooksPath .githooks
+sed -i '1s/^\xef\xbb\xbf//' "$1"

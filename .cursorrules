@@ -1,0 +1,15 @@
+# .cursorrules
+
+Canonical agent rules: [AGENTS.md](AGENTS.md) - read it fully before any work.
+This file is a pointer only; AGENTS.md is the single source of truth.
+
+## Section map
+
+  - Status snapshot / Layout / Commands -> AGENTS.md 'Status snapshot', 'Layout', 'Commands (Windows PowerShell)'
+  - Quality gates & conventions -> AGENTS.md 'Quality gates & conventions (#108)'
+  - Architecture + data/git rules -> AGENTS.md 'Architecture rules', 'Rules - data & git'
+  - TSF/activation/registration -> AGENTS.md 'Rules - TSF, activation & registration'
+  - Engine/typing fidelity -> AGENTS.md 'Rules - engine & typing fidelity'
+  - Installer/release -> AGENTS.md 'Rules - installer & release'
+  - Environment/tooling/process/verification -> AGENTS.md 'Rules - environment & tooling', 'Rules - process & verification'
+  - Lessons index -> AGENTS.md 'Lessons index'

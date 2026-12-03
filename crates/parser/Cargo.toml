@@ -1,0 +1,22 @@
+[package]
+name = "avro-keyboard-parser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Avro phonetic engine, ported to Rust. Pure, no Win32 deps."
+
+[dependencies]
+regex = "1"
+rusqlite = { version = "0.40", features = ["bundled"] }
+# P0 decision: mmap-backed n-gram blobs. fst 0.4 has no
+# from_path — the backing is a memmap2::Mmap handed to Map/Set::new.
+# levenshtein: the automaton module (Lucene-style DFA∩FST intersection) —
+# the researched plan-B accelerator for the parked fuzzy tier.
+fst = { version = "0.4", features = ["levenshtein"] }
+memmap2 = "0.9"
+
+[dev-dependencies]
+# G1/G3 eval provenance (audit Defect 3): SHA-256 of the lm blobs printed
+# with every benchmark/eval report. Dev-only — never shipped in the DLL.
+sha2 = "0.10"

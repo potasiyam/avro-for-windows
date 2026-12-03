@@ -1,0 +1,4 @@
+# Clippy configuration (#108). MSRV matches rust-toolchain.toml so
+# msrv-sensitive lints judge against the pinned toolchain, not whatever
+# clippy build is running.
+msrv = "1.97.1"

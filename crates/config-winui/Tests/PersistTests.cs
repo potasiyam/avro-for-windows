@@ -1,0 +1,265 @@
+using AvroKeyboardConfig.Core;
+using Xunit;
+
+namespace AvroKeyboardConfig.Core.Tests;
+
+/// The registry YES/NO dialect — the wire contract with tsf/settings.rs (the
+/// DLL's twin reader). Driven through in-memory getters, never the live hive.
+public class PersistDialectTests
+{
+    static EngineOptions Parse(Dictionary<string, string> values) =>
+        Persist.OptionsFromGetter(name => values.TryGetValue(name, out var v) ? v : null);
+
+    static Dictionary<string, string> Empty => new();
+
+    [Fact]
+    public void Absent_keys_fall_back_to_avro_defaults()
+    {
+        var o = Parse(Empty);
+        Assert.False(o.EnableJoNukta);
+        Assert.True(o.PipeToDot);
+        Assert.True(o.Autocorrect);
+        Assert.Equal(PhoneticMode.Dict, o.PhoneticMode); // OUR divergence, not classic's CHAR
+        Assert.True(o.OldStyleReph);
+        Assert.True(o.VowelFormating);
+        Assert.True(o.AutomaticallyFixChandra);
+        Assert.True(o.NumpadBangla);
+        Assert.False(o.FullOldStyleTyping);
+        Assert.True(o.ShowPrevWindow);
+        Assert.True(o.TabBrowsing);
+        Assert.True(o.FollowCaret);
+        Assert.True(o.SaveCandidate);
+        Assert.True(o.SmartRank);
+        Assert.True(o.Predict);
+        Assert.False(o.FuzzyMatch); // parked (G2 under bar) — not flipped by the 2026-11-06 directive
+        Assert.True(o.WordCompletion);
+
+        // #135 toggle persistence dialect (pure C# twin of Rust
+        // update_check_enabled): absent = ON, 0 = OFF, any nonzero = ON, and
+        // the encoder round-trips back to the REG_DWORD written by the toggle.
+        Assert.True(UpdateState.EnabledFromValue(null));
+        Assert.True(UpdateState.EnabledFromValue(1));
+        Assert.True(UpdateState.EnabledFromValue(2));
+        Assert.False(UpdateState.EnabledFromValue(0));
+        Assert.Equal(1, UpdateState.EnabledToDword(true));
+        Assert.Equal(0, UpdateState.EnabledToDword(false));
+    }
+
+    [Theory]
+    [InlineData("YES", true)]
+    [InlineData("yes", true)]
+    [InlineData("TRUE", true)]
+    [InlineData("1", true)]
+    [InlineData("  YES  ", true)]
+    [InlineData("NO", false)]
+    [InlineData("false", false)]
+    [InlineData("0", false)]
+    public void Yes_no_dialect_accepts_all_accepted_spellings(string raw, bool expected)
+    {
+        Assert.Equal(expected, Parse(new() { { "PipeToDot", raw } }).PipeToDot);
+    }
+
+    [Theory]
+    [InlineData("maybe")]
+    [InlineData("2")]
+    [InlineData("")]
+    [InlineData("  ")]
+    public void Malformed_values_reset_to_default(string raw)
+    {
+        // Present-but-garbage behaves like absent: Avro resets to default.
+        Assert.True(Parse(new() { { "PipeToDot", raw } }).PipeToDot);
+        Assert.False(Parse(new() { { "EnableJoNukta", raw } }).EnableJoNukta);
+    }
+
+    [Theory]
+    [InlineData("DICT", PhoneticMode.Dict)]
+    [InlineData("dict", PhoneticMode.Dict)]
+    [InlineData(" CHAR ", PhoneticMode.Char)]
+    [InlineData("ONLYCHAR", PhoneticMode.OnlyChar)]
+    public void Phonetic_mode_maps_all_registry_strings(string raw, PhoneticMode expected)
+    {
+        Assert.Equal(expected, Parse(new() { { "PhoneticMode", raw } }).PhoneticMode);
+    }
+
+    [Theory]
+    [InlineData("XML")]
+    [InlineData("")]
+    public void Unknown_phonetic_mode_falls_back_to_dict(string raw)
+    {
+        Assert.Equal(PhoneticMode.Dict, Parse(new() { { "PhoneticMode", raw } }).PhoneticMode);
+    }
+
+    [Fact]
+    public void Merged_toggle_absent_inherits_save_candidate()
+    {
+        // RestoreSavedCandidate is GUI-merged into SaveCandidate: when the key
+        // never existed, the value follows SaveCandidate (Rust twin behavior).
+        Assert.True(Parse(new() { { "SaveCandidate", "NO" } }).RestoreSavedCandidate == false);
+        Assert.True(Parse(Empty).RestoreSavedCandidate); // inherits SaveCandidate default true
+    }
+
+    [Theory]
+    [InlineData("YES", true)]
+    [InlineData("NO", false)]
+    public void Merged_toggle_explicit_value_wins_over_save_candidate(string raw, bool expected)
+    {
+        var o = Parse(new() { { "SaveCandidate", "YES" }, { "RestoreSavedCandidate", raw } });
+        Assert.Equal(expected, o.RestoreSavedCandidate);
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("YES", true)]
+    [InlineData("yes", true)]
+    [InlineData("garbage", true)] // malformed -> ruling default
+    [InlineData("NO", false)]
+    [InlineData("0", false)]
+    public void Touch_mode_pill_defaults_to_visible_and_opt_out_wins(string? raw, bool expected)
+    {
+        // #133 Ruling C: the pill is ON by default; TouchModePill is the
+        // opt-out (the C# twin of tsf/settings.rs touch_pill_from_getter).
+        Assert.Equal(expected, Persist.TouchPillFromGetter(_ => raw));
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("", false)]
+    [InlineData("  ", false)]
+    [InlineData("garbage", false)]
+    [InlineData("NO", false)]
+    [InlineData("0", false)]
+    [InlineData("FALSE", false)]
+    [InlineData("YES", true)]
+    [InlineData(" yes ", true)]
+    [InlineData("TRUE", true)]
+    [InlineData("1", true)]
+    public void Touch_keyboard_aware_defaults_off_and_yes_wins(string? raw, bool expected)
+    {
+        // #188: the tray presence checkmark is opt-in — absent/garbage/NO
+        // read false; only YES/TRUE/1 turns it on (the C# twin of
+        // persist.rs touch_keyboard_aware_from_getter).
+        Assert.Equal(expected, Persist.TouchKeyboardAwareFromGetter(raw));
+    }
+
+    [Fact]
+    public void Missing_hotkey_falls_back_to_ctrl_f12()
+    {
+        var (vk, mods) = Persist.NormalizeModeSwitchKey(null, null);
+        Assert.Equal("0x7B", vk);
+        Assert.Equal("2", mods);
+    }
+
+    [Fact]
+    public void Blank_hotkey_falls_back_but_real_values_pass_through_trimmed()
+    {
+        var (vk, mods) = Persist.NormalizeModeSwitchKey("  ", " 9 ");
+        Assert.Equal(Persist.DefaultModeSwitchVk, vk);
+        Assert.Equal("9", mods);
+        var (vk2, mods2) = Persist.NormalizeModeSwitchKey("0x70", "12");
+        Assert.Equal("0x70", vk2);
+        Assert.Equal("12", mods2);
+    }
+}
+
+/// Round-trips against the REAL HKCU app key: values saved back identical;
+/// only the SettingsVersion counter moves (every DLL re-reads identical
+/// options — the same mutation class --selftest performs).
+public class PersistRoundTripTests
+{
+    [Fact]
+    public void Save_then_load_preserves_every_field()
+    {
+        var before = Persist.LoadOptions();
+        before.EnableJoNukta = !before.EnableJoNukta;
+        before.PipeToDot = !before.PipeToDot;
+        before.PhoneticMode = before.PhoneticMode == PhoneticMode.Dict
+            ? PhoneticMode.Char : PhoneticMode.Dict;
+        try
+        {
+            Assert.True(Persist.Save(before));
+            var after = Persist.LoadOptions();
+            Assert.Equal(before.EnableJoNukta, after.EnableJoNukta);
+            Assert.Equal(before.PipeToDot, after.PipeToDot);
+            Assert.Equal(before.Autocorrect, after.Autocorrect);
+            Assert.Equal(before.PhoneticMode, after.PhoneticMode);
+            Assert.Equal(before.OldStyleReph, after.OldStyleReph);
+            Assert.Equal(before.VowelFormating, after.VowelFormating);
+            Assert.Equal(before.AutomaticallyFixChandra, after.AutomaticallyFixChandra);
+            Assert.Equal(before.NumpadBangla, after.NumpadBangla);
+            Assert.Equal(before.FullOldStyleTyping, after.FullOldStyleTyping);
+            Assert.Equal(before.ShowPrevWindow, after.ShowPrevWindow);
+            Assert.Equal(before.TabBrowsing, after.TabBrowsing);
+            Assert.Equal(before.FollowCaret, after.FollowCaret);
+            Assert.Equal(before.SaveCandidate, after.SaveCandidate);
+            Assert.Equal(before.SaveCandidate, after.RestoreSavedCandidate); // merged toggle
+            Assert.Equal(before.SmartRank, after.SmartRank);
+            Assert.Equal(before.Predict, after.Predict);
+            Assert.Equal(before.FuzzyMatch, after.FuzzyMatch);
+            Assert.Equal(before.WordCompletion, after.WordCompletion);
+        }
+        finally
+        {
+            Assert.True(Persist.Save(before)); // restore the flipped fields
+        }
+    }
+
+    [Fact]
+    public void Settings_version_bumps_by_exactly_one()
+    {
+        uint v1 = Reload.SettingsVersion();
+        uint v2 = Reload.BumpSettingsVersion();
+        Assert.Equal(unchecked(v1 + 1), v2);
+    }
+
+    [Fact]
+    public void Locale_tag_reads_canonically()
+    {
+        // Whatever is stored, LoadLocaleTag returns exactly bn-BD or bn-IN.
+        var tag = Persist.LoadLocaleTag();
+        Assert.Contains(tag, new[] { "bn-BD", "bn-IN" });
+    }
+}
+
+/// The tray-mirror and OS-state parsing contracts — the read side the Home
+/// hero, pane footer and Language page lean on. The tray icon itself lives
+/// in the egui host (crates/config); this app only consumes its mirror.
+public class RegistryMirrorParsingTests
+{
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(0, false)]
+    [InlineData(2, true)] // any nonzero DWORD = published-on
+    public void Mode_open_mirror_parses_reg_dword(int raw, bool expected)
+    {
+        Assert.Equal(expected, Persist.ParseModeOpen(raw));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("YES")]
+    [InlineData(1.0)]
+    public void Mode_open_mirror_unpublished_or_nonnumeric_reads_null(object? raw)
+    {
+        Assert.Null(Persist.ParseModeOpen(raw));
+    }
+
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(0, false)]
+    [InlineData(null, true)]
+    [InlineData("dark", true)] // garbage → light, the system default
+    public void Apps_use_light_theme_parses_with_light_default(object? raw, bool expected)
+    {
+        Assert.Equal(expected, Persist.ParseAppsUseLightTheme(raw));
+    }
+
+    [Fact]
+    public void Per_app_input_mask_is_byte4_bit0x80()
+    {
+        Assert.Null(Persist.ParsePerAppInput(null));
+        Assert.Null(Persist.ParsePerAppInput(new byte[] { 1, 2, 3, 4 })); // too short
+        Assert.False(Persist.ParsePerAppInput(new byte[] { 0, 0, 0, 0, 0x7F }));
+        Assert.True(Persist.ParsePerAppInput(new byte[] { 0, 0, 0, 0, 0x80 }));
+        Assert.True(Persist.ParsePerAppInput(new byte[] { 9, 9, 9, 9, 0x81 })); // bit set among others
+    }
+}

@@ -1,0 +1,262 @@
+<?xml version='1.0' encoding='utf-8'?>
+<!--
+  Avro Keyboard MSI (WiX Toolset v6.0.2 / v4 schema).
+
+  Schema compatibility (#98): both WiX v6 and WiX v7 read this v4-schema
+  .wxs unchanged. The ONLY v7-specific behavior is its added EULA/license
+  gate at build time; v6 (the pinned toolchain) has no such gate. Upgrading
+  to v7 therefore changes nothing here except that gate.
+
+  Per-machine product: always-on host (tray + mode-switch hotkey) + TSF DLL
+  (self-registered via an elevated deferred regsvr32 custom action), Bangla
+  data, the bundled LM pack (n-gram blobs; CC-BY-4.0 attribution travels
+  beside them), the two bundled fonts (TrueType registrations) with their
+  license texts, and the WinUI settings app (NativeAOT native exe,
+  harvested into ConfigAppComponents).
+-->
+<!-- Product version; build-msi.ps1 always passes -d Version=<workspace version>
+     (parsed from the root Cargo.toml) — this fallback exists only for bare
+     `wix build` runs and must be bumped with the workspace. -->
+<?ifndef Version ?>
+<?define Version = "0.0.1-alpha.1" ?>
+<?endif?>
+<!-- Data payload dir (relative to this wxs). Override with
+     -d DataDir=<absolute staged copy> for LOCAL builds only: every TSF host
+     in a dev session holds data\Database.db3 + data\lm open in-proc (the
+     AGENTS.md gotcha), and wix cannot open them for packing. CI and
+     build-msi.ps1 never pass this; the default is the repo tree. -->
+<?ifndef DataDir ?>
+<?define DataDir = "../../../data" ?>
+<?endif?>
+<!-- Where cargo put the release PEs. Default = the x64 host build
+     (target/release); build-msi.ps1 -Arch arm64 passes the cross-build
+     target folder. The architecture itself comes from `wix build -arch`,
+     never a hand-passed define: the MSI platform, the install folder and
+     the PE sources must agree. -->
+<?ifndef BinDir ?>
+<?define BinDir = "../../../target/release" ?>
+<?endif?>
+<!-- Install root follows the package platform. WiX maps ProgramFiles6432Folder
+     to ProgramFiles64Folder for EVERY non-x86 platform (arm64 included), so
+     the conditional below is belt-and-braces explicitness, not a correctness
+     requirement - the resolution is identical either way. -->
+<?if $(sys.BUILDARCH) = "arm64" ?>
+<?define ProgramFilesDir = "ProgramFiles64Folder" ?>
+<?else?>
+<?define ProgramFilesDir = "ProgramFiles6432Folder" ?>
+<?endif?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+
+  <Package Name="Avro Keyboard"
+           Manufacturer="OmicronLab"
+           Version="$(var.Version)"
+           Language="1033"
+           UpgradeCode="15C15F08-0128-4527-87EB-6BBD27BB758F"
+           Scope="perMachine">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Avro Keyboard is already installed."/>
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high"/>
+
+    <Property Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]"/>
+
+    <!-- Brand icon for the MSI itself: the Add/Remove Programs entry renders
+         it via ARPPRODUCTICON instead of the generic MSI icon. Fluent ink is
+         the reserved installer tile (apps use Fluent amber). SourceFile
+         resolves against the build CWD (crates\installer\wix), matching
+         every other relative source here. -->
+    <Icon Id="AvroKeyboard.ico" SourceFile="../../../assets/avro-installer.ico"/>
+    <Property Id="ARPPRODUCTICON" Value="AvroKeyboard.ico"/>
+
+    <StandardDirectory Id="$(var.ProgramFilesDir)">
+      <Directory Id="INSTALLFOLDER" Name="Avro Keyboard">
+        <Directory Id="DATAFOLDER" Name="data">
+          <Directory Id="LMFOLDER" Name="lm"/>
+          <!-- The font LICENSE TEXTS ride with the payload, not with the
+               font binaries: %WINDIR%\Fonts is for font files only (#77).
+               The .ttf files stay in the MSI FontsFolder below. -->
+          <Directory Id="FONTLICENSEFOLDER" Name="fonts"/>
+        </Directory>
+        <!-- The WinUI 3 settings app, NativeAOT native exe (~11 MB/7 files,
+             no .NET runtime): harvested at build time into the
+             ConfigAppComponents group (tools/harvest-config.ps1). The
+             WindowsAppSDK runtime installs as a chain package (see the
+             Burn bundle). -->
+        <Directory Id="CONFIGFOLDER" Name="config">
+          <Directory Id="CONFIGASSETS" Name="Assets"/>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <!-- Fonts go to the REAL Windows Fonts folder: FontsFolder is the MSI
+         standard directory ([WindowsFolder]Fonts), which is what the
+         TrueType="yes" registrations + RegisterFonts action pair with. It
+         was once declared as a custom "fonts" dir under data\ — that
+         shadowed the standard target and installed fonts beside the data
+         instead of registering them with the system. -->
+    <StandardDirectory Id="FontsFolder"/>
+
+    <!-- The settings UI is the WinUI app (crates/config-winui), harvested
+         from its NativeAOT publish output into ConfigAppComponents.
+         The host owns the tray + mode-switch hotkey and launches the settings
+         app from its Settings menu. If the app is absent (e.g. an older
+         install), the host logs "AvroKeyboardConfig.exe not found". -->
+    <Component Id="HostExe" Directory="INSTALLFOLDER" Guid="*">
+      <File Id="HostExeFile" Source="$(var.BinDir)/AvroKeyboardHost.exe" KeyPath="yes">
+        <Shortcut Id="StartMenuShortcut" Name="Avro Keyboard" Description="Avro Keyboard (system tray)" Directory="ProgramMenuFolder" Advertise="yes" WorkingDirectory="INSTALLFOLDER"/>
+        <Shortcut Id="DesktopShortcut" Name="Avro Keyboard" Description="Avro Keyboard (system tray)" Directory="DesktopFolder" Advertise="yes" WorkingDirectory="INSTALLFOLDER"/>
+      </File>
+    </Component>
+
+    <Component Id="TsfDll" Directory="INSTALLFOLDER" Guid="*">
+      <File Id="TsfDllFile" Source="$(var.BinDir)/AvroKeyboard.dll" KeyPath="yes"/>
+    </Component>
+
+    <!-- The license text itself must land on disk — WixUILicenseRtf is
+         UI-only, and an installed MPL binary needs the MPL text beside it. -->
+    <Component Id="LicenseFile" Directory="INSTALLFOLDER" Guid="*">
+      <File Id="LicenseMd" Source="../../../LICENSE.md" KeyPath="yes"/>
+    </Component>
+
+    <!-- Third-party notices (statically linked crates) beside the license. -->
+    <Component Id="NoticesFile" Directory="INSTALLFOLDER" Guid="*">
+      <File Id="ThirdPartyNotices" Source="../../../THIRD-PARTY-NOTICES.md" KeyPath="yes"/>
+    </Component>
+
+    <Component Id="DataFiles" Directory="DATAFOLDER" Guid="{7025E4F8-E994-4FAA-9FB8-2F57972C2152}">
+      <File Id="AutodictFile" Source="$(var.DataDir)/autodict.dct" KeyPath="yes"/>
+      <File Id="DatabaseFile" Source="$(var.DataDir)/Database.db3"/>
+    </Component>
+
+    <Component Id="KalpurushFont" Directory="FontsFolder" Guid="{05F64C54-E38E-45B2-8529-2297B6F5779D}">
+      <File Id="KalpurushTtf" Source="$(var.DataDir)/fonts/kalpurush.ttf" KeyPath="yes" TrueType="yes"/>
+    </Component>
+
+    <Component Id="SiyamRupaliFont" Directory="FontsFolder" Guid="{9378CA5C-1B43-4A6E-B45C-ED9E4D9EFEA6}">
+      <File Id="SiyamRupaliTtf" Source="$(var.DataDir)/fonts/Siyamrupali.ttf" KeyPath="yes" TrueType="yes"/>
+    </Component>
+
+    <!-- Font license texts: the payload tree, NOT %WINDIR%\Fonts — that
+         folder is for font binaries only (#77). The pairing each license
+         documents is kept in data\README.md and THIRD-PARTY-NOTICES.md. -->
+    <Component Id="FontLicenses" Directory="FONTLICENSEFOLDER" Guid="{8B4C7A26-9D1E-4F53-8B72-6C0A3D9E1F44}">
+      <File Id="KalpurushOfl" Source="$(var.DataDir)/fonts/Kalpurush-OFL.txt" KeyPath="yes"/>
+      <File Id="SiyamRupaliGpl" Source="$(var.DataDir)/fonts/SiyamRupali-gpl.txt"/>
+    </Component>
+
+    <!-- LM pack (n-gram blobs behind completion/prediction/SmartRank): the
+         blobs are NOT committed — tools\fetch-lm-pack.ps1 populates data\lm
+         from the sha256-pinned lm-pack-v1 release (tools\lm-pack-v1.pin)
+         before wix build. The DLL probes this installed folder first
+         (tsf settings.rs bundled_lm_dir); ATTRIBUTION.txt is the CC-BY-4.0
+         credit for the corpus-derived counts and MUST travel with them. -->
+    <Component Id="LmPack" Directory="LMFOLDER" Guid="7F27744C-2F23-46CB-83FC-3DF7FC68025D">
+      <File Id="LmUnigram" Source="$(var.DataDir)/lm/unigram.fst" KeyPath="yes"/>
+      <File Id="LmSucc" Source="$(var.DataDir)/lm/succ.fst"/>
+      <File Id="LmBigram" Source="$(var.DataDir)/lm/bigram.fst"/>
+      <File Id="LmManifest" Source="$(var.DataDir)/lm/manifest.txt"/>
+      <File Id="LmAttribution" Source="$(var.DataDir)/lm/ATTRIBUTION.txt"/>
+    </Component>
+
+    <CustomAction Id="RegisterTsfDll"
+                  Directory="INSTALLFOLDER"
+                  ExeCommand="[System64Folder]regsvr32.exe /s &quot;[INSTALLFOLDER]AvroKeyboard.dll&quot;"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="check"/>
+
+    <!-- regsvr32 can exit 0 while writing nothing (observed live). Fail the
+         install unless the Bangla profile key actually exists under CTF\TIP.
+         (Query the exact key: `reg query /f` matches value data, NOT key
+         names — a /f search for the profile GUID finds nothing and always
+         fails the check.) -->
+    <CustomAction Id="VerifyTsfDll"
+                  Directory="INSTALLFOLDER"
+                  ExeCommand="[System64Folder]reg.exe query &quot;HKLM\SOFTWARE\Microsoft\CTF\TIP\{48E0917F-240B-4786-B6DF-9C20736E73E8}\LanguageProfile\0x00000845\{9A808248-44DC-43D6-B384-0005C5626714}&quot;"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="check"/>
+    <CustomAction Id="VerifyTsfDllLegacy"
+                  Directory="INSTALLFOLDER"
+                  ExeCommand="[System64Folder]reg.exe query &quot;HKLM\SOFTWARE\Microsoft\CTF\TIP\{48E0917F-240B-4786-B6DF-9C20736E73E8}\LanguageProfile\0x00000445\{9A808248-44DC-43D6-B384-0005C5626714}&quot;"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="check"/>
+
+    <!-- Per-user enablement (chewing-tsf EnableTIP pattern): run the host
+         impersonated — the installing user, no elevation — so the keyboard
+         appears in Win+Space the moment setup finishes. The elevated
+         registration above is machine-wide; this adds the TIP to THIS user's
+         enabled-input list via input.dll!InstallLayoutOrTip. (The enable-tip
+         flag moved to the host when the egui exe was removed 2026-10-26.) -->
+    <CustomAction Id="EnableTIP"
+                  Directory="INSTALLFOLDER"
+                  ExeCommand="&quot;[INSTALLFOLDER]AvroKeyboardHost.exe&quot; --enable-tip"
+                  Execute="deferred"
+                  Impersonate="yes"
+                  Return="ignore"/>
+
+    <!-- Uninstall counterpart of EnableTIP (#219): impersonated, as the
+         uninstalling user, and BEFORE the registration is removed (the live
+         half of the removal calls TSF for the still-registered TIP). Skipped
+         on a major upgrade: the TIP is unregistered and re-registered under
+         the same GUIDs, so the user's entry stays valid. -->
+    <CustomAction Id="DisableTIP"
+                  Directory="INSTALLFOLDER"
+                  ExeCommand="&quot;[INSTALLFOLDER]AvroKeyboardHost.exe&quot; --disable-tip"
+                  Execute="deferred"
+                  Impersonate="yes"
+                  Return="ignore"/>
+
+    <CustomAction Id="UnregisterTsfDll"
+                  Directory="INSTALLFOLDER"
+                  ExeCommand="[System64Folder]regsvr32.exe /s /u &quot;[INSTALLFOLDER]AvroKeyboard.dll&quot;"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore"/>
+
+    <InstallExecuteSequence>
+      <Custom Action="RegisterTsfDll" After="InstallFiles" Condition="NOT Installed"/>
+    <Custom Action="VerifyTsfDll" After="RegisterTsfDll" Condition="NOT Installed"/>
+    <Custom Action="VerifyTsfDllLegacy" After="VerifyTsfDll" Condition="NOT Installed"/>
+    <Custom Action="EnableTIP" After="VerifyTsfDllLegacy" Condition="NOT Installed"/>
+      <Custom Action="DisableTIP" Before="UnregisterTsfDll" Condition="REMOVE AND NOT UPGRADINGPRODUCTCODE"/>
+      <Custom Action="UnregisterTsfDll" Before="RemoveFiles" Condition="REMOVE"/>
+      <RegisterFonts Sequence="5300"/>
+      <UnregisterFonts Sequence="3400"/>
+    </InstallExecuteSequence>
+
+    <!-- Offer to start the host on finish: it adds the keyboard to the
+         user's Win+Space list (per-user state the elevated MSI can't write
+         for every account), shows the tray, and owns the mode-switch hotkey.
+         The stock ExitDialog renders the checkbox when
+         WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT is set and runs WixShellExec on
+         Finish when checked. -->
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Start Avro Keyboard (system tray)"/>
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1"/>
+    <Property Id="WixShellExecTarget" Value="[#HostExeFile]"/>
+
+    <WixVariable Id="WixUILicenseRtf" Value="License.rtf"/>
+
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER"/>
+
+    <Feature Id="Complete"
+             Title="Avro Keyboard"
+             Description="Avro Keyboard Bengali phonetic IME (TSF), host, data, LM pack and fonts."
+             Level="1"
+             ConfigurableDirectory="INSTALLFOLDER"
+             Display="expand">
+      <ComponentRef Id="HostExe"/>
+      <ComponentRef Id="TsfDll"/>
+      <ComponentRef Id="LicenseFile"/>
+      <ComponentRef Id="NoticesFile"/>
+      <ComponentRef Id="DataFiles"/>
+      <ComponentRef Id="KalpurushFont"/>
+      <ComponentRef Id="SiyamRupaliFont"/>
+      <ComponentRef Id="FontLicenses"/>
+      <ComponentRef Id="LmPack"/>
+      <ComponentGroupRef Id="ConfigAppComponents"/>
+    </Feature>
+
+  </Package>
+</Wix>

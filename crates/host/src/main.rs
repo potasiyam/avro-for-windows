@@ -1,0 +1,1817 @@
+//! AvroKeyboardHost — the always-on tray host: one hidden window, one
+//! blocking wait, no GUI framework. Owns the mode-switch hotkey
+//! (§system-hotkey), the tray + badge (WinEvent hook + the activation
+//! sink for switches with no foreground change, no polling),
+//! single-instance/show-settings, launch self-heal, and the save signal.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::os::windows::ffi::OsStrExt;
+use std::time::Duration;
+
+use windows::core::{w, BOOL, PCWSTR};
+
+use avro_keyboard_config::hotkey::{parse_mods, parse_vk};
+use avro_keyboard_config::{badge, persist, probe, reload, single, switch};
+use windows::Win32::Foundation::{
+    CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WAIT_EVENT, WAIT_OBJECT_0, WPARAM,
+};
+use windows::Win32::Graphics::Gdi::{
+    CreateBitmap, CreateDIBSection, DeleteObject, DIB_RGB_COLORS, HBITMAP,
+};
+use windows::Win32::Storage::FileSystem::{
+    GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::RemoteDesktop::{
+    WTSRegisterSessionNotification, WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
+};
+use windows::Win32::System::SystemInformation::GetTickCount64;
+use windows::Win32::System::Threading::{
+    OpenProcess, ResetEvent, WaitForSingleObject, INFINITE, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::Accessibility::SetWinEventHook;
+use windows::Win32::UI::HiDpi::{
+    GetDpiForSystem, GetSystemMetricsForDpi, SetProcessDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, GetDoubleClickTime, RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS,
+};
+use windows::Win32::UI::Shell::{
+    ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIM_ADD,
+    NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK, NOTIFYICONDATAW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, ChangeWindowMessageFilterEx, CreateIconIndirect, CreatePopupMenu, CreateWindowExW,
+    DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, EnumWindows,
+    GetCursorPos, GetWindowThreadProcessId, IsWindow, KillTimer, MessageBoxW,
+    MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW,
+    SetForegroundWindow, SetTimer, TrackPopupMenu, TranslateMessage, EVENT_SYSTEM_FOREGROUND,
+    HICON, ICONINFO, MB_ICONINFORMATION, MB_OK, MENU_ITEM_FLAGS, MF_CHECKED, MSG, MSGFLT_ALLOW,
+    MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SM_CXSMICON, SW_SHOWNORMAL, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_QUIT, WM_RBUTTONUP,
+    WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_OVERLAPPED,
+    WTS_CONSOLE_CONNECT, WTS_REMOTE_CONNECT, WTS_SESSION_LOGON, WTS_SESSION_UNLOCK,
+};
+
+mod activation_sink;
+mod fetch;
+mod tabtip;
+mod update;
+
+/// Tray callback message (`WM_APP`-range).
+const WM_APP_TRAY: u32 = WM_APP + 1;
+/// Badge re-sync request: the WinEvent hook posts it on focus changes, the
+/// input-profile activation sink on profile switches.
+const WM_APP_BADGE: u32 = WM_APP + 2;
+
+/// The hidden window's handle for the WinEvent callback (fn pointer, no
+/// closures). Set once after window creation.
+static BADGE_HWND: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+
+/// EVENT_SYSTEM_FOREGROUND hook: every foreground change re-requests a badge
+/// sync. The hook must do no work — just post to our own queue.
+// SAFETY: WinEventProc callback: the OS guarantees hhook/hwnd validity for the call; we only read event constants and forward to the host singleton — never unwraps, never blocks (COM-adjacent callback discipline).
+unsafe extern "system" fn badge_winevent_proc(
+    _hook: windows::Win32::UI::Accessibility::HWINEVENTHOOK,
+    _event: u32,
+    _hwnd: HWND,
+    _idobject: i32,
+    _idchild: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if let Some(&raw) = BADGE_HWND.get() {
+        let _ = PostMessageW(
+            Some(HWND(raw as *mut _)),
+            WM_APP_BADGE,
+            WPARAM(0),
+            LPARAM(0),
+        );
+    }
+}
+/// Hotkey id (arbitrary, non-zero; wParam of WM_HOTKEY).
+const HOTKEY_ID: i32 = 0x3001;
+/// Menu commands returned by `TrackPopupMenu(TPM_RETURNCMD)`.
+const MENU_TOGGLE: u32 = 1;
+const MENU_SETTINGS: u32 = 2;
+const MENU_EXIT: u32 = 3;
+const MENU_ABOUT: u32 = 4;
+const MENU_CHECK_UPDATES: u32 = 5;
+const MENU_TOUCH_KEYBOARD: u32 = 6;
+
+/// Timer id for the jittered automatic update check (one timer, rescheduled
+/// after every check so backoff and the 24 h + jitter interval take effect).
+const UPDATE_TIMER_ID: usize = 1;
+
+/// Version stamped into this exe at build time (the workspace version).
+const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Idle wait cadence, currently unused (the badge moved to the WinEvent
+/// hook and the armed wait is INFINITE) — kept for future wait-set tuning.
+const IDLE_WAIT_MS: u32 = 500;
+/// Release-gate cadence while a fired press awaits its physical release.
+const DISARMED_WAIT_MS: u32 = 30;
+/// Left-click debounce floor; the actual window is the SYSTEM double-click
+/// time, never below this — a rapid multi-click burst must not fire one
+/// toggle per click.
+const CLICK_DEBOUNCE_MIN_MS: i64 = 1000;
+
+/// Monotonic tick for the debounce gate — `SystemTime` can step (NTP), and a
+/// backwards step makes the delta negative, passing the very next click.
+fn now_ms() -> i64 {
+    // SAFETY: pointerless Win32 thread/state query; nothing to violate.
+    unsafe { GetTickCount64() as i64 }
+}
+
+/// Unix seconds for the `LastUpdateCheck` registry value. A pre-epoch system
+/// clock (impossible in practice) degrades to 0 = "never checked".
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// One click per system double-click window, never less than the floor.
+fn click_debounce_ms() -> i64 {
+    // SAFETY: pointerless Win32 thread/state query; nothing to violate.
+    unsafe { GetDoubleClickTime().max(CLICK_DEBOUNCE_MIN_MS as u32) as i64 }
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// The installed TIP DLL: the registered path is ground truth, the sibling
+/// DLL is the dev-tree fallback (same layout as the installed folder).
+fn installed_dll_path() -> Option<std::path::PathBuf> {
+    if let Some(p) = avro_keyboard_config::health::tip_dll_path() {
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    std::env::current_exe()
+        .ok()?
+        .parent()
+        .map(|d| d.join("AvroKeyboard.dll"))
+        .filter(|p| p.is_file())
+}
+
+/// Read a PE's FileVersion *string* (the string-table value, not the numeric
+/// VS_FIXEDFILEINFO: the latter is 0.0.0.0 for a prerelease workspace version).
+fn file_version(path: &std::path::Path) -> Option<String> {
+    let raw: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let name = PCWSTR(raw.as_ptr());
+    // SAFETY: version-info APIs read a file the caller chose; every pointer
+    // handed back is validated before dereference and bounded by `block`.
+    unsafe {
+        let mut handle = 0u32;
+        let size = GetFileVersionInfoSizeW(name, Some(&mut handle));
+        if size == 0 {
+            return None;
+        }
+        let mut block = vec![0u8; size as usize];
+        GetFileVersionInfoW(name, Some(handle), size, block.as_mut_ptr().cast()).ok()?;
+
+        let mut translate: *mut std::ffi::c_void = std::ptr::null_mut();
+        let mut tlen = 0u32;
+        if !VerQueryValueW(
+            block.as_ptr().cast(),
+            w!("\\VarFileInfo\\Translation"),
+            &mut translate,
+            &mut tlen,
+        )
+        .as_bool()
+            || translate.is_null()
+            || (tlen as usize) < std::mem::size_of::<[u16; 2]>()
+        {
+            return None;
+        }
+        let pair = std::ptr::read_unaligned(translate.cast::<[u16; 2]>());
+        let sub = format!(
+            "\\StringFileInfo\\{:04x}{:04x}\\FileVersion",
+            pair[0], pair[1]
+        );
+        let mut sub_raw = wide(&sub);
+        let mut value: *mut std::ffi::c_void = std::ptr::null_mut();
+        let mut vlen = 0u32;
+        if !VerQueryValueW(
+            block.as_ptr().cast(),
+            PCWSTR(sub_raw.as_mut_ptr()),
+            &mut value,
+            &mut vlen,
+        )
+        .as_bool()
+            || value.is_null()
+            || vlen == 0
+        {
+            return None;
+        }
+        PCWSTR(value.cast::<u16>()).to_string().ok()
+    }
+}
+
+/// Pure text builder for the tray About box (unit-tested; no Win32 here).
+/// Short and structured — the same information hierarchy as the settings
+/// app's About card (app name, key/value version rows, a pointer to the full
+/// details) — rather than a raw three-line dump.
+fn about_text(host: &str, dll: Option<&str>) -> String {
+    format!(
+        "Avro Keyboard - phonetic Bangla IME (Rust port)\n\nHost: {host}\nTIP text service: {}\n\nFull details: Settings > About",
+        dll.unwrap_or("not installed")
+    )
+}
+
+#[cfg(test)]
+mod about_tests {
+    use super::*;
+
+    #[test]
+    fn about_text_shows_both_versions_and_degrades_without_a_dll() {
+        assert_eq!(
+            about_text("1.2.3", Some("1.2.3")),
+            "Avro Keyboard - phonetic Bangla IME (Rust port)\n\nHost: 1.2.3\nTIP text service: 1.2.3\n\nFull details: Settings > About"
+        );
+        assert_eq!(
+            about_text("1.2.3", None),
+            "Avro Keyboard - phonetic Bangla IME (Rust port)\n\nHost: 1.2.3\nTIP text service: not installed\n\nFull details: Settings > About"
+        );
+    }
+}
+
+/// RGBA raster → premultiplied-BGRA HICON built at the raster's own
+/// `side` (the size guard rejects any mismatch).
+// SAFETY: pure GDI pixel push: rgba is a caller-owned slice, CreateDIBSection writes into memory the OS returns; failures map to None.
+unsafe fn icon_from_rgba(rgba: &[u8], side: u32) -> Option<HICON> {
+    let mut bgra: Vec<u8> = Vec::with_capacity(rgba.len());
+    for px in rgba.chunks_exact(4) {
+        let (r, g, b, a) = (px[0] as u32, px[1] as u32, px[2] as u32, px[3] as u32);
+        // Premultiply so the alpha channel survives GDI's blit.
+        bgra.push(((b * a + 127) / 255) as u8);
+        bgra.push(((g * a + 127) / 255) as u8);
+        bgra.push(((r * a + 127) / 255) as u8);
+        bgra.push(a as u8);
+    }
+    let mut bi = windows::Win32::Graphics::Gdi::BITMAPINFO {
+        bmiHeader: windows::Win32::Graphics::Gdi::BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<windows::Win32::Graphics::Gdi::BITMAPINFOHEADER>() as u32,
+            biWidth: side as i32,
+            biHeight: -(side as i32), // top-down
+            biPlanes: 1,
+            biBitCount: 32,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+    // Asset-size guard: a truncated RGBA would overflow the DIB below.
+    if rgba.len() != (side * side * 4) as usize {
+        return None;
+    }
+    let hbm_color = CreateDIBSection(None, &bi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+    std::ptr::copy_nonoverlapping(bgra.as_ptr(), bits as *mut u8, bgra.len());
+    let hbm_mask: HBITMAP = CreateBitmap(side as i32, side as i32, 1, 1, None);
+    let info = ICONINFO {
+        fIcon: true.into(),
+        xHotspot: 0,
+        yHotspot: 0,
+        hbmMask: hbm_mask,
+        hbmColor: hbm_color,
+    };
+    // CreateIconIndirect copies the bitmaps; they are ours to free on BOTH
+    // paths (a failed icon creation must not leak either HBITMAP).
+    let icon = CreateIconIndirect(&info);
+    let _ = DeleteObject(hbm_color.into());
+    let _ = DeleteObject(hbm_mask.into());
+    icon.ok()
+}
+
+/// Tray art from the avro-icons project (tools/tray_rgba.py): the Bangla
+/// badge picks its tile by taskbar theme — light-neutral card on a light
+/// taskbar, brand amber on a dark one; the English icon is theme-agnostic.
+/// Rasters exist at 16/20/24/32 (the SM_CXSMICON ladder) and are returned
+/// with the picked rung: the icon is built at the raster's native size (the
+/// shell scales it) because the metric can sit BETWEEN rungs (SM_CXSMICON
+/// 28 at 175% DPI) — validating the raster against the metric instead would
+/// fail the size guard on every render there.
+const TRAY_SIZES: [u32; 4] = [16, 20, 24, 32];
+
+fn tray_icon(bangla: bool, dark: bool, size: u32) -> (u32, &'static [u8]) {
+    let s = TRAY_SIZES
+        .iter()
+        .copied()
+        .min_by_key(|&a| a.abs_diff(size))
+        .unwrap_or(32);
+    let bytes: &'static [u8] = match (bangla, dark, s) {
+        (true, true, 16) => include_bytes!("../../../assets/avro-tray-16-amber.rgba"),
+        (true, true, 20) => include_bytes!("../../../assets/avro-tray-20-amber.rgba"),
+        (true, true, 24) => include_bytes!("../../../assets/avro-tray-24-amber.rgba"),
+        (true, true, _) => include_bytes!("../../../assets/avro-tray-32-amber.rgba"),
+        (true, false, 16) => include_bytes!("../../../assets/avro-tray-16-card.rgba"),
+        (true, false, 20) => include_bytes!("../../../assets/avro-tray-20-card.rgba"),
+        (true, false, 24) => include_bytes!("../../../assets/avro-tray-24-card.rgba"),
+        (true, false, _) => include_bytes!("../../../assets/avro-tray-32-card.rgba"),
+        (false, _, 16) => include_bytes!("../../../assets/avro-tray-16-en.rgba"),
+        (false, _, 20) => include_bytes!("../../../assets/avro-tray-20-en.rgba"),
+        (false, _, 24) => include_bytes!("../../../assets/avro-tray-24-en.rgba"),
+        (false, _, _) => include_bytes!("../../../assets/avro-tray-32-en.rgba"),
+    };
+    (s, bytes)
+}
+
+/// The tray's small-icon side at the system (primary/taskbar) DPI.
+// SAFETY: pointerless system-metric queries (GetDpiForSystem/GetSystemMetricsForDpi).
+fn tray_icon_side() -> u32 {
+    unsafe {
+        let dpi = GetDpiForSystem();
+        let s = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
+        if s > 0 {
+            s as u32
+        } else {
+            32
+        }
+    }
+}
+
+struct Host {
+    hwnd: HWND,
+    nid: NOTIFYICONDATAW,
+    icon: Option<HICON>,
+    tray_added: bool,
+    /// The settings window process we spawned: (pid, process handle). On host
+    /// exit its windows get a graceful WM_CLOSE — an orphaned settings window
+    /// for a dead host is exactly the confusing state this avoids.
+    settings_proc: Option<(u32, HANDLE)>,
+    /// Release gate (config hotkey.rs `rearm_step` semantics): armed = the
+    /// last fired press's key has been physically released since.
+    armed: bool,
+    hotkey_vk: u32,
+    last_badge: Option<(bool, bool, u32)>,
+    last_click_ms: i64,
+    last_version: u32,
+    /// The advised input-profile activation sink — kept alive here,
+    /// unadvised on exit.
+    activation: Option<activation_sink::ActivationSink>,
+    /// Threads (tid → pid) where the DLL announced our TIP active — the
+    /// badge's truth for TSF-aware apps, where the HKL never moves
+    /// (no public API reports another thread's active TIP — the DLL announces).
+    active_tids: std::collections::HashMap<u32, u32>,
+    /// Release page of the version announced in the tray balloon. Set only
+    /// after the URL passes the `RELEASE_PAGE_PREFIX` guard; a balloon click
+    /// opens this (Details), never a string straight from the API response.
+    update_url: Option<String>,
+    /// #188 one-shot latch: the TKB layout preference was pushed for the
+    /// CURRENT Bangla stretch (reset on every English leg so the next
+    /// Bangla entry re-syncs — steady state stays churn-free).
+    tabtip_synced_for_bangla: bool,
+}
+
+/// The badge truth for one foreground reading — pure, unit-testable. The
+/// HKL langid leg serves classic thread-per-window apps; the tid/pid legs
+/// serve TSF-aware apps, where the TIP activates on a worker thread and
+/// the foreground HKL never moves (packaged apps especially).
+fn badge_truth(
+    active_tids: &std::collections::HashMap<u32, u32>,
+    fg_tid: u32,
+    langid: u16,
+    fg_pid: u32,
+) -> bool {
+    (langid & 0xFF) == 0x45
+        || active_tids.contains_key(&fg_tid)
+        || active_tids.values().any(|&p| p == fg_pid)
+}
+
+/// Which WTS session events mean the badge hwnd publish should be refreshed:
+/// the attach family only (console connect, RDP connect, logon, unlock).
+/// Detach events (disconnect/lock) are deliberately excluded — the window
+/// still exists while locked/disconnected, and republishing on detach would
+/// fight the exit path's unpublish.
+fn wts_event_needs_republish(event: u32) -> bool {
+    matches!(
+        event,
+        WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT | WTS_SESSION_LOGON | WTS_SESSION_UNLOCK
+    )
+}
+
+impl Host {
+    /// The badge's ONE truth (§badge-announce): the foreground HKL is Bangla, else
+    /// the TIP announced itself active on the foreground app's thread or
+    /// process — packaged apps run the TIP on a worker thread whose HKL
+    /// never moves, so HKL-only call sites snap the badge to EN mid-IME
+    /// until the next fg-hook wake corrects it. `None` = foreground
+    /// unreadable (caller logs "badge unchanged").
+    fn host_bangla(&self, fg: Option<(u32, u16, u32)>) -> Option<bool> {
+        let Some((fg_tid, langid, fg_pid)) = fg else {
+            return None;
+        };
+        Some(badge_truth(&self.active_tids, fg_tid, langid, fg_pid))
+    }
+
+    fn apply_badge(&mut self, is_bangla: bool) {
+        // #188 one-shot TKB layout push: fires once per EN→BN entry (hotkey,
+        // Win+Space wake, host start all land here) and is re-armed by every
+        // EN leg — a steady Bangla session performs zero TabTip restarts.
+        if is_bangla && !self.tabtip_synced_for_bangla {
+            self.tabtip_synced_for_bangla = true;
+            tabtip::sync_layout_for_bangla();
+        } else if !is_bangla {
+            self.tabtip_synced_for_bangla = false;
+        }
+        // Theme and DPI are re-read per flip (flips are rare) so mid-session
+        // changes show up on the next badge event even without broadcasts.
+        let dark = !avro_keyboard_config::persist::taskbar_uses_light_theme();
+        let side = tray_icon_side();
+        let key = (is_bangla, dark, side);
+        if self.last_badge == Some(key) {
+            return;
+        }
+        // SAFETY: tray_icon builds a local HBITMAP/icon pair owned by this object; NIM_MODIFY below only carries handle VALUES.
+        unsafe {
+            let (s, rgba) = tray_icon(is_bangla, dark, side);
+            // Build BEFORE touching the old icon: on a build
+            // failure keep the previous icon, leave last_badge unlatched so
+            // the next wake retries, and skip NIM_MODIFY — the tray keeps
+            // showing the last good state instead of going blank.
+            let Some(icon) = icon_from_rgba(rgba, s) else {
+                probe("host badge: icon build FAILED — keeping the previous icon");
+                return;
+            };
+            if let Some(old) = self.icon.replace(icon) {
+                let _ = DestroyIcon(old);
+            }
+            self.nid.hIcon = icon;
+            self.last_badge = Some(key);
+            // Tooltip leads with the short state token so the language is
+            // readable at a glance in the hover popup.
+            let tip = wide(if is_bangla {
+                "BN — Avro Keyboard, বাংলা (অভ্র) active"
+            } else {
+                "EN — Avro Keyboard, English active"
+            });
+            let n = (tip.len() - 1).min(127);
+            self.nid.szTip[..n].copy_from_slice(&tip[..n]);
+            self.nid.szTip[n] = 0;
+            if self.tray_added && !Shell_NotifyIconW(NIM_MODIFY, &self.nid).as_bool() {
+                probe("host badge: NIM_MODIFY failed");
+            }
+        }
+        probe(&format!(
+            "host badge: {}",
+            if is_bangla { "Bangla" } else { "Latin" }
+        ));
+    }
+
+    // SAFETY: Register/UnregisterHotKey on our own message window with our own id; failures handled (logged, no panic).
+    fn set_hotkey(&mut self, vk: u32, mods: u32) {
+        unsafe {
+            let _ = UnregisterHotKey(Some(self.hwnd), HOTKEY_ID);
+            match RegisterHotKey(Some(self.hwnd), HOTKEY_ID, HOT_KEY_MODIFIERS(mods), vk) {
+                Ok(()) => {
+                    self.hotkey_vk = vk;
+                    probe(&format!("host hotkey: registered VK 0x{vk:X} mods {mods}"));
+                }
+                Err(e) => {
+                    self.hotkey_vk = 0;
+                    probe(&format!(
+                        "host hotkey: registration FAILED ({e}) — no combo until it changes"
+                    ));
+                }
+            }
+        }
+    }
+
+    fn load_combo(&mut self) {
+        let (vk_str, mods_str) = persist::load_mode_switch_key();
+        if let (Some(v), Some(m)) = (parse_vk(&vk_str), parse_mods(&mods_str)) {
+            self.set_hotkey(v, m);
+        } else {
+            probe(&format!(
+                "host hotkey: persisted combo unparsable ({vk_str} / {mods_str})"
+            ));
+        }
+        // Reset-to-defaults deletes the whole subtree, BadgeHwnd included —
+        // re-publish on every settings change so a reset on a running system
+        // can't leave the DLL's badge announce silently dead until restart
+        // (§badge-announce; the DLL reads the value per announce).
+        avro_keyboard_config::badge::publish_badge_hwnd(self.hwnd.0 as usize);
+        self.last_version = reload::settings_version();
+    }
+
+    fn toggle(&mut self) {
+        let result = switch::toggle();
+        probe(&format!("host toggle: {result}"));
+        if let Some(b) = self.host_bangla(switch::foreground_hkl()) {
+            self.apply_badge(b);
+        }
+    }
+
+    /// Tray "Touch keyboard" item (#188): on-demand TabTip toggle — the
+    /// undocumented `ITipInvocation` COM call with the `tabtip.exe`
+    /// fallback. Pure user intent: no badge or mode state moves.
+    fn toggle_touch_keyboard(&mut self) {
+        let ok = tabtip::toggle();
+        probe(if ok {
+            "host touch keyboard: toggled"
+        } else {
+            "host touch keyboard: toggle FAILED"
+        });
+    }
+
+    fn show_about(&self) {
+        let dll = installed_dll_path().and_then(|p| file_version(&p));
+        let text = wide(&about_text(HOST_VERSION, dll.as_deref()));
+        let title = wide("About Avro Keyboard");
+        // SAFETY: MessageBoxW with caller-owned wide buffers and our own hwnd; the return value is deliberately ignored.
+        unsafe {
+            let _ = MessageBoxW(
+                Some(self.hwnd),
+                PCWSTR(text.as_ptr()),
+                PCWSTR(title.as_ptr()),
+                MB_OK | MB_ICONINFORMATION,
+            );
+        }
+    }
+
+    /// The single gate in front of automatic update traffic. The timer is
+    /// re-armed on every wake either way, so flipping CheckUpdatesEnabled back
+    /// on needs no host restart; a disabled setting fetches nothing.
+    fn automatic_check_tick(&mut self) {
+        if persist::check_updates_enabled() {
+            self.check_updates(false);
+        }
+        self.schedule_update_timer();
+    }
+
+    /// One manual/automatic check, then re-arm the timer from the state we
+    /// just wrote (backoff on failure, 24 h + jitter on success).
+    fn check_and_reschedule(&mut self, manual: bool) {
+        self.check_updates(manual);
+        self.schedule_update_timer();
+    }
+
+    /// Fetch the latest release, compare it with the host's own version, and
+    /// persist `LastUpdateCheck` / `UpdateFailures`. `manual` adds an on-screen
+    /// result for the tray menu and the settings button; automatic checks stay
+    /// silent unless a newer version is found. No telemetry: we only read the
+    /// public releases endpoint and never send install/usage data.
+    fn check_updates(&mut self, manual: bool) {
+        let now = now_unix();
+        match fetch::fetch_latest_release() {
+            Ok(release) => {
+                let _ = persist::set_update_failures(0);
+                let _ = persist::set_last_update_check(now);
+                if update::is_newer(&release.tag, HOST_VERSION) {
+                    if release.html_url.starts_with(fetch::RELEASE_PAGE_PREFIX) {
+                        self.update_url = Some(release.html_url);
+                    } else {
+                        self.update_url = None;
+                        probe("host update: release URL failed the prefix guard");
+                    }
+                    self.show_update_balloon(&release.tag, &release.summary);
+                    probe(&format!("host update: newer release {}", release.tag));
+                } else {
+                    probe("host update: up to date");
+                    if manual {
+                        self.info_box("Avro Keyboard update", "You are up to date.");
+                    }
+                }
+            }
+            Err(_) => {
+                // Error detail is deliberately NOT logged (issue #66: counts
+                // and version strings only); the count drives the backoff.
+                let failures = persist::update_failures().saturating_add(1);
+                let _ = persist::set_update_failures(failures);
+                let _ = persist::set_last_update_check(now);
+                probe(&format!("host update: check failed (failures={failures})"));
+                if manual {
+                    self.info_box(
+                        "Avro Keyboard update",
+                        "Update check failed. It will retry with backoff.",
+                    );
+                }
+            }
+        }
+    }
+
+    /// Tray balloon ("toast") announcing a newer release. Uses the same
+    /// NOTIFYICONDATA / Shell_NotifyIconW path as the badge; clicking the
+    /// balloon (NIN_BALLOONUSERCLICK) is the Details action.
+    fn show_update_balloon(&mut self, tag: &str, summary: &str) {
+        if !self.tray_added {
+            return;
+        }
+        let title = wide("Avro Keyboard update available");
+        let text = wide(&format!("{tag}: {summary}\nClick for details."));
+        let n = (text.len() - 1).min(255);
+        self.nid.szInfo[..n].copy_from_slice(&text[..n]);
+        self.nid.szInfo[n] = 0;
+        let t = (title.len() - 1).min(63);
+        self.nid.szInfoTitle[..t].copy_from_slice(&title[..t]);
+        self.nid.szInfoTitle[t] = 0;
+        self.nid.uFlags |= NIF_INFO;
+        // SAFETY: NOTIFYICONDATA is owned by this Host (written at NIM_ADD); only handle values and local wide buffers cross the call.
+        unsafe {
+            if !Shell_NotifyIconW(NIM_MODIFY, &self.nid).as_bool() {
+                probe("host update: NIM_MODIFY balloon failed");
+            }
+        }
+        // The flag stays latched in `nid`; a later badge NIM_MODIFY would
+        // re-show this balloon. Shell_NotifyIcon copied the data, so clear it.
+        self.nid.uFlags &= !NIF_INFO;
+    }
+
+    /// Details action: open the release page in the default browser. The URL
+    /// is checked again here, so a corrupt state cannot turn this into a
+    /// `file://`/`cmd.exe` launch.
+    fn open_release_url(&self) {
+        let Some(url) = self.update_url.as_deref() else {
+            return;
+        };
+        if !url.starts_with(fetch::RELEASE_PAGE_PREFIX) {
+            return;
+        }
+        let file = wide(url);
+        // SAFETY: ShellExecuteW receives our own hwnd, a local wide string, and a validated https URL; failure is ignored by design.
+        unsafe {
+            let _ = ShellExecuteW(
+                Some(self.hwnd),
+                w!("open"),
+                PCWSTR(file.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
+
+    /// Re-arm the single WM_TIMER. With no recorded check the delay collapses
+    /// to ~1 s (first-run check on startup); otherwise it is the remaining
+    /// part of the current interval — backoff while failures are pending,
+    /// else 24 h + jitter. Rescheduling on every wake keeps host restarts from
+    /// resetting the cadence.
+    fn schedule_update_timer(&mut self) {
+        // SAFETY: KillTimer/SetTimer on our own message window and fixed id; failures handled without unwinding (release gate #66).
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), UPDATE_TIMER_ID);
+        }
+        let now = now_unix();
+        let last = persist::last_update_check().unwrap_or(0);
+        let failures = persist::update_failures();
+        let interval = if failures > 0 {
+            update::backoff_after_failure(failures)
+        } else {
+            update::next_check_delay(now)
+        };
+        // While checks are disabled no wake updates `LastUpdateCheck`, so the
+        // 1 s first-run collapse would otherwise spin at 1 Hz forever once it
+        // goes stale. Arm a full quiet interval instead; re-enabled state is
+        // picked up on the next wake.
+        let delay = if !persist::check_updates_enabled() {
+            interval
+        } else if update::is_due(now, last, interval) {
+            Duration::from_secs(1)
+        } else {
+            interval - Duration::from_secs(now.saturating_sub(last))
+        };
+        let ms = delay.as_millis().clamp(1, u32::MAX as u128) as u32;
+        // SAFETY: see above; SetTimer posts WM_TIMER to our own queue.
+        unsafe {
+            if SetTimer(Some(self.hwnd), UPDATE_TIMER_ID, ms, None) == 0 {
+                probe("host update: SetTimer failed — automatic checks suspended");
+            }
+        }
+    }
+
+    fn info_box(&self, title: &str, text: &str) {
+        let t = wide(title);
+        let x = wide(text);
+        // SAFETY: MessageBoxW with local wide buffers and our own hwnd; return ignored by design.
+        unsafe {
+            let _ = MessageBoxW(
+                Some(self.hwnd),
+                PCWSTR(x.as_ptr()),
+                PCWSTR(t.as_ptr()),
+                MB_OK | MB_ICONINFORMATION,
+            );
+        }
+    }
+
+    fn spawn_settings(&mut self) {
+        // Single instance first (#65): if the WinUI settings app already
+        // holds its mutex, reveal the existing window via its show event
+        // instead of spawning a duplicate. The fall-back spawn below stays
+        // for machines where the app is not running.
+        if single::config_app_running() {
+            single::signal_config_show();
+            probe("host settings launch: app already running — signaled show");
+            return;
+        }
+        // The WinUI settings app is the main UI: under config\ beside the host
+        // in the installed layout, or in the C# project's build output when the
+        // host runs from a dev tree (see find_settings_exe_from).
+        let Some(settings) = find_settings_exe() else {
+            probe("host settings launch: AvroKeyboardConfig.exe not found");
+            return;
+        };
+        probe(&format!("host settings launch: {}", settings.display()));
+        let mut cmd = wide(&settings.as_os_str().to_string_lossy());
+        // SAFETY: CreateProcessW with local STARTUPINFOW/PROCESSINFORMATION and a wide command string owned for the call.
+        unsafe {
+            let mut si = windows::Win32::System::Threading::STARTUPINFOW::default();
+            si.cb = std::mem::size_of::<windows::Win32::System::Threading::STARTUPINFOW>() as u32;
+            let mut pi = windows::Win32::System::Threading::PROCESS_INFORMATION::default();
+            let _ = windows::Win32::System::Threading::CreateProcessW(
+                PCWSTR(cmd.as_mut_ptr()),
+                None,
+                None,
+                None,
+                false,
+                windows::Win32::System::Threading::PROCESS_CREATION_FLAGS(0),
+                None,
+                None,
+                &si,
+                &mut pi,
+            );
+            if !pi.hProcess.is_invalid() {
+                self.settings_proc = Some((pi.dwProcessId, pi.hProcess));
+            }
+            // The thread handle is never used — close it now (it would
+            // otherwise leak per Settings launch in this long-lived process).
+            let _ = CloseHandle(pi.hThread);
+        }
+    }
+
+    /// Reveal the settings window (second-host-launch supersede path,
+    /// #65): a running config app restores/focuses itself via its show
+    /// event — never a new spawn — while the fall-back spawn stays for the
+    /// app-not-running case (preserved from the pre-#65 behavior).
+    fn show_settings(&mut self) {
+        if single::config_app_running() {
+            single::signal_config_show();
+            probe("host: show settings — signaled the running config app");
+        } else {
+            self.spawn_settings();
+        }
+    }
+
+    /// Ask the spawned settings process to close gracefully (WM_CLOSE to each
+    /// of its top-level windows). Graceful, not forced: the Dictionary page
+    /// may hold staged edits.
+    fn close_settings_windows(&self) {
+        let Some((pid, _)) = self.settings_proc else {
+            return;
+        };
+        // SAFETY: EnumWindows callback: hwnd is OS-valid for the call; we only compare window class names and copy out one handle.
+        unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let mut win_pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut win_pid));
+            if win_pid == lparam.0 as u32 {
+                let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+            BOOL(1)
+        }
+        // SAFETY: EnumWindows with our own module-local callback `cb`; the LPARAM carries a pid value (no pointer).
+        unsafe {
+            let _ = EnumWindows(Some(cb), LPARAM(pid as isize));
+        }
+        probe("host exit: settings windows asked to close");
+    }
+
+    /// Tray Exit: deterministic — close the settings window, remove the
+    /// icon, unregister, post quit. No GUI loop to park, so no force-exit
+    /// fallback is needed.
+    fn exit(&mut self) {
+        // No update check may fire after the tray is gone.
+        // SAFETY: KillTimer on our own message window and fixed id; failure is a no-op.
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), UPDATE_TIMER_ID);
+        }
+        self.close_settings_windows();
+        // The close broadcast is done — give the old settings app a brief
+        // window to finish teardown before this host quits, so a fast
+        // relaunch cannot signal an app whose watcher thread is gone (#170).
+        // Then release the settings process handle (only the pid was read).
+        if let Some((_, hproc)) = self.settings_proc.take() {
+            if !hproc.is_invalid() {
+                // SAFETY: kernel handle owned locally (or name-based creation that is fail-open by design); no pointer aliasing across the boundary.
+                unsafe {
+                    let _ = WaitForSingleObject(hproc, 1500);
+                    let _ = CloseHandle(hproc);
+                }
+            }
+        }
+        if let Some(a) = &mut self.activation {
+            a.unadvise();
+        }
+        // Stop WTS session notifications before the window disappears so no
+        // WM_WTSSESSION_CHANGE can arrive after the badge is torn down.
+        // SAFETY: Win32 call with our own hwnd; failure is best-effort.
+        unsafe {
+            let _ = WTSUnRegisterSessionNotification(self.hwnd);
+        }
+        // TIPs must not post at a stale (reusable) hwnd; a host killed
+        // without Exit leaves the value until the next start re-publishes.
+        avro_keyboard_config::badge::unpublish_badge_hwnd();
+        probe("host exit: tray removed, posting quit");
+        // SAFETY: Shell_NotifyIconW with our own NOTIFYICONDATA (written by this object at NIM_ADD); handle values only.
+        unsafe {
+            if self.tray_added {
+                Shell_NotifyIconW(NIM_DELETE, &self.nid);
+                self.tray_added = false;
+            }
+            let _ = UnregisterHotKey(Some(self.hwnd), HOTKEY_ID);
+            PostQuitMessage(0);
+        }
+    }
+}
+
+static mut HOST: Option<Host> = None;
+
+fn with_host<R>(f: impl FnOnce(&mut Host) -> R) -> Option<R> {
+    #[allow(static_mut_refs)]
+    // SAFETY: HOST is a process-wide static initialized before the window exists; every wndproc callback runs on the single UI thread that created it, so the mutable access is exclusive.
+    unsafe { HOST.as_mut() }.map(f)
+}
+
+// SAFETY: host window wndproc: HOST (below) is set before window creation and this is the process's only UI thread; every branch handles one message with locals — never unwraps, never re-enters TSF (the TIP posts WM_APP_BADGE here instead).
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_HOTKEY if wparam.0 as i32 == HOTKEY_ID => {
+            with_host(|h| {
+                probe(&format!("host: WM_HOTKEY (armed={})", h.armed));
+                // Release gate (config hotkey.rs `rearm_step`): auto-repeat
+                // deliveries collapse; the 30 ms cadence observes the release.
+                if !h.armed {
+                    probe("host: repeat while held ignored (release-gate)");
+                    return;
+                }
+                h.armed = false;
+                h.toggle();
+            });
+            LRESULT(0)
+        }
+        WM_APP_BADGE => {
+            // Every wake proves this window is alive; self-heals a silently
+            // failed startup publish.
+            badge::publish_badge_hwnd(hwnd.0 as usize);
+            // Wake sources ride WPARAM: 0 fg-hook, 1 act-sink, 2 lang-sink,
+            // 3/4 tip-act/tip-deact with (pid, tid) packed in LPARAM.
+            let src = match wparam.0 {
+                1 => "act-sink",
+                2 => "lang-sink",
+                3 => "tip-act",
+                4 => "tip-deact",
+                _ => "fg-hook",
+            };
+            with_host(|h| {
+                // Killed hosts never Deactivate — prune dead-pid entries on
+                // every wake or tid/pid reuse flips the badge falsely.
+                h.active_tids.retain(|_, pid| process_alive(*pid));
+                let lp = lparam.0 as usize;
+                let (pid, tid) = ((lp >> 32) as u32, lp as u32);
+                match wparam.0 {
+                    3 => {
+                        h.active_tids.insert(tid, pid);
+                    }
+                    4 => {
+                        h.active_tids.remove(&tid);
+                    }
+                    _ => {}
+                }
+                // Same truth as every other badge path (§badge-announce): HKL leg,
+                // else the announced tid/pid set.
+                let fg = switch::foreground_hkl();
+                let bangla = h.host_bangla(fg);
+                probe(&format!(
+                    "host badge[{src}]: fg={fg:?} tids={} -> {}",
+                    h.active_tids.len(),
+                    match bangla {
+                        Some(true) => "BN",
+                        Some(false) => "EN",
+                        // No readable foreground (RDP logoff windows, secure
+                        // desktops): truth unavailable until the next wake —
+                        // say so instead of failing silently.
+                        None => "no foreground — unchanged",
+                    }
+                ));
+                if let Some(bangla) = bangla {
+                    h.apply_badge(bangla);
+                }
+            });
+            LRESULT(0)
+        }
+        badge::WM_APP_UPDATE_CHECK => {
+            // The settings About page posted this to our published HWND.
+            with_host(|h| h.check_and_reschedule(true));
+            LRESULT(0)
+        }
+        WM_APP_TRAY => {
+            let mouse = lparam.0 as u32 & 0xFFFF;
+            if mouse == NIN_BALLOONUSERCLICK {
+                // Balloon-tip "Details": open the validated release page.
+                with_host(|h| h.open_release_url());
+            }
+            if mouse == WM_RBUTTONUP {
+                // Classic dismissal recipe: foreground the owner before
+                // TrackPopupMenu, post a WM_NULL after — or the menu never
+                // closes on outside click.
+                // SAFETY: Win32 call with local in/out buffers and handles owned by this window/object; failures checked or explicitly ignored by design.
+                unsafe {
+                    SetForegroundWindow(hwnd);
+                }
+                // SAFETY: Win32 call with local in/out buffers and handles owned by this window/object; failures checked or explicitly ignored by design.
+                let chosen = with_host(|h| unsafe { h.popup_menu(hwnd) }).unwrap_or(0);
+                // SAFETY: Win32 call with local in/out buffers and handles owned by this window/object; failures checked or explicitly ignored by design.
+                unsafe {
+                    PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+                }
+                with_host(|h| match chosen {
+                    MENU_TOGGLE => h.toggle(),
+                    MENU_SETTINGS => h.spawn_settings(),
+                    MENU_CHECK_UPDATES => h.check_and_reschedule(true),
+                    MENU_TOUCH_KEYBOARD => h.toggle_touch_keyboard(),
+                    MENU_ABOUT => h.show_about(),
+                    MENU_EXIT => h.exit(),
+                    _ => {}
+                });
+            }
+            if mouse == WM_LBUTTONUP {
+                with_host(|h| {
+                    let now = now_ms();
+                    if now - h.last_click_ms >= click_debounce_ms() {
+                        h.last_click_ms = now;
+                        probe("host: tray left-click toggling");
+                        h.toggle();
+                    } else {
+                        probe("host: tray left-click within debounce — ignored");
+                    }
+                });
+            }
+            LRESULT(0)
+        }
+        WM_WTSSESSION_CHANGE => {
+            // Session (re)attach (console/RDP connect, logon, unlock):
+            // refresh the published badge hwnd so DLL announces resume after
+            // a failed startup publish or a stale entry (#183 fail-open).
+            let event = wparam.0 as u32;
+            if wts_event_needs_republish(event) {
+                badge::publish_badge_hwnd(hwnd.0 as usize);
+                probe(&format!(
+                    "host: WTS session event {event} — republished badge hwnd"
+                ));
+            }
+            LRESULT(0)
+        }
+        WM_SETTINGCHANGE if lparam.0 != 0 => {
+            // Taskbar theme flips broadcast this; re-render the badge tile.
+            // SAFETY: reads the lparam string pointer the OS provides with WM_SETTINGCHANGE; null/UTF-16 conversion is fallible and mapped to false.
+            let is_theme = unsafe {
+                PCWSTR(lparam.0 as *const u16)
+                    .to_string()
+                    .map(|v| v == "ImmersiveColorSet")
+                    .unwrap_or(false)
+            };
+            if is_theme {
+                with_host(|h| {
+                    if let Some(b) = h.host_bangla(switch::foreground_hkl()) {
+                        h.apply_badge(b);
+                    }
+                });
+            }
+            LRESULT(0)
+        }
+        WM_DISPLAYCHANGE => {
+            // Resolution/scale change: the small-icon size may have moved —
+            // re-render the tile on the next badge evaluation.
+            with_host(|h| {
+                if let Some(b) = h.host_bangla(switch::foreground_hkl()) {
+                    h.apply_badge(b);
+                }
+            });
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == UPDATE_TIMER_ID => {
+            // Automatic check: automatic_check_tick re-reads the toggle on
+            // every wake, so CheckUpdatesEnabled=0 produces zero traffic.
+            with_host(|h| h.automatic_check_tick());
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            // Graceful shutdown paths (taskkill without /F, logoff, shutdown,
+            // tray Exit) all land here — settings windows get closed first.
+            with_host(|h| h.exit());
+            // SAFETY: Win32 call with local in/out buffers and handles owned by this window/object; failures checked or explicitly ignored by design.
+            unsafe { DestroyWindow(hwnd) };
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            // SAFETY: Win32 call with local in/out buffers and handles owned by this window/object; failures checked or explicitly ignored by design.
+            unsafe { PostQuitMessage(0) };
+            LRESULT(0)
+        }
+        // SAFETY: Win32 call with local in/out buffers and handles owned by this window/object; failures checked or explicitly ignored by design.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod wait_branch_tests {
+    use super::*;
+
+    #[test]
+    fn input_index_tracks_handle_count_not_hardcoded_offsets() {
+        // Full set: settings=+0, show=+1, input=+2.
+        assert_eq!(
+            wait_branch(WAIT_EVENT(WAIT_OBJECT_0.0), Some(0), Some(1), 2),
+            WaitBranch::SettingsChanged
+        );
+        assert_eq!(
+            wait_branch(WAIT_EVENT(WAIT_OBJECT_0.0 + 1), Some(0), Some(1), 2),
+            WaitBranch::ShowSettings
+        );
+        assert_eq!(
+            wait_branch(WAIT_EVENT(WAIT_OBJECT_0.0 + 2), Some(0), Some(1), 2),
+            WaitBranch::Pump
+        );
+        // Show-event absent: input lands at +1 and MUST pump — the
+        // spawn-storm bug read it as ShowSettings.
+        assert_eq!(
+            wait_branch(WAIT_EVENT(WAIT_OBJECT_0.0 + 1), Some(0), None, 1),
+            WaitBranch::Pump
+        );
+        assert_eq!(
+            wait_branch(WAIT_EVENT(WAIT_OBJECT_0.0), Some(0), None, 1),
+            WaitBranch::SettingsChanged
+        );
+        // Settings-event absent (degraded host): the show event IS index 0,
+        // input lands at +1; and with NO events at all, input is index 0 of
+        // an empty set and still pumps.
+        assert_eq!(
+            wait_branch(WAIT_EVENT(WAIT_OBJECT_0.0), None, Some(0), 1),
+            WaitBranch::ShowSettings
+        );
+        assert_eq!(
+            wait_branch(WAIT_EVENT(WAIT_OBJECT_0.0 + 1), None, Some(0), 1),
+            WaitBranch::Pump
+        );
+        assert_eq!(
+            wait_branch(WAIT_EVENT(WAIT_OBJECT_0.0), None, None, 0),
+            WaitBranch::Pump
+        );
+        // Timeout (WAIT_TIMEOUT = 0x102) and failures re-arm, never pump/spawn.
+        assert_eq!(
+            wait_branch(WAIT_EVENT(0x102), Some(0), Some(1), 2),
+            WaitBranch::Other
+        );
+        assert_eq!(
+            wait_branch(WAIT_EVENT(u32::MAX), Some(0), Some(1), 2),
+            WaitBranch::Other
+        );
+    }
+
+    /// §badge-announce: every badge-flipping path must use the SAME three-leg truth —
+    /// the HKL leg alone misreads packaged apps (TIP on a TSF worker thread,
+    /// HKL never moves) as EN.
+    #[test]
+    fn badge_truth_covers_hkl_tid_and_pid_legs() {
+        let mut tids = std::collections::HashMap::new();
+        // HKL leg: a Bengali langid (…45 — 0x0445 bn-IN, 0x0845 bn-BD) alone.
+        assert!(badge_truth(&tids, 999, 0x0445, 42));
+        assert!(badge_truth(&tids, 999, 0x0845, 42));
+        assert!(!badge_truth(&tids, 999, 0x0409, 42));
+        // tid leg: classic thread-per-window app announcing activation.
+        tids.insert(7, 42);
+        assert!(badge_truth(&tids, 7, 0x0409, 42));
+        // pid leg: packaged app — activation tid ≠ window tid, HKL English.
+        assert!(badge_truth(&tids, 999, 0x0409, 42));
+        // No leg matches a different process/thread.
+        assert!(!badge_truth(&tids, 8, 0x0409, 43));
+    }
+}
+
+#[cfg(test)]
+mod wts_republish_tests {
+    use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::{WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK};
+
+    /// Only session-ATTACH family events re-publish the badge hwnd; detach
+    /// events must not — the window is still alive while locked/disconnected,
+    /// and republishing on detach would fight the exit path's unpublish.
+    #[test]
+    fn republish_covers_attach_family_only() {
+        for event in [
+            WTS_CONSOLE_CONNECT,
+            WTS_REMOTE_CONNECT,
+            WTS_SESSION_LOGON,
+            WTS_SESSION_UNLOCK,
+        ] {
+            assert!(
+                wts_event_needs_republish(event),
+                "event {event} must re-publish"
+            );
+        }
+        assert!(!wts_event_needs_republish(WTS_REMOTE_DISCONNECT));
+        assert!(!wts_event_needs_republish(WTS_SESSION_LOCK));
+    }
+}
+
+#[cfg(test)]
+mod tray_icon_tests {
+    use super::*;
+
+    /// The icon-size guard (`icon_from_rgba` rejects len != side²·4) must
+    /// pair with the raster tray_icon returns — validated against the LADDER
+    /// rung, never the requested metric. The old code passed the metric for
+    /// both, so every non-rung metric (SM_CXSMICON 28 at 175% DPI) failed
+    /// the guard and rendered a blank/vanishing tray icon.
+    #[test]
+    fn raster_length_matches_returned_ladder_side_for_every_metric() {
+        for size in 10..=70 {
+            for (bangla, dark) in [(true, true), (true, false), (false, false)] {
+                let (s, rgba) = tray_icon(bangla, dark, size);
+                assert!(
+                    TRAY_SIZES.contains(&s),
+                    "picked rung {s} for requested {size} is not on the ladder"
+                );
+                assert_eq!(
+                    rgba.len(),
+                    (s * s * 4) as usize,
+                    "raster/size mismatch: requested {size}, got rung {s}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ladder_picks_nearest_rung_deterministically() {
+        // Exact rungs pass through; between rungs the FIRST nearest wins
+        // (std min_by_key is first-of-equals: 28 ties 24/32 → 24).
+        assert_eq!(tray_icon(true, false, 16).0, 16);
+        assert_eq!(tray_icon(true, false, 20).0, 20);
+        assert_eq!(tray_icon(true, false, 24).0, 24);
+        assert_eq!(tray_icon(true, false, 32).0, 32);
+        assert_eq!(tray_icon(true, false, 28).0, 24); // 175% DPI metric
+        assert_eq!(tray_icon(true, false, 8).0, 16);
+        assert_eq!(tray_icon(true, false, 64).0, 32);
+        assert_eq!(tray_icon(true, false, 0).0, 16); // degenerate metric still renders
+    }
+}
+
+impl Host {
+    // SAFETY: called from wndproc on the UI thread with the host's own hwnd; menu APIs use locals and failure paths return instead of panicking (release gate #66).
+    unsafe fn popup_menu(&self, hwnd: HWND) -> u32 {
+        // wndproc-reachable: NEVER panic (release gate #66). A failed menu
+        // creation degrades to "no menu shown this click" — the host stays
+        // alive and the next click retries.
+        let Ok(menu) = CreatePopupMenu() else {
+            probe("host: popup menu creation failed — click ignored");
+            return 0;
+        };
+        AppendMenuW(
+            menu,
+            MENU_ITEM_FLAGS(0),
+            MENU_TOGGLE as usize,
+            PCWSTR(wide("Toggle Avro (অ/A)").as_ptr()),
+        );
+        AppendMenuW(
+            menu,
+            MENU_ITEM_FLAGS(0),
+            MENU_SETTINGS as usize,
+            PCWSTR(wide("Settings").as_ptr()),
+        );
+        let _ = AppendMenuW(
+            menu,
+            MENU_ITEM_FLAGS(0),
+            MENU_CHECK_UPDATES as usize,
+            PCWSTR(wide("Check for updates").as_ptr()),
+        );
+        // #188 presence: checked iff the user opted in AND the input pane
+        // reports showing. Setting OFF skips the COM query entirely — a
+        // plain, unchecked item.
+        let mut tkb_flags = MENU_ITEM_FLAGS(0);
+        if persist::load_touch_keyboard_aware() && tabtip::is_visible() == Some(true) {
+            tkb_flags = MF_CHECKED;
+        }
+        let _ = AppendMenuW(
+            menu,
+            tkb_flags,
+            MENU_TOUCH_KEYBOARD as usize,
+            PCWSTR(wide("Touch keyboard").as_ptr()),
+        );
+        AppendMenuW(
+            menu,
+            MENU_ITEM_FLAGS(0),
+            MENU_ABOUT as usize,
+            PCWSTR(wide("About").as_ptr()),
+        );
+        AppendMenuW(
+            menu,
+            MENU_ITEM_FLAGS(0),
+            MENU_EXIT as usize,
+            PCWSTR(wide("Exit").as_ptr()),
+        );
+        let mut pt = windows::Win32::Foundation::POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let chosen = TrackPopupMenu(
+            menu,
+            windows::Win32::UI::WindowsAndMessaging::TRACK_POPUP_MENU_FLAGS(
+                TPM_RETURNCMD.0 | TPM_RIGHTBUTTON.0 | TPM_NONOTIFY.0,
+            ),
+            pt.x,
+            pt.y,
+            Some(0),
+            hwnd,
+            None,
+        )
+        .0 as u32;
+        DestroyMenu(menu);
+        chosen
+    }
+}
+
+/// Which loop arm a `MsgWaitForMultipleObjectsEx` outcome belongs to. INPUT
+/// always arrives at `WAIT_OBJECT_0 + handles.len()` — deriving it from the
+/// live handle count (never a hardcoded +2) keeps the message pump alive
+/// even when an event handle is absent; a hardcoded index misreads input as
+/// the show signal and spawns settings forever without pumping. Indices are
+/// passed explicitly (not implied by order) because the settings event is a
+/// DEGRADE, not a hard requirement: with it absent, the show event is index
+/// 0 and input is index 1; with both absent, input is index 0 and must
+/// still pump. Pure: unit-tested.
+#[derive(Debug, PartialEq, Eq)]
+enum WaitBranch {
+    SettingsChanged,
+    ShowSettings,
+    Pump,
+    Other,
+}
+
+fn wait_branch(
+    wait: WAIT_EVENT,
+    settings_idx: Option<usize>,
+    show_idx: Option<usize>,
+    handle_count: usize,
+) -> WaitBranch {
+    let i = wait.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
+    if settings_idx == Some(i) {
+        WaitBranch::SettingsChanged
+    } else if show_idx == Some(i) {
+        WaitBranch::ShowSettings
+    } else if i == handle_count {
+        WaitBranch::Pump
+    } else {
+        WaitBranch::Other
+    }
+}
+
+fn main() {
+    // MSI custom-action mode: the installer runs this impersonated — no UI,
+    // no single-instance — so the keyboard lands in the installing user's
+    // Win+Space list.
+    if std::env::args().any(|a| a == "--enable-tip") {
+        let _ = avro_keyboard_config::input_list::ensure_tip_enabled();
+        return;
+    }
+    // MSI uninstall custom-action mode (impersonated, same as above): take
+    // the keyboard out of THIS user's Win+Space list before its registration
+    // is removed (#219) - otherwise a dead "Bangla (Bangladesh) - Avro"
+    // entry stays in the language list.
+    if std::env::args().any(|a| a == "--disable-tip") {
+        let _ = avro_keyboard_config::input_list::disable_tip_for_user();
+        return;
+    }
+    // Opt-in debug logging (release gate #66): the host honors the same
+    // DebugLogging registry value as the DLL — default NO ships silent.
+    avro_keyboard_config::set_debug_logging(avro_keyboard_config::debug_logging());
+    let dll_version = installed_dll_path()
+        .and_then(|p| file_version(&p))
+        .unwrap_or_else(|| "unavailable".to_string());
+    probe(&format!(
+        "host: versions host={} dll={}",
+        HOST_VERSION, dll_version
+    ));
+    probe("host: starting");
+    // DPI awareness before any window/icon work: the tray badge must size
+    // to the real SM_CXSMICON, not a virtualized 96-DPI answer. Probe with
+    // graceful fallback (Win10 floor): PMv2 → PMv1 → System-aware.
+    // SAFETY: SetProcessDpiAwarenessContext probes with graceful fallback (Win10 floor rule); failures are logged, never unwrapped.
+    unsafe {
+        for (ctx, name) in [
+            (DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, "PerMonitorV2"),
+            (
+                windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE,
+                "PerMonitorV1",
+            ),
+            (
+                windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_SYSTEM_AWARE,
+                "System",
+            ),
+        ] {
+            match SetProcessDpiAwarenessContext(ctx) {
+                Ok(()) => {
+                    probe(&format!("host: dpi awareness {name}"));
+                    break;
+                }
+                Err(e) => probe(&format!("host: dpi {name} unavailable: {e}")),
+            }
+        }
+    }
+    if !single::acquire() {
+        // Second launch: poke the running host to reveal settings, exit.
+        single::signal_show();
+        probe("host: second instance — signaled, exiting");
+        return;
+    }
+    // Launch self-heal: idempotently repair the per-user input list and
+    // prune the non-selected locale's TIP from the session.
+    let _ = avro_keyboard_config::input_list::ensure_tip_enabled();
+    let _ =
+        avro_keyboard_config::input_list::reconcile_locale_selection(&persist::load_locale_tag());
+    // Holder rule: the show-settings event handle lives for the process
+    // lifetime (the tray worker used to hold it).
+    single::hold_show_event();
+
+    // SAFETY: GetModuleHandleW(None) returns our own exe module; the null branch exits with a log line instead of unwinding (release gate #66).
+    unsafe {
+        // Panic-free startup (release gate #66): GetModuleHandleW(None) on
+        // our own exe is infallible in practice, but a null here exits with
+        // a log line instead of unwinding.
+        let Ok(hinstance) = GetModuleHandleW(None) else {
+            probe("host startup: GetModuleHandleW(None) failed — exiting");
+            std::process::exit(1);
+        };
+        let class_name = wide("AvroKeyboardHostWindow");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(wndproc),
+            hInstance: hinstance.into(),
+            lpszClassName: PCWSTR(class_name.as_ptr()),
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+        // CreateWindowExW intermittently fails with ERROR_ALREADY_EXISTS
+        // despite a fresh per-process class (cause unidentified); the retry
+        // converts the rare startup failure into a start.
+        let hwnd = {
+            let mut hwnd = None;
+            for attempt in 1..=10 {
+                hwnd = CreateWindowExW(
+                    WINDOW_EX_STYLE::default(),
+                    PCWSTR(class_name.as_ptr()),
+                    PCWSTR(wide("AvroKeyboardHost").as_ptr()),
+                    WS_OVERLAPPED, // hidden: never shown
+                    0,
+                    0,
+                    0,
+                    0,
+                    None,
+                    None,
+                    Some(hinstance.into()),
+                    None,
+                )
+                .ok();
+                if hwnd.is_some() {
+                    break;
+                }
+                probe(&format!(
+                    "host startup: CreateWindowExW attempt {attempt} failed: {}",
+                    windows::core::Error::from_thread()
+                ));
+                std::thread::sleep(std::time::Duration::from_millis(150));
+            }
+            // No window = no badge/hotkey sink: exit honestly (panic-free,
+            // release gate #66) instead of unwinding with a bare expect.
+            match hwnd {
+                Some(h) => h,
+                None => {
+                    probe("host startup: CreateWindowExW failed 10x — exiting");
+                    std::process::exit(1);
+                }
+            }
+        };
+        // TIP DLLs wake the badge by posting here; AppContainer posts are
+        // UIPI-dropped unless the window allows the message.
+        // SAFETY: Win32 call with local in/out buffers and handles owned by this window/object; failures checked or explicitly ignored by design.
+        unsafe {
+            if let Err(e) = ChangeWindowMessageFilterEx(hwnd, WM_APP_BADGE, MSGFLT_ALLOW, None) {
+                probe(&format!(
+                    "host badge: ChangeWindowMessageFilterEx failed: {e}"
+                ));
+            }
+            // The settings app posts WM_APP_UPDATE_CHECK cross-process.
+            if ChangeWindowMessageFilterEx(hwnd, badge::WM_APP_UPDATE_CHECK, MSGFLT_ALLOW, None)
+                .is_err()
+            {
+                probe("host update: message filter setup failed");
+            }
+        }
+        badge::publish_badge_hwnd(hwnd.0 as usize);
+        // Session attach/unlock (RDP, fast user switching) re-publishes via
+        // WM_WTSSESSION_CHANGE — registration is fail-open: a failure only
+        // means the stale-hwnd self-heal never fires, never a crash.
+        // SAFETY: Win32 call with our own window handle (inside the startup unsafe region); failure checked and logged, host continues by design.
+        if let Err(e) = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) {
+            probe(&format!("host: WTS session registration failed: {e}"));
+        }
+
+        let mut nid = NOTIFYICONDATAW {
+            hWnd: hwnd,
+            uID: 1,
+            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            uCallbackMessage: WM_APP_TRAY,
+            ..Default::default()
+        };
+        let dark = !avro_keyboard_config::persist::taskbar_uses_light_theme();
+        let (s, rgba) = tray_icon(true, dark, tray_icon_side());
+        if let Some(icon) = icon_from_rgba(rgba, s) {
+            nid.hIcon = icon;
+        }
+        let tray_added = Shell_NotifyIconW(NIM_ADD, &mut nid).as_bool();
+        if !tray_added {
+            probe("host: tray icon could not be created — running headless");
+        }
+        probe(&format!(
+            "host: hwnd=0x{:X} valid={} tray={}",
+            hwnd.0 as usize,
+            IsWindow(Some(hwnd)).as_bool(),
+            tray_added
+        ));
+
+        HOST = Some(Host {
+            hwnd,
+            nid,
+            icon: None,
+            // The REAL NIM_ADD result: a headless host must not NIM_MODIFY
+            // (per badge change) or NIM_DELETE (at exit) an icon that was
+            // never added.
+            tray_added,
+            settings_proc: None,
+            armed: true,
+            hotkey_vk: 0,
+            last_badge: None,
+            last_click_ms: 0,
+            last_version: 0,
+            activation: None,
+            active_tids: std::collections::HashMap::new(),
+            update_url: None,
+            tabtip_synced_for_bangla: false,
+        });
+        with_host(|h| h.load_combo());
+        // #170: bring up Settings alongside the tray on a clean startup.
+        with_host(|h| h.spawn_settings());
+        // Arm the first automatic check (first run: ~1 s; otherwise the
+        // remaining 24 h + jitter / backoff interval from LastUpdateCheck).
+        with_host(|h| h.schedule_update_timer());
+
+        // Initial badge sync: the icon starts as Bangla with an empty
+        // tooltip, so read the real mode once at boot.
+        with_host(|h| {
+            if let Some(b) = h.host_bangla(switch::foreground_hkl()) {
+                h.apply_badge(b);
+            }
+        });
+
+        // Event sources (no polling): WM_HOTKEY / tray clicks on our queue;
+        // foreground change → WinEvent hook posts WM_APP_BADGE; profile
+        // activation → the activation sink posts WM_APP_BADGE; settings
+        // saved → HOST_SIGNAL_EVENT (auto-reset, one wake per Save). While
+        // disarmed the wait drops to 30 ms to observe the physical release.
+        let _ = BADGE_HWND.set(hwnd.0 as usize);
+        SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            None,
+            Some(badge_winevent_proc),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        );
+        // Profile-activation sink — badge wake-ups for switches with no
+        // foreground change (Win+Space, per-thread reactivation on focus).
+        with_host(|h| {
+            h.activation = activation_sink::ActivationSink::advise(hwnd.0 as usize);
+        });
+        // The wait set is assembled from what actually exists. The settings
+        // event is a DEGRADE, not a startup requirement: a bare `return`
+        // here used to kill the whole host (tray included) when the event
+        // couldn't be opened — instead, run on without live-reload wake-ups
+        // (settings Save just won't refresh this session's hotkey/mode).
+        let show_event = single::held_show_event();
+        let mut handles: Vec<HANDLE> = Vec::new();
+        let settings_idx = reload::open_host_signal().map(|h| {
+            handles.push(h);
+            handles.len() - 1
+        });
+        if settings_idx.is_none() {
+            probe("host: host-signal event unavailable — settings Save will not wake us (degraded, tray stays up)");
+        }
+        // The show-settings event (second launch reveals settings) must be IN
+        // the wait set: the armed wait is INFINITE, so nothing else would
+        // ever observe it.
+        let show_idx = show_event.map(|h| {
+            handles.push(h);
+            handles.len() - 1
+        });
+
+        probe("host: loop running (event-driven)");
+        let mut msg = MSG::default();
+        loop {
+            let timeout = with_host(|h| if h.armed { INFINITE } else { DISARMED_WAIT_MS })
+                .unwrap_or(INFINITE);
+            let wait = MsgWaitForMultipleObjectsEx(
+                Some(&handles),
+                timeout,
+                QS_ALLINPUT,
+                MWMO_INPUTAVAILABLE,
+            );
+            match wait_branch(wait, settings_idx, show_idx, handles.len()) {
+                WaitBranch::SettingsChanged => {
+                    // Settings changed. (Only reachable when settings_idx is
+                    // Some — the branch matches on it.)
+                    if let Some(idx) = settings_idx {
+                        let _ = ResetEvent(handles[idx]);
+                    }
+                    with_host(|h| h.load_combo());
+                }
+                WaitBranch::ShowSettings => {
+                    // Second-launch show signal → reveal settings: signal
+                    // the RUNNING config app if there is one (#65), spawn
+                    // one only when there is not.
+                    let _ = single::reset_show_event();
+                    with_host(|h| h.show_settings());
+                }
+                WaitBranch::Pump => {
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        if msg.message == WM_QUIT {
+                            // The show event is held for the process lifetime
+                            // (single::) — only OUR settings handle closes.
+                            if let Some(idx) = settings_idx {
+                                let _ = CloseHandle(handles[idx]);
+                            }
+                            probe("host: WM_QUIT — exiting");
+                            return;
+                        }
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+                WaitBranch::Other => {
+                    // Timeout while disarmed: the hotkey key was released — re-arm.
+                    with_host(|h| {
+                        if !h.armed && !key_down(h.hotkey_vk) {
+                            h.armed = true;
+                            probe("host: re-armed");
+                        }
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// Is the key currently physically down (high bit of `GetAsyncKeyState`)?
+fn key_down(vk: u32) -> bool {
+    // SAFETY: pointerless Win32 thread/state query; nothing to violate.
+    unsafe { (GetAsyncKeyState(vk as i32) as u16) & 0x8000 != 0 }
+}
+
+/// Is the process alive (queryable via a limited-rights handle)?
+// SAFETY: OpenProcess with limited rights on a pid VALUE; the handle is closed in the same expression.
+fn process_alive(pid: u32) -> bool {
+    // SAFETY: kernel handle owned locally (or name-based creation that is fail-open by design); no pointer aliasing across the boundary.
+    unsafe {
+        match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            Ok(h) => {
+                let _ = CloseHandle(h);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+/// Dev-tree location of the settings app's build output, relative to the
+/// repo root (rename-drift tripwired by `settings_path_tests` below).
+const DEV_SETTINGS_EXE: &str =
+    "crates/config-winui/bin/Debug/net8.0-windows10.0.19041.0/win-x64/AvroKeyboardConfig.exe";
+
+/// Locate the WinUI settings app for THIS process: shipped MSI layout first
+/// (host_dir\config\), then dev tree (target\debug host →
+/// <repo>\crates\config-winui\bin\Debug\...\win-x64), then the legacy direct
+/// sibling — see `find_settings_exe_from`.
+fn find_settings_exe() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    find_settings_exe_from(exe.parent()?)
+}
+
+/// Locate the WinUI settings app for a host that lives in `base`.
+/// Order is load-bearing:
+///   1. `base\config\AvroKeyboardConfig.exe` — the shipped MSI layout
+///      (`ConfigAppComponents` installs under `CONFIGFOLDER`), checked first
+///      so the real install is found on a clean install and shipped layout
+///      wins over dev artifacts (#156 review blocker).
+///   2. dev-tree walk (bounded, 8 levels) — dev builds.
+///   3. `base\AvroKeyboardConfig.exe` — legacy sibling fallback, kept last.
+///      It is the layout of pre-`f17da31` MSIs (egui app shipped into
+///      `INSTALLFOLDER`, not `config\`), so an upgrade from that build still
+///      resolves. Stale sibling relics beside a dev-tree host also match this
+///      path, which is why it stays last (#156).
+/// The walk stops at the first checkout root it reaches, so a host built in a
+/// worktree never picks up another checkout's settings app; reaching the
+/// filesystem root ends the walk WITHOUT aborting the remaining checks. Order
+/// pinned by `settings_resolution_tests`.
+fn find_settings_exe_from(base: &std::path::Path) -> Option<std::path::PathBuf> {
+    let shipped = base.join("config").join("AvroKeyboardConfig.exe");
+    if shipped.is_file() {
+        return Some(shipped);
+    }
+    let mut dir = base.to_path_buf();
+    for _ in 0..8 {
+        let Some(parent) = dir.parent() else { break };
+        dir = parent.to_path_buf();
+        let dev = dir.join(DEV_SETTINGS_EXE);
+        if dev.is_file() {
+            return Some(dev);
+        }
+        // A worktree's own checkout root is the last place its host may look:
+        // climbing further would find a DIFFERENT checkout's settings app and
+        // silently launch the wrong artifact (the bug this function fixes).
+        if dir.join("crates").join("config-winui").is_dir() {
+            break;
+        }
+    }
+    let sibling = base.join("AvroKeyboardConfig.exe");
+    if sibling.is_file() {
+        return Some(sibling);
+    }
+    None
+}
+
+#[cfg(test)]
+mod settings_path_tests {
+    use super::*;
+
+    /// Rename-drift tripwire (#62, hardened per the #163 QA finding): the
+    /// dev-tree walk in `find_settings_exe` hardcodes the settings app's
+    /// project-relative build path. The literal-vs-literal comparison this
+    /// test used before only caught edits to the constant itself; now the
+    /// expected path is DERIVED from the actual csproj — a TargetFramework
+    /// or RuntimeIdentifier bump breaks `cargo test` instead of silently
+    /// breaking the tray's Settings launch.
+    #[test]
+    fn dev_settings_exe_path_matches_the_winui_project_layout() {
+        // Repo root relative to this crate's source dir: crates/host/src -> repo.
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("host crate lives at crates/host")
+            .to_path_buf();
+        let csproj = repo.join("crates/config-winui/AvroKeyboardConfig.csproj");
+        let text = std::fs::read_to_string(&csproj).expect("read AvroKeyboardConfig.csproj");
+        let tag = |name: &str| {
+            let open = format!("<{name}>");
+            let close = format!("</{name}>");
+            let start = text.find(&open).expect("{open} missing from csproj") + open.len();
+            let end = text[start..]
+                .find(&close)
+                .expect("{close} missing from csproj");
+            text[start..start + end].to_string()
+        };
+        let tfm = tag("TargetFramework");
+        let rid = tag("RuntimeIdentifier");
+        let expected = format!("crates/config-winui/bin/Debug/{tfm}/{rid}/AvroKeyboardConfig.exe");
+        assert_eq!(
+            DEV_SETTINGS_EXE, expected,
+            "dev-tree settings path drifted from the csproj's real output layout"
+        );
+    }
+}
+
+#[cfg(test)]
+mod settings_resolution_tests {
+    use super::*;
+
+    /// Unique throwaway root; each test builds a fake install/dev layout in
+    /// it (no tempfile dev-dependency — manual setup/teardown).
+    fn temp_root(tag: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|t| t.as_nanos())
+            .unwrap_or(0);
+        let d = std::env::temp_dir().join(format!(
+            "avro-host-find-settings-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&d).expect("create temp root");
+        d
+    }
+
+    fn write_stub(path: &std::path::Path) {
+        std::fs::create_dir_all(path.parent().expect("stub has a parent"))
+            .expect("create stub dirs");
+        std::fs::write(path, b"stub").expect("write stub");
+    }
+
+    /// THE regression (2026-11-18): a stale build relic beside a dev-tree
+    /// host must NOT shadow the WinUI app the walk finds. This is the exact
+    /// shape of the egui-era `target\release\AvroKeyboardConfig.exe` that
+    /// made tray > Settings launch the removed egui app.
+    #[test]
+    fn stale_sibling_never_shadows_the_dev_tree_app() {
+        let root = temp_root("dev-first");
+        let repo = root.join("repo");
+        let host_dir = repo.join("target").join("debug");
+        let sibling = host_dir.join("AvroKeyboardConfig.exe");
+        write_stub(&sibling); // the stale relic
+        let dev = repo.join(DEV_SETTINGS_EXE);
+        write_stub(&dev); // the real WinUI app
+        let found = find_settings_exe_from(&host_dir).expect("app found");
+        assert_eq!(found, dev, "stale sibling shadowed the WinUI app");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// THE installed layout (MSI `ConfigAppComponents` → `CONFIGFOLDER`):
+    /// the exe is under `config\`, not beside the host. With no dev tree up the
+    /// chain, the shipped candidate must answer — the shipped check runs first,
+    /// so the walk never enters this case.
+    #[test]
+    fn installed_layout_resolves_to_the_config_exe() {
+        let root = temp_root("installed");
+        let host_dir = root.join("Program Files").join("Avro Keyboard");
+        let shipped = host_dir.join("config").join("AvroKeyboardConfig.exe");
+        write_stub(&shipped);
+        // No config-winui tree anywhere above the host dir.
+        let found = find_settings_exe_from(&host_dir).expect("app found");
+        assert_eq!(found, shipped);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Precedence pin (#156 review blocker): shipped `config\` must win even
+    /// when a real dev-tree app AND a stale egui-era sibling both exist.
+    /// Reordering the shipped check after either would make this fail.
+    #[test]
+    fn shipped_config_beats_sibling_and_dev_tree() {
+        let root = temp_root("precedence");
+        let repo = root.join("repo");
+        let host_dir = repo.join("target").join("debug");
+        let shipped = host_dir.join("config").join("AvroKeyboardConfig.exe");
+        let sibling = host_dir.join("AvroKeyboardConfig.exe");
+        let dev = repo.join(DEV_SETTINGS_EXE);
+        write_stub(&shipped);
+        write_stub(&sibling); // stale egui-era relic beside the host
+        write_stub(&dev); // real WinUI app in the dev tree
+        let found = find_settings_exe_from(&host_dir).expect("app found");
+        assert_eq!(
+            found, shipped,
+            "shipped config\\ must win over dev tree and sibling"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A worktree host must not climb into its parent checkout and launch that
+    /// checkout's WinUI app (#156 advisor finding). The worktree IS a checkout
+    /// root (`crates\config-winui` exists) but has no built exe; the parent
+    /// checkout has one, which the bounded walk must never reach.
+    #[test]
+    fn dev_walk_does_not_climb_into_another_checkout() {
+        let root = temp_root("worktree");
+        let checkout = root.join("checkout");
+        let worktree = checkout.join(".wt-host");
+        let host_dir = worktree.join("target").join("debug");
+        std::fs::create_dir_all(worktree.join("crates").join("config-winui"))
+            .expect("create worktree project tree");
+        write_stub(&checkout.join(DEV_SETTINGS_EXE)); // the other checkout's app
+        assert!(find_settings_exe_from(&host_dir).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Legacy/dev layout: the exe sits directly beside the host (no `config\`
+    /// subfolder). Still valid — the direct sibling is the final fallback.
+    #[test]
+    fn sibling_layout_resolves_to_the_direct_exe() {
+        let root = temp_root("sibling");
+        let host_dir = root.join("bin");
+        let sibling = host_dir.join("AvroKeyboardConfig.exe");
+        write_stub(&sibling);
+        let found = find_settings_exe_from(&host_dir).expect("app found");
+        assert_eq!(found, sibling);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Neither installed candidate exists (no `config\` exe, no sibling) and
+    /// there is no dev tree → None (the "AvroKeyboardConfig.exe not found"
+    /// probe path).
+    #[test]
+    fn missing_everywhere_is_none() {
+        let root = temp_root("none");
+        let host_dir = root.join("bin");
+        std::fs::create_dir_all(&host_dir).expect("create host dir");
+        assert!(find_settings_exe_from(&host_dir).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

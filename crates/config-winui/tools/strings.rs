@@ -1,0 +1,804 @@
+//! UI strings for the settings window, English + Bangla.
+//!
+//! One struct, two `static` tables: the compiler forces both tables to stay
+//! field-complete, so a string can never be added in one language and missed
+//! in the other. Static labels are fields; parameterized ones (counts, quoted
+//! words, paths) are `Lang` methods below. Counts render in Bengali numerals
+//! for the Bangla UI (`Lang::digits`).
+//!
+//! Voice: plain settings-app prose — short labels, factual subtitles, no
+//! taglines. Technical terms that Bangla users know transliterated (সেভ,
+//! ইমপোর্ট, হটকি, কীবোর্ড) stay transliterated on both sides.
+
+use avro_keyboard_config::lang::Lang;
+
+pub struct Strs {
+    // Window + navigation.
+    pub window_title: &'static str,
+    pub nav_home: &'static str,
+    pub nav_typing: &'static str,
+    pub nav_dictionary: &'static str,
+    pub nav_language: &'static str,
+    pub nav_playground: &'static str,
+    pub app_title: &'static str,
+    pub app_subtitle: &'static str,
+    pub nav_about: &'static str,
+
+    // Header actions.
+    pub rerun_checks: &'static str,
+    pub checks_rerun: &'static str,
+    pub btn_import: &'static str,
+    pub btn_export: &'static str,
+
+    // Buttons.
+    pub btn_add: &'static str,
+    pub btn_discard: &'static str,
+    pub btn_save: &'static str,
+    pub btn_cancel: &'static str,
+    pub btn_confirm_reset: &'static str,
+    pub btn_reset: &'static str,
+    pub btn_change: &'static str,
+    pub btn_clear: &'static str,
+    pub btn_teach: &'static str,
+    pub btn_clear_history: &'static str,
+    pub btn_open_playground: &'static str,
+    pub btn_open_dictionary: &'static str,
+    pub btn_avro: &'static str,
+    pub btn_english: &'static str,
+    pub btn_repair: &'static str,
+    pub btn_switch: &'static str,
+    pub btn_copy_fix: &'static str,
+    pub chip_custom: &'static str,
+
+    // On/Off caption + theme dropdown labels.
+    pub on: &'static str,
+    pub off: &'static str,
+    pub theme_system: &'static str,
+    pub theme_dark: &'static str,
+    pub theme_light: &'static str,
+
+    // Home.
+    pub home_sub: &'static str,
+    pub section_display: &'static str,
+    pub theme_title: &'static str,
+    pub theme_sub: &'static str,
+    pub section_status: &'static str,
+    pub section_recovery: &'static str,
+    pub current_input_title: &'static str,
+    pub quick_title: &'static str,
+    pub quick_sub: &'static str,
+    pub reset_title: &'static str,
+    pub reset_sub: &'static str,
+    pub reset_armed_note: &'static str,
+    pub reset_done: &'static str,
+    pub reset_failed: &'static str,
+    pub repair_already: &'static str,
+    pub repair_added: &'static str,
+
+    // Dictionary.
+    pub dict_discarded: &'static str,
+    pub dict_save_failed: &'static str,
+    pub remember_title: &'static str,
+    pub remember_sub: &'static str,
+    pub section_entries: &'static str,
+    pub ph_filter: &'static str,
+    pub ph_key: &'static str,
+    pub ph_value: &'static str,
+    pub empty_dict: &'static str,
+    pub empty_filter: &'static str,
+    pub empty_hint: &'static str,
+
+    // Typing.
+    pub section_phonetic: &'static str,
+    pub auto_title: &'static str,
+    pub auto_sub: &'static str,
+    pub jonukta_title: &'static str,
+    pub jonukta_sub: &'static str,
+    pub pipe_title: &'static str,
+    pub pipe_sub: &'static str,
+    pub section_suggestions: &'static str,
+    pub mode_title: &'static str,
+    pub mode_sub: &'static str,
+    pub mode_dict: &'static str,
+    pub mode_char: &'static str,
+    pub mode_only: &'static str,
+    pub preview_title: &'static str,
+    pub preview_sub: &'static str,
+    pub tab_title: &'static str,
+    pub tab_sub: &'static str,
+    pub caret_title: &'static str,
+    pub caret_sub: &'static str,
+    pub section_experimental: &'static str,
+    pub smart_title: &'static str,
+    pub smart_sub: &'static str,
+    pub predict_title: &'static str,
+    pub predict_sub: &'static str,
+    pub complete_title: &'static str,
+    pub complete_sub: &'static str,
+    pub section_compat: &'static str,
+    pub latin_title: &'static str,
+    pub latin_sub: &'static str,
+    pub saved_generic: &'static str,
+    pub save_failed: &'static str,
+
+    // Language & Keys.
+    pub section_locale: &'static str,
+    pub locale_bd_sub: &'static str,
+    pub locale_in_sub: &'static str,
+    pub section_windows: &'static str,
+    pub perapp_title: &'static str,
+    pub perapp_sub: &'static str,
+    pub perapp_saved: &'static str,
+    pub section_hotkey: &'static str,
+    pub hotkey_title: &'static str,
+    pub hotkey_sub: &'static str,
+    pub capture_prompt: &'static str,
+    pub pill_title: &'static str,
+    pub pill_sub: &'static str,
+    pub tkb_title: &'static str,
+    pub tkb_sub: &'static str,
+    pub section_app_lang: &'static str,
+    pub applang_en_title: &'static str,
+    pub applang_en_sub: &'static str,
+    pub applang_bn_title: &'static str,
+    pub applang_bn_sub: &'static str,
+    pub lang_saved: &'static str,
+    pub section_startup: &'static str,
+    pub startup_title: &'static str,
+    pub startup_sub: &'static str,
+
+    // Playground.
+    pub section_playground: &'static str,
+    pub ph_playground: &'static str,
+    pub pg_output: &'static str,
+    pub pg_candidates: &'static str,
+    pub pg_none: &'static str,
+    pub pg_note_db: &'static str,
+    pub recent_title: &'static str,
+    pub recent_empty_title: &'static str,
+    pub recent_empty_sub: &'static str,
+
+    // Status line.
+    pub import_cancelled: &'static str,
+    pub export_cancelled: &'static str,
+    pub selfheal_added: &'static str,
+
+    // Pane footer.
+    pub footer_active: &'static str,
+    pub english: &'static str,
+
+    // About.
+    pub about_updates_desc: &'static str,
+    pub about_helper: &'static str,
+    pub about_auto_checks_header: &'static str,
+    pub about_auto_title: &'static str,
+    pub about_auto_sub: &'static str,
+    pub about_version_prefix: &'static str,
+    pub about_last_check: &'static str,
+    pub about_check_requested: &'static str,
+    pub about_host_not_running: &'static str,
+    pub about_update_save_failed: &'static str,
+
+    // Pop-up messages and small status lines that were hard-coded in English.
+    // Keys ending in _fmt are string.Format patterns ({0} = the value).
+    pub msg_saved: &'static str,
+    pub msg_setting_save_failed: &'static str,
+    pub msg_perapp_failed: &'static str,
+    pub msg_startup_failed: &'static str,
+    pub msg_hotkey_key_invalid: &'static str,
+    pub msg_hotkey_needs_modifier: &'static str,
+    pub msg_hotkey_saved: &'static str,
+    pub msg_locale_entry_fmt: &'static str,
+    pub msg_dict_key_value_required: &'static str,
+    pub msg_dict_saved: &'static str,
+    pub msg_save_error_fmt: &'static str,
+    pub msg_imported_fmt: &'static str,
+    pub msg_import_error_fmt: &'static str,
+    pub msg_dict_exported: &'static str,
+    pub msg_export_error_fmt: &'static str,
+    pub msg_version_copied: &'static str,
+    pub msg_repair_copied: &'static str,
+    pub msg_repair_failed: &'static str,
+    pub msg_bangla_active: &'static str,
+    pub msg_bangla_activate_failed: &'static str,
+    pub msg_english_active: &'static str,
+    pub msg_english_layout_missing: &'static str,
+    pub footer_switches_fmt: &'static str,
+    pub dirty_one_fmt: &'static str,
+    pub dirty_many_fmt: &'static str,
+    pub dirty_staged: &'static str,
+    pub entries_count_fmt: &'static str,
+    pub lang_card_header: &'static str,
+    pub locale_card_header: &'static str,
+    pub pg_engine_offline: &'static str,
+    pub pg_engine_offline_detail: &'static str,
+    pub picker_dict_type: &'static str,
+    pub picker_text_type: &'static str,
+}
+
+pub static EN: Strs = Strs {
+    window_title: "Avro Keyboard Settings",
+    nav_home: "Home",
+    nav_typing: "Typing",
+    nav_dictionary: "Dictionary",
+    nav_language: "Language & Keys",
+    nav_playground: "Playground",
+    app_title: "Avro Keyboard",
+    app_subtitle: "Settings",
+    nav_about: "About",
+
+    rerun_checks: "Re-run checks",
+    checks_rerun: "Checks done.",
+    btn_import: "Import…",
+    btn_export: "Export…",
+
+    btn_add: "Add",
+    btn_discard: "Discard",
+    btn_save: "Save",
+    btn_cancel: "Cancel",
+    btn_confirm_reset: "Confirm reset",
+    btn_reset: "Reset…",
+    btn_change: "Change…",
+    btn_clear: "Clear",
+    btn_teach: "+ Teach this word",
+    btn_clear_history: "Clear history",
+    btn_open_playground: "Open Playground",
+    btn_open_dictionary: "Open Dictionary",
+    btn_avro: "Avro Bangla",
+    btn_english: "English",
+    btn_repair: "Repair",
+    btn_switch: "Switch",
+    btn_copy_fix: "Copy fix",
+    chip_custom: "Custom",
+
+    on: "On",
+    off: "Off",
+    theme_system: "System",
+    theme_dark: "Dark",
+    theme_light: "Light",
+
+    section_status: "STATUS",
+    home_sub: "System status and the live input action.",
+    section_display: "DISPLAY",
+    theme_title: "Theme",
+    theme_sub: "Settings-window appearance only.",
+    section_recovery: "DANGER ZONE",
+    current_input_title: "Current input",
+    quick_title: "GO TO",
+    quick_sub: "Open other pages.",
+    reset_title: "Reset all settings",
+    reset_sub: "Restores defaults. Cannot be undone.",
+    reset_armed_note: "Deletes registry values and restores defaults. Keeps user.dict.",
+    reset_done: "Settings reset.",
+    reset_failed: "Reset failed. Registry is not writable.",
+    repair_already: "Keyboard is already in the input list.",
+    repair_added: "Keyboard added. Select it with Win+Space.",
+
+    dict_discarded: "Discarded.",
+    dict_save_failed: "Save failed. Could not write user.dict.",
+    remember_title: "Remember picked words",
+    remember_sub: "Picked words appear first next time.",
+    section_entries: "ENTRIES",
+    ph_filter: "Filter",
+    ph_key: "English word",
+    ph_value: "Bangla word",
+    empty_dict: "No entries yet",
+    empty_filter: "No entries match the filter",
+    empty_hint: "Add one above, or import a file.",
+
+    section_phonetic: "PHONETIC TYPING",
+    auto_title: "Auto-correction",
+    auto_sub: "Applies autodict corrections at word boundaries.",
+    jonukta_title: "Shift+J types Jo + Nukta",
+    jonukta_sub: "Example: জ়মিন. Default: off.",
+    pipe_title: "The | key types a period",
+    pipe_sub: "| maps to a plain period.",
+    section_suggestions: "SUGGESTIONS",
+    mode_title: "Default suggestion",
+    mode_sub: "Which candidate is selected first.",
+    mode_dict: "Dictionary default",
+    mode_char: "Character default",
+    mode_only: "Char-only",
+    preview_title: "Show the preview window",
+    preview_sub: "When off, typing is char-only and the options below are off.",
+    tab_title: "Use Tab to browse suggestions",
+    tab_sub: "Same as the Down Arrow key.",
+    caret_title: "Preview window follows the caret",
+    caret_sub: "Default: on.",
+    section_experimental: "EXPERIMENTAL",
+    smart_title: "Order suggestions by frequency and context",
+    smart_sub: "Bundles common words to the top and weighs what usually follows the current word.",
+    predict_title: "Next-word prediction",
+    predict_sub: "Suggests the next word after you commit a word. Predictions chain into sentences.",
+    complete_title: "Word completion",
+    complete_sub: "Suggests longer words that start with your input. Exact matches stay first.",
+    section_compat: "COMPATIBILITY",
+    latin_title: "Latin preview while typing",
+    latin_sub: "Shows raw Latin letters in apps that cannot shape Bengali while typing. Default off shows shaped Bengali.",
+    saved_generic: "Saved.",
+    save_failed: "Save failed. Registry is not writable.",
+
+    section_locale: "LANGUAGE ENTRY",
+    locale_bd_sub: "Win+Space shows one Bangla entry for this locale.",
+    locale_in_sub: "For Indian Bangla use.",
+    section_windows: "WINDOWS SETTING",
+    perapp_title: "Use a different input per app window",
+    perapp_sub: "Each app remembers its keyboard. This is a Windows setting.",
+    perapp_saved: "Saved.",
+    section_hotkey: "MODE-SWITCH HOTKEY",
+    hotkey_title: "Switch between Bangla and English",
+    hotkey_sub: "Works in any app. Press a new combination to change it.",
+    capture_prompt: "Press the new keys. Esc cancels.",
+    pill_title: "Show the অ ⇄ EN mode pill",
+    pill_sub: "A floating pill near the typing cursor that switches Bangla/English with a tap — handy on touch screens. Default on.",
+    tkb_title: "Show touch-keyboard state in the tray",
+    tkb_sub: "When the Windows touch keyboard is open, the Avro tray menu shows it as checked. Default off.",
+    section_app_lang: "APP LANGUAGE",
+    applang_en_title: "English",
+    applang_en_sub: "Use English in this window.",
+    applang_bn_title: "বাংলা",
+    applang_bn_sub: "এই সেটিংস উইন্ডো বাংলায় দেখানো হবে।",
+    lang_saved: "Saved.",
+    section_startup: "STARTUP",
+    startup_title: "Start Avro Keyboard at login",
+    startup_sub: "Keeps the tray icon and hotkey ready after sign-in.",
+
+    section_playground: "TRY THE ENGINE",
+    ph_playground: "Type roman letters",
+    pg_output: "Output",
+    pg_candidates: "Candidates",
+    pg_none: "Type above.",
+    pg_note_db: "No database. Char-only demo.",
+    recent_title: "RECENT",
+    recent_empty_title: "Nothing yet",
+    recent_empty_sub: "Newest committed words first.",
+
+    import_cancelled: "Import cancelled.",
+    export_cancelled: "Export cancelled.",
+    selfheal_added: "Keyboard added. Select it with Win+Space.",
+
+    footer_active: "Avro active",
+    english: "English",
+
+    about_updates_desc: "Checks GitHub for new Avro versions. The tray shows a notification when one is available.",
+    about_helper: "Avro Keyboard types Bengali phonetically while you type in English. It is the Rust port of the classic Avro Keyboard.",
+    about_auto_checks_header: "AUTOMATIC CHECKS",
+    about_auto_title: "Automatic update checks",
+    about_auto_sub: "Checks GitHub for new Avro versions about once a day — every 24 hours plus up to 2 hours of spread. A failed check retries after 1 hour, then 6, then 24 hours. Turn off to stop all automatic checks.",
+    about_version_prefix: "Version ",
+    about_last_check: "Last check: ",
+    about_check_requested: "Check requested. The tray will notify you when it finishes.",
+    about_host_not_running: "The Avro Keyboard host is not running. Launch AvroKeyboardHost.exe from the install folder, then try again.",
+    about_update_save_failed: "Could not save the update setting. Check that the registry is writable, then try again.",
+    msg_saved: "Saved.",
+    msg_setting_save_failed: "Could not save the setting.",
+    msg_perapp_failed: "Could not change the Windows setting.",
+    msg_startup_failed: "Could not change the start-with-Windows setting.",
+    msg_hotkey_key_invalid: "Only letters, digits and F1–F24 can be the hotkey key.",
+    msg_hotkey_needs_modifier: "Use a Ctrl / Alt / Shift combination.",
+    msg_hotkey_saved: "Hotkey saved — the host re-registers on its own.",
+    msg_locale_entry_fmt: "Language entry: {0}.",
+    msg_dict_key_value_required: "Both the English key and the বাংলা value are required.",
+    msg_dict_saved: "Dictionary saved.",
+    msg_save_error_fmt: "Save failed: {0}",
+    msg_imported_fmt: "Imported {0} new entries.",
+    msg_import_error_fmt: "Import failed: {0}",
+    msg_dict_exported: "Dictionary exported.",
+    msg_export_error_fmt: "Export failed: {0}",
+    msg_version_copied: "Version copied.",
+    msg_repair_copied: "Repair command copied.",
+    msg_repair_failed: "Repair failed.",
+    msg_bangla_active: "Avro Bangla is now the session input.",
+    msg_bangla_activate_failed: "Could not activate the Bangla TIP.",
+    msg_english_active: "English layout is now the session input.",
+    msg_english_layout_missing: "No English-family layout found.",
+    footer_switches_fmt: "{0} switches to English",
+    dirty_one_fmt: "{0} unsaved change",
+    dirty_many_fmt: "{0} unsaved changes",
+    dirty_staged: "Edits stay staged until you commit.",
+    entries_count_fmt: "{0} entries · user.dict",
+    lang_card_header: "Settings window language",
+    locale_card_header: "Where the keyboard lives",
+    pg_engine_offline: "Engine offline",
+    pg_engine_offline_detail: "Live phonetic conversion needs the parser-capi shim next to the app exe.",
+    picker_dict_type: "Avro dictionary",
+    picker_text_type: "Text",
+};
+
+pub static BN: Strs = Strs {
+    window_title: "Avro Keyboard সেটিংস",
+    nav_home: "হোম",
+    nav_typing: "টাইপিং",
+    nav_dictionary: "অভিধান",
+    nav_language: "ভাষা ও কীবোর্ড",
+    nav_playground: "খেলাঘর",
+    app_title: "Avro Keyboard",
+    app_subtitle: "সেটিংস",
+    nav_about: "সম্পর্কে",
+
+    rerun_checks: "আবার চেক করুন",
+    checks_rerun: "চেক আবার চালানো হয়েছে।",
+    btn_import: "ইমপোর্ট…",
+    btn_export: "এক্সপোর্ট…",
+
+    btn_add: "যোগ করুন",
+    btn_discard: "বাদ দিন",
+    btn_save: "সেভ করুন",
+    btn_cancel: "বাতিল",
+    btn_confirm_reset: "রিসেট নিশ্চিত করুন",
+    btn_reset: "রিসেট…",
+    btn_change: "বদলান…",
+    btn_clear: "মুছুন",
+    btn_teach: "+ এই শব্দটি শেখান",
+    btn_clear_history: "ইতিহাস মুছুন",
+    btn_open_playground: "খেলাঘর খুলুন",
+    btn_open_dictionary: "অভিধান খুলুন",
+    btn_avro: "Avro বাংলা",
+    btn_english: "ইংরেজি",
+    btn_repair: "মেরামত",
+    btn_switch: "স্যুইচ",
+    btn_copy_fix: "কমান্ড কপি",
+    chip_custom: "কাস্টম",
+
+    on: "চালু",
+    off: "বন্ধ",
+    theme_system: "সিস্টেম",
+    theme_dark: "ডার্ক",
+    theme_light: "লাইট",
+
+    section_status: "অবস্থা",
+    home_sub: "সিস্টেম অবস্থা এবং লাইভ ইনপুট।",
+    section_display: "ডিসপ্লে",
+    theme_title: "থিম",
+    theme_sub: "শুধু এই সেটিংস উইন্ডোর জন্য।",
+    section_recovery: "বিপদ এলাকা",
+    current_input_title: "বর্তমান ইনপুট",
+    quick_title: "যান",
+    quick_sub: "অন্য পাতাগুলোর শর্টকাট।",
+    reset_title: "সব সেটিংস Avro ডিফল্টে ফেরান",
+    reset_sub: "সব সেটিংস ক্লাসিক ডিফল্টে ফিরে যাবে। এটা ফেরানো যাবে না।",
+    reset_armed_note: "AvroKeyboard-এর সব রেজিস্ট্রি ভ্যালু মুছে ডিফল্ট মান বসবে। user.dict রাখা হবে।",
+    reset_done: "সেটিংস Avro ডিফল্টে রিসেট হয়েছে। খোলা অ্যাপগুলো পরের কি-স্ট্রোকে নতুন মান পাবে।",
+    reset_failed: "রিসেট ব্যর্থ (রেজিস্ট্রিতে লেখা যায়নি)।",
+    repair_already: "কীবোর্ডটি আপনার ইনপুট তালিকায় আগেই আছে।",
+    repair_added: "কীবোর্ড যোগ হয়েছে — Win+Space দিয়ে বেছে নিন।",
+
+    dict_discarded: "বাদ দেওয়া হয়েছে।",
+    dict_save_failed: "সেভ ব্যর্থ (user.dict লেখা যায়নি)।",
+    remember_title: "বেছে নেওয়া শব্দ মনে রাখা হবে",
+    remember_sub: "বেছে নেওয়া শব্দ পরের বার আগে দেখানো হবে — টাইপ করা অক্ষরে সেটি তৈরি না হলেও (ক্লাসিক SaveCandidate)।",
+    section_entries: "শব্দতালিকা",
+    ph_filter: "শব্দ খুঁজুন…",
+    ph_key: "english",
+    ph_value: "বাংলা",
+    empty_dict: "এখনো কোনো শব্দ নেই",
+    empty_filter: "ফিল্টারে কোনো শব্দ মেলেনি",
+    empty_hint: "উপরে যোগ করুন, বা ফাইল ইমপোর্ট করুন।",
+
+    section_phonetic: "ফোনেটিক টাইপিং",
+    auto_title: "অটো-সংশোধন",
+    auto_sub: "শব্দের সীমায় ক্লাসিক autodict সংশোধনগুলো প্রয়োগ হয়।",
+    jonukta_title: "Shift+J দিয়ে জ় (যো + নুকতা)",
+    jonukta_sub: "জ়মিন-জাতীয় শব্দের জন্য। ক্লাসিক Avro-তে ডিফল্ট বন্ধ।",
+    pipe_title: "| কি দিয়ে পিরিয়ড (.) বসে",
+    pipe_sub: "ক্লাসিক Avro-তে | চিহ্নটি সাধারণ পিরিয়ড দেয়।",
+    section_suggestions: "সাজেশন",
+    mode_title: "ডিফল্ট সাজেশন",
+    mode_sub: "সাজেশন উইন্ডো খুললে কোন ক্যান্ডিডেট আগে বেছে থাকবে (ক্লাসিক PhoneticMode)।",
+    mode_dict: "অভিধান-প্রথম",
+    mode_char: "অক্ষর-প্রথম",
+    mode_only: "শুধু অক্ষর",
+    preview_title: "প্রিভিউ উইন্ডো দেখানো হবে",
+    preview_sub: "টাইপ করার সময় ভাসমান সাজেশন বার। বন্ধ থাকলে টাইপিং char-only হয় এবং নিচের সাজেশন অপশনগুলো নিষ্ক্রিয় থাকে (ক্লাসিক নিয়ম)।",
+    tab_title: "সাজেশন ঘোরাতে Tab",
+    tab_sub: "Down Arrow কি-এর মতোই কাজ করে।",
+    caret_title: "প্রিভিউ উইন্ডো ক্যারেটকে অনুসরণ করে",
+    caret_sub: "ক্লাসিক Avro-র প্রিভিউ উইন্ডোর টগলটাই। ডিফল্ট চালু।",
+    section_experimental: "পরীক্ষামূলক",
+    smart_title: "SmartRank: ঘনঘন ব্যবহৃত শব্দ আগে দেখাবে",
+    smart_sub: "ঘনঘন ব্যবহৃত শব্দ আগে আনে এবং প্রসঙ্গ অনুযায়ী সাজেশনের ক্রম ঠিক করে।",
+    predict_title: "পরের শব্দের পূর্বানুমান",
+    predict_sub: "একটি শব্দ শেষ হলে সম্ভাব্য পরের শব্দটি সাজেস্ট করে। পূর্বানুমানগুলো পরপর বেছে বাক্য গঠন করা যায়।",
+    complete_title: "শব্দ সম্পূরণ",
+    complete_sub: "যা লিখছেন তা দিয়ে শুরু হওয়া বড় শব্দও সাজেস্ট হবে। হুবহু মিল আগে থাকে।",
+    section_compat: "সামঞ্জস্য",
+    latin_title: "টাইপ করার সময় ল্যাটিন প্রিভিউ",
+    latin_sub: "যেসব অ্যাপ শব্দের মাঝপথে বাংলা দেখাতে পারে না, সেখানে লেখা অক্ষরগুলো ল্যাটিনেই দেখাবে। বন্ধ (ডিফল্ট) থাকলে সব জায়গায় গঠিত বাংলা দেখা যাবে।",
+    saved_generic: "সেভ হয়েছে। খোলা অ্যাপগুলো পরের কি-স্ট্রোকে নতুন মান পাবে।",
+    save_failed: "সেভ ব্যর্থ (রেজিস্ট্রিতে লেখা যায়নি)।",
+
+    section_locale: "ভাষা এন্ট্রি",
+    locale_bd_sub: "Win+Space-এ এখানে বেছে নেওয়া লোকেলের একটি বাংলা এন্ট্রি দেখাবে।",
+    locale_in_sub: "ভারতীয় বাংলা রীতির জন্য।",
+    section_windows: "উইন্ডোজ সেটিং",
+    perapp_title: "প্রতিটি অ্যাপ উইন্ডোর জন্য আলাদা ইনপুট পদ্ধতি",
+    perapp_sub: "উইন্ডোজ সেটিং: প্রতিটি অ্যাপ নিজের কীবোর্ড মনে রাখে। সাথে সাথে কাজ করে।",
+    perapp_saved: "সেভ হয়েছে — সাথে সাথে কাজ করে, সাইন-আউট লাগবে না।",
+    section_hotkey: "মোড-স্যুইচ হটকি",
+    hotkey_title: "বাংলা ও ইংরেজির মধ্যে স্যুইচ",
+    hotkey_sub: "যেকোনো অ্যাপে কাজ করে। বদলাতে নতুন কম্বিনেশন চাপুন।",
+    capture_prompt: "নতুন কম্বিনেশন চাপুন… (Esc বাতিল করবে)",
+    pill_title: "অ ⇄ EN মোড পিল দেখানো হবে",
+    pill_sub: "টাইপিং কার্সারের পাশে ভাসমান পিল — ট্যাপ করে বাংলা/ইংরেজি বদলানো যায়, টাচস্ক্রিনে সুবিধাজনক। ডিফল্ট চালু।",
+    tkb_title: "ট্রে মেনুতে টাচ কীবোর্ডের অবস্থা দেখান",
+    tkb_sub: "উইন্ডোজ টাচ কীবোর্ড খোলা থাকলে Avro-র ট্রে মেনুতে টিক চিহ্নসহ দেখাবে। ডিফল্ট বন্ধ।",
+    section_app_lang: "অ্যাপের ভাষা",
+    applang_en_title: "English",
+    applang_en_sub: "এই সেটিংস উইন্ডো ইংরেজিতে দেখানো হবে।",
+    applang_bn_title: "বাংলা",
+    applang_bn_sub: "এই সেটিংস উইন্ডো বাংলায় দেখানো হবে।",
+    lang_saved: "সেভ হয়েছে।",
+    section_startup: "স্টার্টআপ",
+    startup_title: "লগইনে Avro Keyboard চালু হবে",
+    startup_sub: "সাইন-ইনের পর থেকেই ট্রে আইকন ও হটকি পাওয়া যাবে।",
+
+    section_playground: "ইঞ্জিন দেখুন",
+    ph_playground: "রোমান অক্ষর লিখুন…",
+    pg_output: "ফলাফল",
+    pg_candidates: "ক্যান্ডিডেট",
+    pg_none: "উপরে লিখলে সাজেশন দেখা যাবে।",
+    pg_note_db: "Database.db3 নেই — char-only ডেমো",
+    recent_title: "সাম্প্রতিক",
+    recent_empty_title: "এখনো কিছু নেই",
+    recent_empty_sub: "এখানে লেখা শব্দগুলো নতুন থেকে পুরনো ক্রমে দেখা যাবে।",
+
+    import_cancelled: "ইমপোর্ট বাতিল হয়েছে।",
+    export_cancelled: "এক্সপোর্ট বাতিল হয়েছে।",
+    selfheal_added: "কীবোর্ড আপনার ইনপুট তালিকায় যোগ হয়েছে — Win+Space দিয়ে বেছে নিন।",
+
+    footer_active: "Avro সক্রিয়",
+    english: "ইংরেজি",
+
+    about_updates_desc: "নতুন Avro সংস্করণের জন্য GitHub-এ চেক করা হয়। কোনোটি পাওয়া গেলে ট্রে একটি বিজ্ঞপ্তি দেখায়।",
+    about_helper: "Avro Keyboard ইংরেজি টাইপ করার সময় বাংলা ফোনেটিকভাবে লেখে। এটি ক্লাসিক Avro Keyboard-এর Rust পোর্ট।",
+    about_auto_checks_header: "স্বয়ংক্রিয় চেক",
+    about_auto_title: "স্বয়ংক্রিয় আপডেট চেক",
+    about_auto_sub: "প্রতিদিন প্রায় একবার GitHub-এ নতুন Avro সংস্করণের জন্য চেক করে — ২৪ ঘণ্টা সহ সর্বোচ্চ ২ ঘণ্টার এলোমেলো বিলম্ব। চেক ব্যর্থ হলে ১ ঘণ্টা, তারপর ৬ ও ২৪ ঘণ্টা পর আবার চেষ্টা করে। বন্ধ করলে কোনো স্বয়ংক্রিয় চেক হবে না।",
+    about_version_prefix: "সংস্করণ ",
+    about_last_check: "সর্বশেষ চেক: ",
+    about_check_requested: "চেকের অনুরোধ পাঠানো হয়েছে। শেষ হলে ট্রে জানানো হবে।",
+    about_host_not_running: "Avro Keyboard হোস্ট চালু নেই। ইনস্টল ফোল্ডার থেকে AvroKeyboardHost.exe চালু করে আবার চেষ্টা করুন।",
+    about_update_save_failed: "আপডেট সেটিং সেভ করা যায়নি। রেজিস্ট্রিতে লেখার অনুমতি আছে কি যাচাই করে আবার চেষ্টা করুন।",
+    msg_saved: "সেভ হয়েছে।",
+    msg_setting_save_failed: "সেটিং সেভ করা যায়নি।",
+    msg_perapp_failed: "Windows-এর সেটিং বদলানো যায়নি।",
+    msg_startup_failed: "Windows শুরুর সেটিং বদলানো যায়নি।",
+    msg_hotkey_key_invalid: "হটকির কী হিসেবে শুধু অক্ষর, সংখ্যা ও F1–F24 ব্যবহার করা যায়।",
+    msg_hotkey_needs_modifier: "Ctrl / Alt / Shift-এর সাথে মিলিয়ে ব্যবহার করুন।",
+    msg_hotkey_saved: "হটকি সেভ হয়েছে — হোস্ট নিজেই নতুন কী নিবন্ধন করে নেবে।",
+    msg_locale_entry_fmt: "ভাষা এন্ট্রি: {0}।",
+    msg_dict_key_value_required: "ইংরেজি কী ও বাংলা মান — দুটোই লাগবে।",
+    msg_dict_saved: "অভিধান সেভ হয়েছে।",
+    msg_save_error_fmt: "সেভ ব্যর্থ: {0}",
+    msg_imported_fmt: "{0}টি নতুন এন্ট্রি ইমপোর্ট হয়েছে।",
+    msg_import_error_fmt: "ইমপোর্ট ব্যর্থ: {0}",
+    msg_dict_exported: "অভিধান এক্সপোর্ট হয়েছে।",
+    msg_export_error_fmt: "এক্সপোর্ট ব্যর্থ: {0}",
+    msg_version_copied: "সংস্করণ কপি হয়েছে।",
+    msg_repair_copied: "মেরামতের কমান্ড কপি হয়েছে।",
+    msg_repair_failed: "মেরামত ব্যর্থ।",
+    msg_bangla_active: "অভ্র বাংলা এখন এই সেশনের ইনপুট।",
+    msg_bangla_activate_failed: "অভ্র বাংলা চালু করা যায়নি।",
+    msg_english_active: "ইংরেজি লেআউট এখন এই সেশনের ইনপুট।",
+    msg_english_layout_missing: "কোনো ইংরেজি লেআউট পাওয়া যায়নি।",
+    footer_switches_fmt: "{0} চাপলে ইংরেজিতে যাবে",
+    dirty_one_fmt: "{0}টি অসংরক্ষিত পরিবর্তন",
+    dirty_many_fmt: "{0}টি অসংরক্ষিত পরিবর্তন",
+    dirty_staged: "কমিট না করা পর্যন্ত পরিবর্তনগুলো অপেক্ষায় থাকে।",
+    entries_count_fmt: "{0}টি শব্দ · user.dict",
+    lang_card_header: "সেটিংস উইন্ডোর ভাষা",
+    locale_card_header: "কীবোর্ড কোথায় থাকবে",
+    pg_engine_offline: "ইঞ্জিন চালু নেই",
+    pg_engine_offline_detail: "সরাসরি ফোনেটিক লেখার জন্য অ্যাপের পাশে parser-capi shim ফাইলটি লাগবে।",
+    picker_dict_type: "অভ্র অভিধান",
+    picker_text_type: "টেক্সট",
+};
+
+/// The string table for a UI language.
+pub fn get(lang: Lang) -> &'static Strs {
+    match lang {
+        Lang::En => &EN,
+        Lang::Bn => &BN,
+    }
+}
+
+/// Parameterized strings (counts, quoted words, paths) — an extension trait
+/// because `Lang` lives in the backend crate and Rust forbids inherent
+/// impls on foreign types. Import `LangText` wherever these are called.
+pub trait LangText {
+    fn count(self, n: usize) -> String;
+    fn unsaved_changes(self, n: usize) -> String;
+    fn dict_saved(self, n: usize) -> String;
+    fn entries_header(self, n: usize) -> String;
+    fn per_app_nav(self, on: bool) -> String;
+    fn chip_autocorrect(self, on: bool) -> String;
+    fn hotkey_set(self, combo: &str) -> String;
+    fn locale_saved(self, tag: &str) -> String;
+    fn teach(self, w: &str) -> String;
+    fn copied(self, cmd: &str) -> String;
+    fn imported(self, n: usize, added: usize, updated: usize) -> String;
+    fn exported(self, n: usize, path: &std::path::Path) -> String;
+    fn import_failed(self, e: &str) -> String;
+    fn export_failed(self, e: &str) -> String;
+    fn repair_failed(self, m: &str) -> String;
+    fn selfheal_failed(self, m: &str) -> String;
+    fn footer_hint(self, combo: &str) -> String;
+}
+
+impl LangText for Lang {
+    /// Thousands-grouped count in UI numerals ("1,248" / "১,২৪৮").
+    fn count(self, n: usize) -> String {
+        self.digits(&crate::state::pretty_count(n))
+    }
+
+    /// Dictionary dirty bar: "N unsaved change(s)".
+    fn unsaved_changes(self, n: usize) -> String {
+        match self {
+            Lang::En => format!(
+                "{n} unsaved {}",
+                if n == 1 { "change" } else { "changes" }
+            ),
+            Lang::Bn => format!("{}টি অসংরক্ষিত পরিবর্তন", self.count(n)),
+        }
+    }
+
+    /// Dictionary Save status.
+    fn dict_saved(self, n: usize) -> String {
+        match self {
+            Lang::En => format!("Saved {n} entries."),
+            Lang::Bn => format!(
+                "{}টি শব্দ সেভ হয়েছে। খোলা অ্যাপগুলো পরের কি-স্ট্রোকে নতুন তালিকা পাবে।",
+                self.count(n)
+            ),
+        }
+    }
+
+    /// Dictionary header count: "N entries · user.dict".
+    fn entries_header(self, n: usize) -> String {
+        match self {
+            Lang::En => format!("{} entries · user.dict", self.count(n)),
+            Lang::Bn => format!("{}টি শব্দ · user.dict", self.count(n)),
+        }
+    }
+
+    /// Home quick-action row: "Per-app input: On".
+    fn per_app_nav(self, on: bool) -> String {
+        let s = get(self);
+        match self {
+            Lang::En => format!("Per-app input: {}", if on { s.on } else { s.off }),
+            Lang::Bn => format!("প্রতি-অ্যাপ ইনপুট: {}", if on { s.on } else { s.off }),
+        }
+    }
+
+    /// Playground header chip: "Auto-correction: On".
+    fn chip_autocorrect(self, on: bool) -> String {
+        let s = get(self);
+        match self {
+            Lang::En => format!("Auto-correction: {}", if on { s.on } else { s.off }),
+            Lang::Bn => format!("অটো-সংশোধন: {}", if on { s.on } else { s.off }),
+        }
+    }
+
+    /// Hotkey capture result.
+    fn hotkey_set(self, combo: &str) -> String {
+        match self {
+            Lang::En => format!("Hotkey: {combo}."),
+            Lang::Bn => format!("হটকি এখন {combo} — সাথে সাথে কাজ করে।"),
+        }
+    }
+
+    /// Locale pick status.
+    fn locale_saved(self, tag: &str) -> String {
+        match self {
+            Lang::En => format!("Saved. Keyboard is under {tag}."),
+            Lang::Bn => format!("সেভ হয়েছে — কীবোর্ড এখন {tag}-এর নিচে।"),
+        }
+    }
+
+    /// Playground Teach-this-word handoff.
+    fn teach(self, w: &str) -> String {
+        match self {
+            Lang::En => format!("Teach “{w}”: type the Bangla form, press Add, then Save."),
+            Lang::Bn => format!("“{w}” শেখান: বাংলা রূপটি লিখে Add, তারপর Save চাপুন।"),
+        }
+    }
+
+    /// Clipboard-repair status.
+    fn copied(self, cmd: &str) -> String {
+        match self {
+            Lang::En => format!("Copied. Run in an admin console: {cmd}"),
+            Lang::Bn => format!("কপি হয়েছে — অ্যাডমিন কনসোলে চালান: {cmd}"),
+        }
+    }
+
+    /// Import/export outcomes.
+    fn imported(self, n: usize, added: usize, updated: usize) -> String {
+        match self {
+            Lang::En => format!(
+                "Imported {n} entries ({added} new, {updated} updated). Press Save."
+            ),
+            Lang::Bn => format!(
+                "{}টি এন্ট্রি ইমপোর্ট হয়েছে ({}টি নতুন, {}টি আপডেট)। প্রয়োগ করতে Save চাপুন।",
+                self.count(n),
+                self.count(added),
+                self.count(updated)
+            ),
+        }
+    }
+
+    fn exported(self, n: usize, path: &std::path::Path) -> String {
+        match self {
+            Lang::En => format!("Exported {n} entries to {}.", path.display()),
+            Lang::Bn => format!("{}টি এন্ট্রি {}-এ এক্সপোর্ট হয়েছে।", self.count(n), path.display()),
+        }
+    }
+
+    fn import_failed(self, e: &str) -> String {
+        match self {
+            Lang::En => format!("Import failed. {e}"),
+            Lang::Bn => format!("ইমপোর্ট ব্যর্থ: {e}"),
+        }
+    }
+
+    fn export_failed(self, e: &str) -> String {
+        match self {
+            Lang::En => format!("Export failed. {e}"),
+            Lang::Bn => format!("এক্সপোর্ট ব্যর্থ: {e}"),
+        }
+    }
+
+    fn repair_failed(self, m: &str) -> String {
+        match self {
+            Lang::En => format!("Repair failed. {m}"),
+            Lang::Bn => format!("মেরামত ব্যর্থ: {m}"),
+        }
+    }
+
+    fn selfheal_failed(self, m: &str) -> String {
+        match self {
+            Lang::En => format!("Could not add keyboard. {m}"),
+            Lang::Bn => format!("কীবোর্ড যোগ করা যায়নি: {m}"),
+        }
+    }
+
+    /// Pane footer hint: "{combo} to switch".
+    fn footer_hint(self, combo: &str) -> String {
+        match self {
+            Lang::En => format!("{combo} to switch"),
+            Lang::Bn => format!("স্যুইচ করতে {combo}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_tables_cover_the_same_fields() {
+        // Compile-time by construction; spot-check a few pairs so a
+        // copy-paste across tables would have to be deliberate.
+        assert_eq!(EN.nav_home, "Home");
+        assert_eq!(BN.nav_home, "হোম");
+        assert_eq!(BN.mode_dict, "অভিধান-প্রথম");
+        assert_eq!(EN.mode_dict, "Dictionary default");
+    }
+
+    #[test]
+    fn counts_render_bengali_numerals_in_bangla() {
+        assert_eq!(Lang::En.count(1248), "1,248");
+        assert_eq!(Lang::Bn.count(1248), "১,২৪৮");
+        assert_eq!(Lang::Bn.unsaved_changes(1), "১টি অসংরক্ষিত পরিবর্তন");
+        assert_eq!(Lang::En.unsaved_changes(1), "1 unsaved change");
+        assert_eq!(Lang::En.unsaved_changes(3), "3 unsaved changes");
+    }
+
+    #[test]
+    fn app_language_options_name_themselves() {
+        // Each option's TITLE is in its own language in both tables.
+        assert_eq!(EN.applang_en_title, "English");
+        assert_eq!(BN.applang_en_title, "English");
+        assert_eq!(EN.applang_bn_title, "বাংলা");
+        assert_eq!(BN.applang_bn_title, "বাংলা");
+    }
+}

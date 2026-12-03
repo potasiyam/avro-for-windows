@@ -1,0 +1,48 @@
+[package]
+name = "avro-keyboard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "AvroKeyboard Windows TSF text service (inproc COM DLL)."
+
+[lib]
+name = "AvroKeyboard"
+crate-type = ["cdylib"]
+
+[build-dependencies]
+# VERSIONINFO embed (build.rs) — the shipped PE carries the workspace version.
+winresource = "0.1"
+
+[dependencies]
+avro-keyboard-parser = { path = "../parser" }
+# Pinned to 0.62.2 — the version the only pure-Rust
+# TSF reference, chewing-tsf, is built on. `#[implement]` needs no feature in
+# 0.60+.
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_GdiPlus",
+    "Win32_UI_HiDpi",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_TextServices",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Security",
+] }
+windows-core = "0.62.2"
+windows-registry = "0.6.1"
+
+[dev-dependencies]
+# Provider tests seed hermetic temp DBs (matches the parser crate's rusqlite).
+rusqlite = "0.40"

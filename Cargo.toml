@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/parser",
+    "crates/parser-capi",
+    "crates/tsf",
+    "crates/config",
+    "crates/host",
+    "crates/installer",
+    "tools/build_lm",
+    "tools/junk_nominator",
+]
+
+[workspace.package]
+version = "0.0.1-alpha.1"
+edition = "2021"
+license = "MPL-2.0"
+repository = "https://github.com/potasiyam/avro-for-windows"
+authors = ["OmicronLab"]
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1

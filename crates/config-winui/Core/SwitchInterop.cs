@@ -1,0 +1,272 @@
+using System.Runtime.InteropServices;
+
+namespace AvroKeyboardConfig.Core;
+
+/// Mirror of crates/config/src/switch.rs — session-wide input switching via
+/// TSF's ITfInputProcessorProfileMgr. The vtable order (ActivateProfile is
+/// the FIRST slot after IUnknown) and both GUIDs are verified against
+/// msctf.h (10.0.26100.0) and windows-0.62.2's generated constants.
+///
+/// NativeAOT: built-in COM interop ([ComImport] RCWs created via
+/// Activator.CreateInstance) is disabled under PublishAot (IL2072 — the old
+/// CreateMgr could not run AOT), so the manager is created with a raw
+/// ole32!CoCreateInstance and the two needed slots are invoked through
+/// verified-index function pointers. Same discipline as the Rust twin's
+/// windows-rs bindings; the slot order is load-bearing (a reordered draft
+/// segfaulted the host).
+public static class SwitchInterop
+{
+    public static readonly Guid ClsidAvro = new("48E0917F-240B-4786-B6DF-9C20736E73E8");
+    public static readonly Guid ProfileAvro = new("9A808248-44DC-43D6-B384-0005C5626714");
+    static readonly Guid ClsidTfInputProcessorProfiles = new("33C53A50-F456-4884-B049-85FD643ECFED");
+    /// ITfInputProcessorProfileMgr IID {71C6E74C-0F28-11D8-A82A-00065B84435C}.
+    static readonly Guid IidTfInputProcessorProfileMgr = new("71C6E74C-0F28-11D8-A82A-00065B84435C");
+
+    const uint TfProfileTypeInputProcessor = 1;
+    const uint TfProfileTypeKeyboardLayout = 2;
+    // FORSESSION = 0x20000000 (msctf.h, verified against 10.0.26100.0).
+    // DONTCARECURRENTINPUTLANGUAGE (0x4) is deliberately NOT set — it freezes
+    // the focused thread's input.
+    const uint TfIppmfForSession = 0x20000000;
+    const uint ClsctxInprocServer = 1;
+    const uint CoinitApartmentthreaded = 0x2;
+    const int SFalse = 1;
+    const int RpcEChangedMode = unchecked((int)0x80010106);
+
+    /// ITfInputProcessorProfileMgr vtable indices: [0–2] IUnknown,
+    /// [3] ActivateProfile, [4] DeactivateProfile, [5] GetProfile,
+    /// [6] EnumProfiles, [7] ReleaseInputProcessor, [8] RegisterProfile,
+    /// [9] UnregisterProfile, [10] GetActiveProfile. Slots 4–9 are never
+    /// called here but the indices still encode the verified order — NEVER
+    /// renumber: a reordered draft segfaulted the host.
+    const int SlotActivateProfile = 3;
+    const int SlotGetActiveProfile = 10;
+
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    delegate int ActivateProfileFn(IntPtr self, uint dwProfileType, ushort langid,
+        IntPtr pClsid, IntPtr pGuidProfile, IntPtr hkl, uint dwFlags);
+
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    delegate int GetActiveProfileFn(IntPtr self, IntPtr pCatid, IntPtr pProfile);
+
+    /// TF_INPUTPROCESSORPROFILE (windows-0.62.2 field order: dwProfileType,
+    /// langid, clsid, guidProfile, catid, hklSubstitute, dwCaps, hkl,
+    /// dwFlags). Only clsid is read.
+    [StructLayout(LayoutKind.Sequential)]
+    struct TfInputProcessorProfile
+    {
+        public uint DwProfileType;
+        public ushort Langid;
+        public Guid Clsid;
+        public Guid GuidProfile;
+        public Guid Catid;
+        public IntPtr HklSubstitute;
+        public uint DwCaps;
+        public IntPtr Hkl;
+        public uint DwFlags;
+    }
+
+    /// GUID_TFCAT_TIP_KEYBOARD {34745C63-B2F0-4784-8B67-5E12C8701A31}.
+    static readonly Guid CatidTipKeyboard = new("34745C63-B2F0-4784-8B67-5E12C8701A31");
+
+    public static ushort BanglaLangid() => BanglaLangidFor(Persist.LoadLocaleTag());
+
+    /// bn-IN profiles are registered under langid 0x0445, bn-BD under 0x0845.
+    /// Pure mapping — public for tests (switch.rs::english_langid twin).
+    public static ushort BanglaLangidFor(string localeTag) =>
+        localeTag == "bn-IN" ? (ushort)0x0445 : (ushort)0x0845;
+
+    /// English-family language id (primary language id 0x09 — US, UK, AU,
+    /// CA, ...). Pure predicate — public for tests (switch.rs::english_langid twin).
+    public static bool IsEnglishLangid(ushort langid) => (langid & 0x3FF) == 0x09;
+
+    /// First English-family layout among the loaded layouts, so toggle-out
+    /// works without a US layout.
+    static (IntPtr Hkl, ushort Langid) EnglishLayout()
+    {
+        int count = GetKeyboardLayoutList(0, null);
+        if (count <= 0)
+            return (IntPtr.Zero, 0);
+        var buf = new IntPtr[count];
+        GetKeyboardLayoutList(count, buf);
+        foreach (var hkl in buf)
+        {
+            ushort langid = (ushort)((long)hkl & 0xFFFF);
+            if (IsEnglishLangid(langid))
+                return (hkl, langid);
+        }
+        return (IntPtr.Zero, 0);
+    }
+
+    public static bool SwitchToBangla()
+    {
+        try
+        {
+            IntPtr mgr = CreateMgr();
+            try
+            {
+                unsafe
+                {
+                    // Locals are stack-fixed for the enclosing scope (the
+                    // native call completes before it exits) — no fixed needed.
+                    Guid clsid = ClsidAvro, profile = ProfileAvro;
+                    int hr = CallActivateProfile(mgr, TfProfileTypeInputProcessor,
+                        BanglaLangid(), &clsid, &profile, IntPtr.Zero);
+                    Log($"SwitchToBangla: langid=0x{BanglaLangid():X} ActivateProfile hr=0x{hr:X8}");
+                    return hr == 0;
+                }
+            }
+            finally
+            {
+                Marshal.Release(mgr);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log($"SwitchToBangla: exception {ex.Message}");
+            return false;
+        }
+    }
+
+    public static bool SwitchToEnglish()
+    {
+        try
+        {
+            var (hkl, langid) = EnglishLayout();
+            Log($"SwitchToEnglish: hkl=0x{hkl.ToInt64():X} langid=0x{langid:X}");
+            if (hkl == IntPtr.Zero)
+                return false;
+            IntPtr mgr = CreateMgr();
+            try
+            {
+                int hr;
+                unsafe
+                {
+                    Guid nil = Guid.Empty;
+                    // For a keyboard-layout profile, clsid/guidProfile must
+                    // be GUID_NULL (Rust twin: activate_english).
+                    hr = CallActivateProfile(mgr, TfProfileTypeKeyboardLayout,
+                        langid, &nil, &nil, hkl);
+                }
+                Log($"SwitchToEnglish: ActivateProfile hr=0x{hr:X8}");
+                if (hr != 0)
+                    return false;
+                // Two-level activation: a thread that typed through the TIP keeps
+                // it after the session default moves — ask the foreground window to
+                // switch its own thread input (switch.rs::post_language_change).
+                PostLanguageChange(hkl);
+                return true;
+            }
+            finally
+            {
+                Marshal.Release(mgr);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log($"SwitchToEnglish: exception {ex.Message}");
+            return false;
+        }
+    }
+
+    /// Is Avro the active session input? Mirror of
+    /// input_list.rs::active_tip_is_avro — a snapshot read of the same
+    /// session default the switch writes. null = the read failed.
+    public static bool? ActiveTipIsAvro()
+    {
+        IntPtr mgr = IntPtr.Zero;
+        try
+        {
+            mgr = CreateMgr();
+            IntPtr vtbl = Marshal.ReadIntPtr(mgr);
+            IntPtr slot = Marshal.ReadIntPtr(vtbl, SlotGetActiveProfile * IntPtr.Size);
+            var fn = (GetActiveProfileFn)Marshal.GetDelegateForFunctionPointer(
+                slot, typeof(GetActiveProfileFn));
+            unsafe
+            {
+                Guid cat = CatidTipKeyboard;
+                TfInputProcessorProfile profile = default;
+                Guid* pCat = &cat;
+                TfInputProcessorProfile* pProfile = &profile;
+                int hr = fn(mgr, (IntPtr)pCat, (IntPtr)pProfile);
+                if (hr != 0)
+                    return null;
+                return profile.Clsid == ClsidAvro;
+            }
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            if (mgr != IntPtr.Zero)
+                Marshal.Release(mgr);
+        }
+    }
+
+    /// Raw in-proc creation of the TSF profile manager. Returns the interface
+    /// pointer; the CALLER releases it (try/finally) — mirrors the Rust
+    /// twin's drop semantics where the old RCW relied on finalizers.
+    static IntPtr CreateMgr()
+    {
+        InitCom();
+        int hr = CoCreateInstance(ClsidTfInputProcessorProfiles, IntPtr.Zero,
+            ClsctxInprocServer, IidTfInputProcessorProfileMgr, out IntPtr obj);
+        if (hr != 0)
+            Marshal.ThrowExceptionForHR(hr);
+        return obj;
+    }
+
+    /// The Rust twin's init_com(): apartment-threaded COM for the calling
+    /// thread, tolerating S_FALSE (already initialized) and
+    /// RPC_E_CHANGED_MODE (thread pinned to another apartment — usable).
+    static void InitCom()
+    {
+        int hr = CoInitializeEx(IntPtr.Zero, CoinitApartmentthreaded);
+        if (hr != 0 && hr != SFalse && hr != RpcEChangedMode)
+            Marshal.ThrowExceptionForHR(hr);
+    }
+
+    /// Slot 3 — ActivateProfile through the verified vtable index.
+    static unsafe int CallActivateProfile(IntPtr mgr, uint profileType, ushort langid,
+        Guid* pClsid, Guid* pGuidProfile, IntPtr hkl)
+    {
+        IntPtr vtbl = Marshal.ReadIntPtr(mgr);
+        IntPtr slot = Marshal.ReadIntPtr(vtbl, SlotActivateProfile * IntPtr.Size);
+        var fn = (ActivateProfileFn)Marshal.GetDelegateForFunctionPointer(
+            slot, typeof(ActivateProfileFn));
+        return fn(mgr, profileType, langid, (IntPtr)pClsid, (IntPtr)pGuidProfile,
+            hkl, TfIppmfForSession);
+    }
+
+    /// QA diagnostics for the switch paths (same capped file as App's error
+    /// hook - Core/DebugLog.cs, gate #66 criterion 3).
+    static void Log(string text) => DebugLog.Append(text, "switch");
+
+    const uint WM_INPUTLANGCHANGEREQUEST = 0x0050;
+
+    static void PostLanguageChange(IntPtr hkl)
+    {
+        IntPtr fg = GetForegroundWindow();
+        if (fg != IntPtr.Zero)
+            PostMessageW(fg, WM_INPUTLANGCHANGEREQUEST, UIntPtr.Zero, (IntPtr)(long)hkl);
+    }
+
+    [DllImport("ole32.dll")]
+    static extern int CoCreateInstance(in Guid rclsid, IntPtr pUnkOuter,
+        uint dwClsContext, in Guid riid, out IntPtr ppv);
+
+    [DllImport("ole32.dll")]
+    static extern int CoInitializeEx(IntPtr pvReserved, uint dwCoInit);
+
+    [DllImport("user32.dll")]
+    static extern int GetKeyboardLayoutList(int nBuff, IntPtr[]? lpList);
+
+    [DllImport("user32.dll")]
+    static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool PostMessageW(IntPtr hWnd, uint msg, UIntPtr wParam, IntPtr lParam);
+}

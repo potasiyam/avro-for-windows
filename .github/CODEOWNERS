@@ -1,0 +1,6 @@
+# Board #15 / Plan-StoreRelease 2026-09-22 §0.3.3.
+# Review ownership for everything that can ship or sign. Inert in a solo
+# repo; becomes the enforcement surface the moment branch/tag rulesets
+# require review (planned at the omicronlab transfer).
+/crates/installer/wix/ @potasiyam
+/.github/workflows/ @potasiyam

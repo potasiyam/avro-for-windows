@@ -1,0 +1,19 @@
+# Link the C runtime statically into every program this workspace builds.
+#
+# The msvc target links the C runtime DYNAMICALLY by default: the exe/DLL
+# imports memcpy, memset and __CxxFrameHandler3 from VCRUNTIME140.dll. That
+# file is NOT part of Windows - it comes with the Visual C++ Redistributable
+# and with developer tools, so it is on every dev PC and missing on a clean
+# one. There the keyboard DLL does not load at all: regsvr32 exits with 3 in
+# the MSI's RegisterTsfDll action and setup fails with 1603 (seen in a clean
+# Windows Sandbox, #157).
+#
+# +crt-static puts the runtime inside our own binaries, so they run on any
+# Windows 10+ PC with nothing else installed. cc-built C code (the bundled
+# SQLite) follows the same setting (/MT), so nothing mixes two runtimes.
+# Applies to debug builds too, so what is tested is what ships.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

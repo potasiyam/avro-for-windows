@@ -1,0 +1,34 @@
+name: docs guard
+# PR-only + on-demand since the 2026-11-27 trigger policy (no Actions on
+# plain pushes - the local gates cover direct pushes). No paths-ignore —
+# deliberately outside ci.yml, whose paths-ignore skips markdown-only
+# changes. Guards the AGENTS.md 18,432-byte chain cap (#99/#100; tightened
+# in #128 PR3 and wave-6).
+on:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  agents-size:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: AGENTS.md fits the repo chain cap
+        shell: pwsh
+        run: ./tools/check-agents-size.ps1
+
+  doc-links:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Markdown links resolve in-repo or name a manifest avro-docs path
+        shell: pwsh
+        run: ./tools/check-doc-links.ps1
+
+  directives:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Directive atoms survive the AGENTS.md rewrite (#128)
+        shell: pwsh
+        run: ./tools/check-directives.ps1

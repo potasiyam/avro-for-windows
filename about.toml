@@ -1,0 +1,18 @@
+# cargo-about config (#34): accepted = permissive only. The workspace and
+# dependency tree were audited 2026-11-05 (issue #34): MIT / Apache-2.0 /
+# MPL-2.0 / Zlib / Unicode-3.0 and nothing copyleft. Anything new that is
+# not on this list fails the generation loudly — extend deliberately.
+accepted = [
+    "Apache-2.0",
+    "MIT",
+    "MPL-2.0",
+    "Zlib",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "BSD-3-Clause",
+    "BSD-2-Clause",
+    "ISC",
+    "CC0-1.0",
+    "BSL-1.0",
+    "OpenSSL",
+]

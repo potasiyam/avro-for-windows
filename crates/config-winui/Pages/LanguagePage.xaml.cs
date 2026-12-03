@@ -1,0 +1,216 @@
+using AvroKeyboardConfig.Core;
+using AvroKeyboardConfig.Services;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Windows.System;
+
+namespace AvroKeyboardConfig.Pages;
+
+public sealed partial class LanguagePage : SettingsPage
+{
+    bool _capturing;
+
+    public LanguagePage()
+    {
+        InitializeComponent();
+        LoadState();
+        ApplyStrings();
+        WireShell(PageScroll, PageColumn);
+        IsLoading = false;
+    }
+
+    protected override void ApplyStrings()
+    {
+        PageTitle.Text = Strings.S("nav_language");
+        AppLangHeader.Text = UiText.Section("section_app_lang");
+        LocaleHeader.Text = UiText.Section("section_locale");
+        WindowsHeader.Text = UiText.Section("section_windows");
+        HotkeyHeader.Text = UiText.Section("section_hotkey");
+        StartupHeader.Text = UiText.Section("section_startup");
+
+        // Row titles without catalog keys keep their EN literals (the bn
+        // catalog covers the section headers and control labels above).
+        LangCard.Header = Strings.S("lang_card_header");
+        LangEn.Content = Strings.S("applang_en_title");
+        LangBn.Content = Strings.S("applang_bn_title");
+        LocaleCard.Header = Strings.S("locale_card_header");
+        LocaleBd.Content = "bn-BD (বাংলা, বাংলাদেশ)";
+        LocaleIn.Content = "bn-IN (বাংলা, ভারত)";
+        PerAppCard.Header = Strings.S("perapp_title");
+        PerAppCard.Description = Strings.S("perapp_sub");
+        HotkeyCard.Header = Strings.S("hotkey_title");
+        HotkeyCard.Description = Strings.S("hotkey_sub");
+        ChangeHotkey.Content = Strings.S("btn_change");
+        CaptureBox.PlaceholderText = Strings.S("capture_prompt");
+        HotkeyTip.Title = Strings.S("hotkey_title");
+        HotkeyTip.Subtitle = Strings.S("capture_prompt");
+        PillCard.Header = Strings.S("pill_title");
+        PillCard.Description = Strings.S("pill_sub");
+        TkbCard.Header = Strings.S("tkb_title");
+        TkbCard.Description = Strings.S("tkb_sub");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(TkbAwareToggle, Strings.S("tkb_title"));
+        StartupCard.Header = Strings.S("startup_title");
+        StartupCard.Description = Strings.S("startup_sub");
+    }
+
+    void LoadState()
+    {
+        LangGroup.SelectedIndex = Persist.LoadUiLang() == Lang.Bn ? 1 : 0;
+        LocaleGroup.SelectedIndex = Persist.LoadLocaleTag() == "bn-IN" ? 1 : 0;
+        PerAppToggle.IsOn = Persist.PerAppInput() ?? false;
+        PillToggle.IsOn = Persist.LoadTouchModePill();
+        TkbAwareToggle.IsOn = Persist.LoadTouchKeyboardAware();
+        StartupToggle.IsOn = Persist.StartsWithWindows();
+        RefreshHotkeyChips();
+    }
+
+    /// Physical modifier state for the hotkey capture. Lives in the page (it
+    /// needs the WinUI input source, so it is UI-layer, not Core). Win is
+    /// deliberately not offered: registry-only territory in the Rust app too.
+    static uint CurrentMods()
+    {
+        var state = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread;
+        uint mods = 0;
+        if (state(VirtualKey.Control).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down)) mods |= HotkeyFormat.ModCtrl;
+        if (state(VirtualKey.Menu).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down)) mods |= HotkeyFormat.ModAlt;
+        if (state(VirtualKey.Shift).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down)) mods |= HotkeyFormat.ModShift;
+        return mods;
+    }
+
+    // ---- app language ----------------------------------------------------------
+
+    void LangGroup_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (IsLoading) return;
+        // SetLang persists UiLang and raises LangChanged — the shell swaps live.
+        Strings.SetLang(LangGroup.SelectedIndex == 1 ? Lang.Bn : Lang.En);
+    }
+
+    // ---- locale entry -------------------------------------------------------------
+
+    void LocaleGroup_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (IsLoading) return;
+        var tag = LocaleGroup.SelectedIndex == 1 ? "bn-IN" : "bn-BD";
+        if (Persist.SaveLocaleTag(tag))
+            App.Main?.Toast.ShowOk(string.Format(Strings.S("msg_locale_entry_fmt"), tag));
+    }
+
+    // ---- per-app input ----------------------------------------------------------------
+
+    void PerAppToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (IsLoading) return;
+        if (Persist.SetPerAppInput(PerAppToggle.IsOn))
+            App.Main?.Toast.ShowOk(Strings.S("msg_saved"));
+        else
+            App.Main?.Toast.ShowError(Strings.S("msg_perapp_failed"));
+    }
+
+    // ---- hotkey ---------------------------------------------------------------------
+
+    void RefreshHotkeyChips()
+    {
+        var (vkHex, modsDec) = Persist.LoadModeSwitchKey();
+        var (vk, mods) = HotkeyFormat.Parse(vkHex, modsDec);
+        HotkeyChips.ItemsSource = HotkeyFormat.ComboParts(vk, mods);
+    }
+
+    void ChangeHotkey_Click(object sender, RoutedEventArgs e)
+    {
+        _capturing = !_capturing;
+        CaptureBox.Visibility = _capturing ? Visibility.Visible : Visibility.Collapsed;
+        if (_capturing)
+        {
+            // First-time hint per the skill's feedback map (TeachingTip).
+            if (!_tipShown)
+            {
+                _tipShown = true;
+                HotkeyTip.IsOpen = true;
+            }
+            CaptureBox.Focus(FocusState.Programmatic);
+        }
+    }
+
+    bool _tipShown;
+
+    void CaptureBox_KeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
+    {
+        if (!_capturing) return;
+        e.Handled = true;
+        if (e.Key == VirtualKey.Escape)
+        {
+            EndCapture();
+            return;
+        }
+        uint? vk = HotkeyFormat.AcceptedVk((uint)e.Key);
+        if (vk is null)
+        {
+            App.Main?.Toast.ShowError(Strings.S("msg_hotkey_key_invalid"));
+            return;
+        }
+        uint mods = CurrentMods();
+        // Mockup rule: a Ctrl/Alt/Shift combination is required (Win alone is
+        // registry-only territory in the Rust app too).
+        if (mods == 0)
+        {
+            App.Main?.Toast.ShowError(Strings.S("msg_hotkey_needs_modifier"));
+            return;
+        }
+        if (Persist.SaveModeSwitchKey($"0x{vk.Value:X}", mods.ToString()))
+        {
+            RefreshHotkeyChips();
+            App.Main?.SetFooterHint(
+                string.Format(Strings.S("footer_switches_fmt"),
+                                string.Join("+", HotkeyFormat.ComboParts(vk.Value, mods))));
+            App.Main?.Toast.ShowOk(Strings.S("msg_hotkey_saved"));
+        }
+        EndCapture();
+    }
+
+    void EndCapture()
+    {
+        _capturing = false;
+        CaptureBox.Visibility = Visibility.Collapsed;
+    }
+
+    // ---- touch mode pill (#133 Ruling C) ------------------------------------------
+
+    void PillToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (IsLoading) return;
+        // The DLL polls SettingsVersion per keystroke — a bump recreates or
+        // removes the pill in every already-open app without a restart.
+        if (Persist.SaveTouchModePill(PillToggle.IsOn))
+        {
+            Reload.BumpSettingsVersion();
+            App.Main?.Toast.ShowOk(Strings.S("msg_saved"));
+        }
+        else
+            App.Main?.Toast.ShowError(Strings.S("msg_setting_save_failed"));
+    }
+
+    // ---- touch-keyboard state (#188) ----------------------------------------------
+
+    void TkbAwareToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (IsLoading) return;
+        // The host re-reads the value every time the tray menu opens — no
+        // SettingsVersion bump (SaveModeSwitchKey precedent).
+        if (Persist.SaveTouchKeyboardAware(TkbAwareToggle.IsOn))
+            App.Main?.Toast.ShowOk(Strings.S("saved_generic"));
+        else
+            App.Main?.Toast.ShowError(Strings.S("msg_setting_save_failed"));
+    }
+
+    // ---- startup ---------------------------------------------------------------------
+
+    void StartupToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (IsLoading) return;
+        if (Persist.SetStartsWithWindows(StartupToggle.IsOn))
+            App.Main?.Toast.ShowOk(Strings.S("msg_saved"));
+        else
+            App.Main?.Toast.ShowError(Strings.S("msg_startup_failed"));
+    }
+}

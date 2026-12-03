@@ -1,0 +1,13 @@
+# Toolchain pin (#15, plan §Phase 2.2): one exact compiler for dev, ci.yml
+# and release.yml. The dtolnay/rust-toolchain@stable call sites install
+# GitHub's latest stable, but rustup's directory override makes every cargo
+# invocation in this repo resolve THIS file instead (auto-installing 1.97.1
+# on runners where it is absent). The auto-install covers compiling and
+# testing, but NOT the lint components: rustfmt/clippy must be added to
+# THIS toolchain explicitly (ci.yml does, reading the channel from this
+# file) — the components inside the dtolnay call land in the `stable`
+# toolchain, which stopped being 1.97.1 when stable moved past it
+# (2026-12-01: first run after the #115 blackout failed exactly there).
+
+[toolchain]
+channel = "1.97.1"

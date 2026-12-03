@@ -1,0 +1,855 @@
+//! Load phonetic engine options from the registry. Key names and defaults
+//! mirror Avro's `uRegistrySettings.pas` (values are REG_SZ, uppercased on
+//! read); this project keeps its OWN hive (not classic Avro's) and absent
+//! values fall back to the Avro defaults. Live reload is the SettingsVersion
+//! REG_DWORD counter (config bumps on save; each DLL polls per keystroke).
+
+use std::path::{Path, PathBuf};
+
+use avro_keyboard_parser::{Autocorrect, EngineOptions, PhoneticMode};
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, WAIT_ABANDONED, WAIT_OBJECT_0};
+use windows::Win32::System::LibraryLoader::{
+    GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+};
+use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
+use windows_registry::CURRENT_USER;
+
+/// Settings hive (per-user) — this project's own key, not classic Avro's.
+pub const APP_KEY: &str = "Software\\OmicronLab\\AvroKeyboard";
+/// Global preedit presentation. Absent/NO keeps shaped Bengali inline; YES
+/// shows the raw phonetic Latin buffer everywhere and commits Bangla on word end.
+pub const KEY_LATIN_PREEDIT: &str = "LatinPreedit";
+
+/// Read the global preedit presentation choice. This is separate from
+/// `EngineOptions`: it controls the TSF host presentation, not conversion.
+pub fn load_latin_preedit() -> bool {
+    let key = CURRENT_USER.open(APP_KEY).ok();
+    latin_preedit_from_getter(|name| key.as_ref().and_then(|k| k.get_string(name).ok()))
+}
+
+fn latin_preedit_from_getter(get: impl Fn(&str) -> Option<String>) -> bool {
+    match get(KEY_LATIN_PREEDIT).map(|v| v.trim().to_ascii_uppercase()) {
+        Some(v) if matches!(v.as_str(), "YES" | "TRUE" | "1") => true,
+        _ => false,
+    }
+}
+
+/// Opt-in debug logging (release gate #66): `DebugLogging=YES` in the
+/// settings hive turns `%TEMP%\avro_debug.log` on; every other value or an
+/// absent key keeps the DLL silent. The host/config sink reads the same key.
+pub fn debug_logging() -> bool {
+    let key = CURRENT_USER.open(APP_KEY).ok();
+    debug_logging_from_getter(|name| key.as_ref().and_then(|k| k.get_string(name).ok()))
+}
+
+fn debug_logging_from_getter(get: impl Fn(&str) -> Option<String>) -> bool {
+    matches!(
+        get("DebugLogging")
+            .map(|v| v.trim().to_ascii_uppercase())
+            .as_deref(),
+        Some("YES" | "TRUE" | "1")
+    )
+}
+
+/// Load engine options from the registry, falling back to Avro-compatible
+/// defaults (matching `uRegistrySettings.pas`) when the hive or a value is
+/// absent or unreadable.
+pub fn load_engine_options() -> EngineOptions {
+    let key = CURRENT_USER.open(APP_KEY).ok();
+    options_from_getter(|name| key.as_ref().and_then(|k| k.get_string(name).ok()))
+}
+
+/// Current settings version (REG_DWORD `SettingsVersion`, bumped by the
+/// config app after every save). The DLL polls this per keystroke and
+/// reloads on change — multi-consumer by construction. 0 when absent.
+pub fn settings_version() -> u32 {
+    let Ok(key) = CURRENT_USER.open(APP_KEY) else {
+        return 0;
+    };
+    key.get_u32("SettingsVersion").unwrap_or(0)
+}
+
+/// Tray-mode mirror: the DLL publishes the OPENCLOSE state as REG_DWORD
+/// `ModeOpen` (1 = Bangla, 0 = Latin) so the config exe's tray badge can
+/// reflect it — a process-local HICON cannot cross processes, a registry
+/// value can. Best-effort; called only on mode changes (never per keystroke).
+pub fn publish_mode_open(open: bool) {
+    if let Ok(key) = CURRENT_USER.create(APP_KEY) {
+        let _ = key.set_u32("ModeOpen", u32::from(open));
+    }
+}
+
+/// Test reader for the published value (the config exe polls its own copy).
+#[cfg(test)]
+pub(crate) fn read_mode_open() -> Option<u32> {
+    let key = CURRENT_USER.open(APP_KEY).ok()?;
+    key.get_u32("ModeOpen").ok()
+}
+
+/// The legacy language-bar mode button is OPT-IN, default OFF: on Win11 the
+/// SHOWNINTRAY item renders as a second tray icon, and the config exe's tray
+/// badge supersedes it. `LangBarModeButton='YES'` restores the item
+/// where a legacy bar is actually wanted (e.g. Win10 in-proc bars).
+pub fn load_langbar_item_enabled() -> bool {
+    let key = CURRENT_USER.open(APP_KEY).ok();
+    key.as_ref()
+        .and_then(|k| k.get_string("LangBarModeButton").ok())
+        .map(|v| matches!(v.trim().to_ascii_uppercase().as_str(), "YES" | "TRUE" | "1"))
+        .unwrap_or(false)
+}
+
+/// Touch mode-switch pill (#133 Ruling C, option 1): the floating
+/// 'অ ⇄ EN' pill near the candidate strip, visible whenever the TIP is
+/// active on a Bangla profile. Default YES per the ruling — `TouchModePill`
+/// is the opt-out (`NO`/`FALSE`/`0`); an absent or malformed value keeps
+/// the ruling default (Avro's ValidateSettings resets malformed to default).
+pub fn load_touch_pill_enabled() -> bool {
+    let key = CURRENT_USER.open(APP_KEY).ok();
+    touch_pill_from_getter(|name| key.as_ref().and_then(|k| k.get_string(name).ok()))
+}
+
+fn touch_pill_from_getter(get: impl Fn(&str) -> Option<String>) -> bool {
+    match get("TouchModePill").map(|v| v.trim().to_ascii_uppercase()) {
+        None => true,
+        Some(v) => !matches!(v.as_str(), "NO" | "FALSE" | "0"),
+    }
+}
+
+/// Pure mapping from a (name → REG_SZ string) getter to `EngineOptions`, with
+/// Avro's documented defaults baked in. Split out so the mapping is unit-
+/// testable without touching the real registry.
+///
+/// Avro's `ValidateSettings` resets an invalid YES/NO to its default, so a
+/// malformed value here also falls back to the default rather than `false`.
+fn options_from_getter(get: impl Fn(&str) -> Option<String>) -> EngineOptions {
+    let yes = |name: &str, def: bool| -> bool {
+        match get(name).map(|v| v.trim().to_ascii_uppercase()) {
+            None => def,
+            Some(v) => match v.as_str() {
+                "YES" | "TRUE" | "1" => true,
+                "NO" | "FALSE" | "0" => false,
+                _ => def, // malformed -> Avro resets to default
+            },
+        }
+    };
+    let mode = |name: &str, def: PhoneticMode| -> PhoneticMode {
+        match get(name) {
+            None => def,
+            Some(v) => v.parse().unwrap_or(def), // malformed -> Avro resets to default
+        }
+    };
+
+    EngineOptions {
+        // Avro Phonetic (uRegistrySettings.pas):
+        enable_jo_nukta: yes("EnableJoNukta", false), // reg default 'NO'
+        pipe_to_dot: yes("PipeToDot", true),          // reg 'YES'
+        autocorrect: yes("PhoneticAutoCorrect", true), // reg 'Yes'
+        phonetic_mode: mode("PhoneticMode", PhoneticMode::Dict), // OUR default 'DICT' (deliberate divergence: classic default is 'CHAR')
+        // Tools — gate Avro's fixed-layout engines (not ported); mirrored so
+        // the state is faithful and ready once they exist.
+        old_style_reph: yes("OldStyleReph", true), // reg 'Yes'
+        vowel_formating: yes("VowelFormating", true), // reg 'Yes'
+        automatically_fix_chandra: yes("AutomaticallyFixChandra", true), // reg 'Yes'
+        numpad_bangla: yes("NumPadBangla", true),  // reg 'Yes'
+        full_old_style_typing: yes("FullOldStyleTyping", false), // reg 'No'
+        // Preview-window options (uRegistrySettings.pas:162-167).
+        show_prev_window: yes("ShowPrevWindow", true), // reg 'Yes'
+        tab_browsing: yes("TabBrowsing", true),        // reg 'YES'
+        follow_caret: yes("FollowCaretByDefault", true), // reg 'Yes'
+        save_candidate: yes("SaveCandidate", true),    // reg 'YES'
+        // OUR option (classic has no such key): default YES since the
+        // 2026-11-06 full-installer directive (LM pack bundles in the MSI);
+        // an explicit NO restores classic exact-only ordering.
+        smart_rank: yes("SmartRank", true),
+        // OUR extension: inject a remembered CandidateDict pick when the
+        // search can't produce it (classic's override is contains()-gated,
+        // so such memories were stored but never shown). MERGED TOGGLE: one
+        // GUI switch drives SaveCandidate + this key, so an ABSENT value
+        // inherits SaveCandidate; an explicit NO (classic memory, no
+        // injection) wins.
+        restore_saved_candidate: match get("RestoreSavedCandidate")
+            .map(|v| v.trim().to_ascii_uppercase())
+            .as_deref()
+        {
+            Some("YES" | "TRUE" | "1") => true,
+            Some("NO" | "FALSE" | "0") => false,
+            _ => yes("SaveCandidate", true), // absent/malformed → merged default
+        },
+        // Next-word prediction: after each commit, offer the LM's top
+        // successors. Inert until an LM pack passes the DLL's probe (bundled
+        // since the 2026-11-06 full-installer directive); default YES.
+        predict: yes("Predict", true),
+        // Fuzzy-on-miss: zero exact match → bounded-distance dictionary
+        // rows. PARKED (reach below the bar) — key exists so resumption is
+        // a registry flip.
+        fuzzy_match: yes("FuzzyMatch", false),
+        // Word completion: mid-word, offer full words that extend the
+        // prefix. Default YES (2026-11-06 full-installer directive); an
+        // explicit NO restores classic exact-only.
+        word_completion: yes("WordCompletion", true),
+        // SmartRank context weight β (measured baseline 1.0). Deliberately
+        // NOT registry-exposed: the config GUI has no knob for it.
+        lm_bigram_weight: 1.0,
+    }
+}
+
+/// Path of the folder containing this DLL (the TIP is loaded in-proc into every
+/// app, so `current_exe` would be the host - the data dir sits next to the DLL).
+pub(crate) fn this_dll_dir() -> Option<PathBuf> {
+    // SAFETY: GetModuleHandleExW resolves OUR module from an address inside it (no name lookup); the flag pair avoids pinning the DLL.
+    unsafe {
+        // Address of this function lives in the DLL module; FROM_ADDRESS resolves
+        // the module handle without a name lookup. UNCHANGED_REFCOUNT avoids
+        // leaking a reference that would pin the DLL after unload.
+        let addr = (this_dll_dir as fn() -> Option<PathBuf>) as *const () as usize as *const u16;
+        let mut module = HMODULE::default();
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            windows::core::PCWSTR(addr),
+            &mut module,
+        )
+        .ok()?;
+        let mut buf = [0u16; 1024];
+        let len = GetModuleFileNameW(Some(module), &mut buf);
+        if len == 0 {
+            return None;
+        }
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        PathBuf::from(path).parent().map(|p| p.to_path_buf())
+    }
+}
+
+/// `INSTALLFOLDER\data\autodict.dct` — the bundled autocorrect dict installed
+/// by the MSI next to the DLL. `None` when the DLL isn't installed (dev tree).
+fn bundled_autodict_path() -> Option<PathBuf> {
+    let dll_dir = this_dll_dir()?;
+    // Installed layout: <install>\data\autodict.dct alongside <install>\*.dll.
+    let installed = dll_dir.join("data").join("autodict.dct");
+    if installed.is_file() {
+        return Some(installed);
+    }
+    // Dev layout: repo\data\autodict.dct, two levels above target\debug
+    // (debug -> target -> repo root).
+    let dev = dll_dir
+        .parent()?
+        .parent()?
+        .join("data")
+        .join("autodict.dct");
+    dev.is_file().then_some(dev)
+}
+
+/// `%APPDATA%\AvroKeyboard\CandidateOptions.dat` — remembered manual
+/// candidate choices (classic `CandidateDict`, load :452-485 / save
+/// :1508-1532). Persisted immediately per selection instead of on exit.
+fn candidate_options_path() -> PathBuf {
+    let base = std::env::var("APPDATA").unwrap_or_default();
+    PathBuf::from(base)
+        .join("AvroKeyboard")
+        .join("CandidateOptions.dat")
+}
+
+/// Load the remembered choices (empty map when the file is absent).
+pub fn load_candidate_dict() -> std::collections::HashMap<String, String> {
+    std::fs::read_to_string(candidate_options_path())
+        .map(|t| avro_keyboard_parser::candidate_dict::parse_candidate_options(&t))
+        .unwrap_or_default()
+}
+
+/// Union two candidate maps (later map wins per key — `HashMap::extend`
+/// overwrites existing entries).
+fn merge_candidate_maps(
+    disk: std::collections::HashMap<String, String>,
+    own: std::collections::HashMap<String, String>,
+) -> std::collections::HashMap<String, String> {
+    let mut merged = disk;
+    merged.extend(own);
+    merged
+}
+
+/// Replace `path` with `body` atomically: write a `.tmp-<pid>` sibling in the
+/// SAME directory (same volume, so rename cannot fall back to a copy), then
+/// rename over the target. A crash mid-write leaves the old file intact —
+/// never a torn mix of old and new bytes. The pid suffix keeps concurrent
+/// processes off each other's tmp files (a fail-open writer that timed out
+/// on the mutex must never share a tmp with the holder it gave up on).
+fn write_candidate_options_atomic(path: &Path, body: &str) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_os_string();
+    tmp.push(format!(".tmp-{}", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, body)?;
+    std::fs::rename(&tmp, path)
+}
+
+/// Explicit per-host Latin-preedit overrides (`LatinPreeditHosts` REG_SZ,
+/// comma-separated, e.g. "myapp.exe"). The global `LatinPreedit` setting is
+/// the normal user choice; this is an advanced compatibility escape hatch.
+pub fn load_latin_preedit_hosts() -> Vec<String> {
+    let key = CURRENT_USER.open(APP_KEY).ok();
+    match key
+        .as_ref()
+        .and_then(|k| k.get_string("LatinPreeditHosts").ok())
+    {
+        None => Vec::new(),
+        Some(v) => v
+            .split(',')
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect(),
+    }
+}
+
+/// Cross-process save serialization for `CandidateOptions.dat` (Local
+/// namespace): the DLL is loaded in-proc into EVERY host app, so two hosts
+/// can save near-simultaneously, and the in-process lock can't see them.
+pub(crate) const CANDIDATE_SAVE_MUTEX_NAME: &str = "Local\\AvroKeyboard.CandidateOptions.Save";
+/// How long a save waits for the cross-process mutex before giving up —
+/// short enough that a wedged holder never stalls a writer thread for long.
+/// The fallback (save without cross-process exclusion; the atomic rename of
+/// a per-pid tmp still keeps the file whole) only loses a pick if ANOTHER
+/// save lands in the same instant, and the next selection re-saves anyway.
+const CANDIDATE_MUTEX_TIMEOUT_MS: u32 = 1000;
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// RAII holder for the cross-process save mutex: releases and closes the
+/// handle on drop so a panic mid-save cannot wedge later saves into the
+/// timeout path.
+struct CandidateSaveMutexGuard(HANDLE);
+
+impl Drop for CandidateSaveMutexGuard {
+    fn drop(&mut self) {
+        // SAFETY: handle owned by this guard, from CreateMutexW in
+        // acquire_candidate_save_mutex; released exactly once, here.
+        unsafe {
+            let _ = ReleaseMutex(self.0);
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+/// Take the named save mutex. `None` = fail-open (create error or timed
+/// out): the caller proceeds without cross-process exclusion — the atomic
+/// rename of a per-pid tmp still prevents tearing; only a same-instant
+/// racing save could be lost, and the next selection re-saves.
+fn acquire_candidate_save_mutex(name: &str, timeout_ms: u32) -> Option<CandidateSaveMutexGuard> {
+    let wname = wide(name);
+    // SAFETY: NUL-terminated wide name owned for the call; the returned
+    // handle is either wrapped in CandidateSaveMutexGuard (released on drop)
+    // or closed immediately on the failure path.
+    unsafe {
+        let Ok(handle) = CreateMutexW(None, false, PCWSTR(wname.as_ptr())) else {
+            return None;
+        };
+        // WAIT_ABANDONED: the previous holder died mid-save — the kernel
+        // still granted us ownership, and the atomic rename makes whatever
+        // partial state it left behind readable-or-old, so proceed as normal.
+        match WaitForSingleObject(handle, timeout_ms) {
+            WAIT_OBJECT_0 | WAIT_ABANDONED => Some(CandidateSaveMutexGuard(handle)),
+            _ => {
+                let _ = CloseHandle(handle);
+                None
+            }
+        }
+    }
+}
+
+/// Serializes this process's `CandidateOptions.dat` writer threads (rapid
+/// selection cycling spawns several) and guards the fail-open path — when
+/// the named cross-process mutex can't be taken, this lock still keeps THIS
+/// process's saves from racing each other. Cross-process racing is the named
+/// mutex's job ([`CANDIDATE_SAVE_MUTEX_NAME`]).
+static CANDIDATE_SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// One full save, serialized end to end: take the in-process writer lock,
+/// take the named cross-process mutex (fail-open — see
+/// [`acquire_candidate_save_mutex`]), re-read what other hosts persisted,
+/// union with this process's picks (own wins per key), and atomically
+/// replace the file. A corrupt/non-UTF-8 file reads as empty; every failure
+/// here is swallowed — it's a remember-cache, and the next selection re-saves.
+pub(crate) fn save_candidate_options_sync(
+    path: &Path,
+    own: &std::collections::HashMap<String, String>,
+) {
+    let _lock = CANDIDATE_SAVE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _mutex =
+        acquire_candidate_save_mutex(CANDIDATE_SAVE_MUTEX_NAME, CANDIDATE_MUTEX_TIMEOUT_MS);
+    let disk = std::fs::read_to_string(path)
+        .map(|t| avro_keyboard_parser::candidate_dict::parse_candidate_options(&t))
+        .unwrap_or_default();
+    let merged = merge_candidate_maps(disk, own.clone());
+    let body = avro_keyboard_parser::candidate_dict::render_candidate_options(&merged);
+    let _ = write_candidate_options_atomic(path, &body);
+}
+
+/// Persist the remembered choices OFF the edit-session path: the write runs
+/// on a background thread so the host's document lock never waits on
+/// `%APPDATA%` I/O. Each save re-reads the file under the save mutex and
+/// unions with what's there ([`save_candidate_options_sync`]), so distinct
+/// picks from concurrent hosts both survive; ordering is last-writer-wins
+/// per key — a raced rewrite is corrected by the next selection.
+pub(crate) fn save_candidate_options_async(map: &std::collections::HashMap<String, String>) {
+    let path = candidate_options_path();
+    let map = map.clone();
+    let _ = std::thread::Builder::new()
+        .name("avro-cand-save".into())
+        .spawn(move || {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            save_candidate_options_sync(&path, &map);
+        });
+}
+
+/// `%APPDATA%\AvroKeyboard\user.dict` — the per-user dict edited by the config
+/// GUI. May not exist; that's fine (autocorrect just uses the bundled dict).
+fn user_dict_path() -> PathBuf {
+    let base = std::env::var("APPDATA").unwrap_or_default();
+    PathBuf::from(base).join("AvroKeyboard").join("user.dict")
+}
+
+/// Debugging aid: the directory `bundled_*_path()` resolves against — logged
+/// when the word db is not found so the path arithmetic is visible in
+/// `%TEMP%\avro_debug.log` instead of guesswork.
+pub(crate) fn dll_dir_for_log() -> Option<std::path::PathBuf> {
+    this_dll_dir()
+}
+
+/// `INSTALLFOLDER\data\Database.db3` — the bundled word database (47 phoneme
+/// buckets + Suffix table) installed by the MSI next to the DLL; the dev-tree
+/// fallback is `repo\data\Database.db3`. `None` when neither exists — the
+/// engine then stays on the char-only path (dictionary candidates inactive).
+pub(crate) fn bundled_database_path() -> Option<PathBuf> {
+    const NAME: &str = "Database.db3";
+    let dll_dir = this_dll_dir()?;
+    let installed = dll_dir.join("data").join(NAME);
+    if installed.is_file() {
+        return Some(installed);
+    }
+    let dev = dll_dir.parent()?.parent()?.join("data").join(NAME);
+    dev.is_file().then_some(dev)
+}
+
+/// LM pack discovery + cheap load-time validation. Probed in order:
+/// (1) `INSTALLFOLDER\data\lm`, (2) `%APPDATA%\AvroKeyboard\lm` (the
+/// per-user downloaded pack), (3) the dev tree's `repo\data\lm`. The gate
+/// is `validate_lm_pack` — hashing is the separate FULL verify
+/// (`build_lm --verify`), too slow for a settings-reload path.
+pub(crate) fn bundled_lm_dir() -> Option<PathBuf> {
+    let dll_dir = this_dll_dir()?;
+    let installed = dll_dir.join("data").join("lm");
+    if validate_lm_pack(&installed).is_some() {
+        return Some(installed);
+    }
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        let pack = PathBuf::from(appdata).join("AvroKeyboard").join("lm");
+        if validate_lm_pack(&pack).is_some() {
+            return Some(pack);
+        }
+    }
+    let dev = dll_dir.parent()?.parent()?.join("data").join("lm");
+    validate_lm_pack(&dev).map(|_| dev)
+}
+
+/// Cheap pack check: `manifest.txt` parses as our format and every declared
+/// blob exists with the declared size. Returns the variant on success.
+/// Content integrity is the separate full verify (`build_lm --verify`).
+pub(crate) fn validate_lm_pack(dir: &Path) -> Option<String> {
+    let manifest = std::fs::read_to_string(dir.join("manifest.txt")).ok()?;
+    let mut variant: Option<String> = None;
+    let mut blobs = 0;
+    for line in manifest.lines() {
+        if let Some(v) = line.strip_prefix("variant=") {
+            if v != "full" && v != "lite" {
+                return None;
+            }
+            variant = Some(v.to_string());
+        } else if let Some(rest) = line.strip_prefix("blob ") {
+            let mut parts = rest.split_ascii_whitespace();
+            match (parts.next(), parts.next(), parts.next()) {
+                (Some(_hex), Some(size), Some(name)) => {
+                    let meta = std::fs::metadata(dir.join(name)).ok()?;
+                    if meta.len().to_string() != size {
+                        return None;
+                    }
+                    blobs += 1;
+                }
+                _ => return None,
+            }
+        }
+    }
+    // unigram+succ are the functional minimum (FstLm's required set); the
+    // manifest must also declare at least those two.
+    if variant.is_some() && blobs >= 2 {
+        variant
+    } else {
+        None
+    }
+}
+
+/// Load the autocorrect dictionary the engine runs with: the bundled
+/// `autodict.dct` (if installed) merged with the per-user `user.dict` (user
+/// entries win, per [`Autocorrect::merge`]). Empty dict when neither is found.
+pub fn load_autocorrect_dict() -> Autocorrect {
+    let mut dict = Autocorrect::empty();
+    if let Some(path) = bundled_autodict_path() {
+        crate::alog!("loading bundled autocorrect from {:?}", path);
+        dict.merge(&Autocorrect::load(&path));
+    }
+    let user_path = user_dict_path();
+    if user_path.is_file() {
+        crate::alog!("loading user autocorrect from {:?}", user_path);
+        dict.merge(&Autocorrect::load(&user_path));
+    }
+    dict
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn publish_mode_open_round_trips() {
+        // Tray-mirror contract: 1 = Bangla (open), 0 = Latin (closed).
+        // Writes the real HKCU value the config exe polls (same hive the
+        // other settings tests use).
+        publish_mode_open(true);
+        assert_eq!(read_mode_open(), Some(1));
+        publish_mode_open(false);
+        assert_eq!(read_mode_open(), Some(0));
+    }
+
+    #[test]
+    fn absent_keys_use_defaults() {
+        // Avro-faithful except the OUR-default keys: phonetic_mode is DICT,
+        // and the smart trio is YES (2026-11-06 full-installer directive).
+        let o = options_from_getter(|_| None);
+        assert!(!o.enable_jo_nukta); // 'NO'
+        assert!(o.pipe_to_dot); // 'YES'
+        assert!(o.autocorrect); // 'Yes'
+        assert_eq!(o.phonetic_mode, PhoneticMode::Dict); // OUR default
+        assert!(o.old_style_reph); // 'Yes'
+        assert!(o.vowel_formating); // 'Yes'
+        assert!(o.automatically_fix_chandra); // 'Yes'
+        assert!(o.numpad_bangla); // 'Yes'
+        assert!(!o.full_old_style_typing); // 'No'
+                                           // T5 preview options (uRegistrySettings.pas:162-167).
+        assert!(o.show_prev_window); // reg 'Yes'
+        assert!(o.tab_browsing); // reg 'YES'
+        assert!(o.follow_caret); // reg 'Yes'
+        assert!(o.save_candidate); // reg 'YES'
+                                   // MERGED TOGGLE: absent RSC inherits SaveCandidate 'YES'.
+        assert!(o.restore_saved_candidate);
+        // OUR options: absent = YES (2026-11-06 full-installer directive);
+        // an explicit NO restores classic behavior.
+        assert!(o.smart_rank);
+        assert!(o.predict);
+        assert!(o.word_completion);
+    }
+
+    #[test]
+    fn stored_values_override_defaults() {
+        let o = options_from_getter(|name| match name {
+            "EnableJoNukta" => Some("YES".into()),
+            "PipeToDot" => Some("no".into()), // case-insensitive
+            "PhoneticMode" => Some("Dict".into()),
+            "SmartRank" => Some("YES".into()),
+            _ => None,
+        });
+        assert!(o.enable_jo_nukta);
+        assert!(!o.pipe_to_dot);
+        assert_eq!(o.phonetic_mode, PhoneticMode::Dict);
+        assert!(o.smart_rank); // OUR option, stored value wins
+                               // Untouched keys still use Avro defaults.
+        assert!(o.autocorrect);
+    }
+
+    #[test]
+    fn restore_saved_candidate_merges_with_save_candidate() {
+        // MERGED TOGGLE: the GUI writes both keys, and an absent
+        // RestoreSavedCandidate inherits SaveCandidate so pre-merge installs
+        // migrate without touching the registry.
+        let o = options_from_getter(|n| match n {
+            "SaveCandidate" => Some("NO".into()),
+            _ => None,
+        });
+        assert!(!o.restore_saved_candidate); // inherits the NO
+                                             // An explicit NO keeps classic-only memory (no injection).
+        let o = options_from_getter(|n| match n {
+            "SaveCandidate" => Some("YES".into()),
+            "RestoreSavedCandidate" => Some("NO".into()),
+            _ => None,
+        });
+        assert!(o.save_candidate);
+        assert!(!o.restore_saved_candidate);
+    }
+
+    #[test]
+    fn malformed_value_falls_back_to_default() {
+        // Avro ValidateSettings resets an invalid value to the default, so a
+        // garbage EnableJoNukta keeps the default 'NO' (not silently 'true').
+        let o = options_from_getter(|name| {
+            if name == "EnableJoNukta" {
+                Some("maybe".into())
+            } else {
+                None
+            }
+        });
+        assert!(!o.enable_jo_nukta);
+        // A default-true flag with garbage also keeps its default.
+        let o = options_from_getter(|name| {
+            if name == "PipeToDot" {
+                Some("garbage".into())
+            } else {
+                None
+            }
+        });
+        assert!(o.pipe_to_dot);
+    }
+
+    #[test]
+    fn latin_preedit_defaults_to_shaped_bengali() {
+        assert!(!latin_preedit_from_getter(|_| None));
+        assert!(!latin_preedit_from_getter(|_| Some("garbage".into())));
+        assert!(latin_preedit_from_getter(|_| Some("yes".into())));
+    }
+
+    #[test]
+    fn touch_pill_defaults_to_visible() {
+        // Ruling C default: the pill is visible; TouchModePill is the
+        // opt-out. Malformed values keep the default (Avro rule).
+        assert!(touch_pill_from_getter(|_| None));
+        assert!(touch_pill_from_getter(|_| Some("garbage".into())));
+        assert!(touch_pill_from_getter(|_| Some("yes".into())));
+        assert!(!touch_pill_from_getter(|_| Some("NO".into())));
+        assert!(!touch_pill_from_getter(|_| Some("0".into())));
+    }
+
+    /// The version counter must treat an absent hive/value as 0 and never
+    /// panic on unreadable state (fail-open: no reload storm, no crash).
+    #[test]
+    fn settings_version_absent_hive_is_zero() {
+        // The real hive may or may not exist on this machine; either way the
+        // call must return a plain number.
+        let _ = settings_version();
+    }
+
+    /// Pack fixture for `validate_lm_pack`: blobs with distinctive sizes +
+    /// a manifest declaring them (hashes dummies — the cheap check never
+    /// hashes; `build_lm --verify` owns content integrity).
+    fn lm_pack_fixture(tag: &str) -> (PathBuf, Vec<(String, Vec<u8>)>) {
+        let dir = std::env::temp_dir().join(format!(
+            "avro-lmpack-{tag}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos() as u64 + d.as_secs())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let blobs = vec![
+            ("unigram.fst".to_string(), b"unigram-blob".to_vec()),
+            ("bigram.fst".to_string(), b"bigram-blob".to_vec()),
+            ("succ.fst".to_string(), b"succ-blob".to_vec()),
+        ];
+        (dir, blobs)
+    }
+
+    fn write_manifest(dir: &Path, variant: &str, blobs: &[(String, Vec<u8>)]) {
+        let mut m = format!("avro-lm-pack 1\nvariant={variant}\n");
+        for (name, body) in blobs {
+            m.push_str(&format!("blob deadbeef {} {name}\n", body.len()));
+            std::fs::write(dir.join(name), body).unwrap();
+        }
+        std::fs::write(dir.join("manifest.txt"), m).unwrap();
+    }
+
+    #[test]
+    fn lm_pack_validation_accepts_and_rejects() {
+        // Full pack: valid.
+        let (dir, blobs) = lm_pack_fixture("full");
+        write_manifest(&dir, "full", &blobs);
+        assert_eq!(validate_lm_pack(&dir).as_deref(), Some("full"));
+
+        // Lite pack (no bigram declared): valid, unigram+succ minimum.
+        let (dir, blobs) = lm_pack_fixture("lite");
+        let lite: Vec<_> = blobs
+            .into_iter()
+            .filter(|(n, _)| n != "bigram.fst")
+            .collect();
+        write_manifest(&dir, "lite", &lite);
+        assert_eq!(validate_lm_pack(&dir).as_deref(), Some("lite"));
+
+        // Size tamper: the cheap gate must reject (full hashing is
+        // `build_lm --verify`'s job). Manifest declares the ORIGINAL size;
+        // the file on disk grows afterwards.
+        let (dir, blobs) = lm_pack_fixture("tamper");
+        write_manifest(&dir, "lite", &blobs[..2]);
+        let mut body = blobs[0].1.clone();
+        body.push(b'x');
+        std::fs::write(dir.join(&blobs[0].0), &body).unwrap();
+        assert!(validate_lm_pack(&dir).is_none());
+
+        // Missing manifest / bare blob dir (a pre-pack data\lm): reject.
+        let (dir, _) = lm_pack_fixture("nomanifest");
+        std::fs::write(dir.join("succ.fst"), b"x").unwrap();
+        assert!(validate_lm_pack(&dir).is_none());
+
+        // Unknown variant: reject.
+        let (dir, blobs) = lm_pack_fixture("badvariant");
+        write_manifest(&dir, "deluxe", &blobs);
+        assert!(validate_lm_pack(&dir).is_none());
+    }
+
+    /// Unique throwaway path for `CandidateOptions.dat` fixtures (no
+    /// tempfile dev-dependency — pid+nanos name, as in search_provider).
+    fn candidate_temp_path(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|t| t.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir().join(format!(
+            "avro-tsf-candopts-{tag}-{}-{nanos}.dat",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn merge_candidate_maps_unions_and_own_wins() {
+        // Disk {a, b} + own {b, c}: all three keys survive, own wins on b.
+        let disk = HashMap::from([
+            ("a".to_string(), "\u{0986}".to_string()),
+            ("b".to_string(), "\u{09ac}".to_string()),
+        ]);
+        let own = HashMap::from([
+            ("b".to_string(), "\u{09ac}\u{09c7}".to_string()),
+            ("c".to_string(), "\u{099a}".to_string()),
+        ]);
+        let merged = merge_candidate_maps(disk, own);
+        assert_eq!(merged.len(), 3, "union keeps all distinct keys");
+        assert_eq!(merged["b"], "\u{09ac}\u{09c7}", "own wins per key");
+        assert_eq!(merged["a"], "\u{0986}");
+        assert_eq!(merged["c"], "\u{099a}");
+    }
+
+    #[test]
+    fn atomic_write_replaces_existing_and_leaves_no_tmp() {
+        // Pre-existing garbage at the path must be FULLY replaced (old
+        // truncate+write could interleave into a torn file), and the temp
+        // sibling must not survive the rename.
+        let path = candidate_temp_path("atomic");
+        std::fs::write(&path, "garbage no space\n").unwrap();
+        let mut map = HashMap::new();
+        map.insert("ami".to_string(), "\u{0986}\u{09ae}\u{09bf}".to_string());
+        write_candidate_options_atomic(
+            &path,
+            &avro_keyboard_parser::candidate_dict::render_candidate_options(&map),
+        )
+        .unwrap();
+        let back = avro_keyboard_parser::candidate_dict::parse_candidate_options(
+            &std::fs::read_to_string(&path).unwrap(),
+        );
+        assert_eq!(back, map, "garbage must be fully replaced");
+        assert!(
+            !PathBuf::from(format!("{}.tmp", path.display())).exists(),
+            "the .tmp sibling must be gone after the rename"
+        );
+    }
+
+    #[test]
+    fn concurrent_saves_from_two_writers_keep_the_union() {
+        // Two hosts (two threads, barrier-aligned) save disjoint picks; the
+        // re-read-and-union save must keep BOTH, not whichever wrote last.
+        let path = candidate_temp_path("union");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let maps = [
+            HashMap::from([("a".to_string(), "\u{0986}".to_string())]),
+            HashMap::from([("b".to_string(), "\u{09ac}".to_string())]),
+        ];
+        let mut handles = Vec::new();
+        for map in maps {
+            let barrier = std::sync::Arc::clone(&barrier);
+            let path = path.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                save_candidate_options_sync(&path, &map);
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let back = avro_keyboard_parser::candidate_dict::parse_candidate_options(
+            &std::fs::read_to_string(&path).unwrap(),
+        );
+        assert!(back.contains_key("a"), "writer A's pick must survive");
+        assert!(back.contains_key("b"), "writer B's pick must survive");
+    }
+
+    #[test]
+    fn candidate_save_mutex_blocks_second_waiter_until_release() {
+        // Hermetic per-run name (single.rs test idiom): a real save can never
+        // collide with it. Windows mutexes are THREAD-affine — the waiter
+        // must be another thread (a re-wait on the owning thread would
+        // succeed recursively). Channel signals pin the ordering.
+        let name = format!(
+            "Local\\AvroKeyboard.CandidateOptions.Test.{}",
+            std::process::id()
+        );
+        let guard = acquire_candidate_save_mutex(&name, 0).expect("first acquire must win");
+        let waiter_name = name.clone();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let (timed_out_tx, timed_out_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            ready_tx.send(()).unwrap();
+            go_rx.recv().unwrap();
+            // The guard is still held here: a 100 ms wait must time out.
+            let second = acquire_candidate_save_mutex(&waiter_name, 100);
+            timed_out_tx.send(second.is_none()).unwrap();
+        });
+        ready_rx.recv().unwrap(); // waiter spawned and parked on `go`
+        go_tx.send(()).unwrap();
+        assert!(
+            timed_out_rx.recv().unwrap(),
+            "waiter must time out while the guard is held"
+        );
+        drop(guard);
+        assert!(
+            acquire_candidate_save_mutex(&name, 0).is_some(),
+            "release must let the next acquire win"
+        );
+    }
+
+    /// LIVE check on this machine (ignored): the real discovery order
+    /// against the real filesystem — a valid APPDATA pack must WIN over the
+    /// dev tree (it sits earlier in the probe order); an invalid one must
+    /// lose. Proves the loader wiring end to end.
+    #[test]
+    #[ignore = "live-machine check: run with --ignored --nocapture"]
+    fn lm_discovery_live_order() {
+        let appdata = std::env::var_os("APPDATA").map(PathBuf::from);
+        let pack = appdata.as_ref().map(|a| a.join("AvroKeyboard").join("lm"));
+        let has_appdata_pack = pack.as_ref().map(|p| validate_lm_pack(p)).unwrap_or(None);
+        let got = bundled_lm_dir();
+        println!("APPDATA pack valid: {has_appdata_pack:?}");
+        println!("bundled_lm_dir() -> {:?}", got);
+        match has_appdata_pack {
+            Some(_) => assert_eq!(
+                got.as_deref(),
+                pack.as_deref(),
+                "a valid APPDATA pack must win discovery"
+            ),
+            None => assert_ne!(
+                got.as_deref(),
+                pack.as_deref(),
+                "an invalid/absent APPDATA pack must lose discovery"
+            ),
+        }
+    }
+}

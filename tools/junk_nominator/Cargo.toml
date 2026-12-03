@@ -1,0 +1,16 @@
+[package]
+name = "avro-junk-nominator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Junk-row nominator for the Bangla dictionary (issue #81) — signals only, never deletes."
+publish = false
+
+[dependencies]
+avro-keyboard-parser = { path = "../../crates/parser" }
+# Read-only handle on Database.db3 — matches the parser's bundled build.
+rusqlite = { version = "0.40", features = ["bundled"] }
+
+[[bin]]
+name = "junk_nominator"
+path = "src/main.rs"

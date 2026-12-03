@@ -1,0 +1,3385 @@
+//! TSF text service: one concrete COM object implementing the text-input
+//! processor entry point plus the thread-manager/focus/key-event sinks.
+//! Key callbacks only parse the keystroke; every document mutation goes
+//! through an edit session (the in-progress word lives in an
+//! `ITfComposition`). The session gate fails OPEN: a stuck gate types Latin
+//! via the base layout — recoverable; one that eats keys is a dead keyboard.
+
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+use avro_keyboard_parser::{Engine, EngineOptions};
+use windows::core::{
+    implement, ComObjectInner, ComObjectInterface, Interface, Ref, Result, BOOL, GUID,
+};
+use windows::Win32::Foundation::{E_INVALIDARG, E_NOINTERFACE, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState};
+use windows::Win32::UI::TextServices::*;
+use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetForegroundWindow, GA_ROOT};
+
+use crate::edit_session::{EditSession, SessionAction};
+use crate::version::IAvroVersion;
+
+/// Bounded per-service history of the roman source + engine options for
+/// recently committed words. Pure side-channel for `ITfFnReconversion` (#176):
+/// appending never changes normal commit semantics.
+pub(crate) const MAX_RECONVERSION_HISTORY: usize = 16;
+/// Bounded candidate snapshot: a single entry must not pin an unbounded
+/// dictionary result, and the ring holds 16 of them (#191 finding 2).
+const MAX_RECONVERSION_CANDIDATES: usize = 32;
+const MAX_RECONVERSION_CANDIDATE_CHARS: usize = 128;
+
+fn bounded_candidates(all: &[String]) -> Vec<String> {
+    all.iter()
+        .take(MAX_RECONVERSION_CANDIDATES)
+        .map(|s| s.chars().take(MAX_RECONVERSION_CANDIDATE_CHARS).collect())
+        .collect()
+}
+
+/// One committed word captured BEFORE `engine.commit()` clears the buffer.
+/// `output` is the Bangla text that actually landed in the document — the
+/// shell's "text covered by the range" contract is checked against it, so a
+/// selection over an older/edited word is never silently replaced. `candidates`
+/// is the exact commit-time list so `GetReconversion` never rebuilds it with a
+/// throwaway engine that lacks the live DB/autocorrect (#191 finding 2).
+#[derive(Clone)]
+pub(crate) struct CommitSource {
+    pub(crate) source: String,
+    pub(crate) options: EngineOptions,
+    pub(crate) output: String,
+    pub(crate) candidates: Vec<String>,
+}
+
+/// Explicit advanced host overrides. The normal setting is global shaped vs
+/// Latin preedit; an exact host-name list remains for known broken renderers.
+/// Host exe name (lowercased file name) for log attribution — the debug
+/// log is shared by every host process.
+pub(crate) fn host_exe_for_log() -> &'static str {
+    static CACHE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            let mut buf = [0u16; 512];
+            // SAFETY: local buffer outlives the call; the API writes at most the buffer length passed and returns the length used.
+            let len = unsafe { GetModuleFileNameW(None, &mut buf) } as usize;
+            let exe = String::from_utf16_lossy(&buf[..len]).to_lowercase();
+            exe.rsplit(['\\', '/'])
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .as_str()
+}
+
+fn latin_preedit_host_override() -> bool {
+    static CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CACHE.get_or_init(|| {
+        let mut buf = [0u16; 512];
+        // SAFETY: local buffer outlives the call; the API writes at most the buffer length passed and returns the length used.
+        let len = unsafe { GetModuleFileNameW(None, &mut buf) } as usize;
+        let exe = String::from_utf16_lossy(&buf[..len]).to_lowercase();
+        let name = exe.rsplit(['\\', '/']).next().unwrap_or_default();
+        let hosts = crate::settings::load_latin_preedit_hosts();
+        hosts.iter().any(|h| name == *h)
+    })
+}
+
+/// COM sink for composition lifecycle: the host calls `OnCompositionTerminated`
+/// when IT cancels our composition (focus switch, app override) — see
+/// `on_composition_terminated` for the external-abort-only semantics.
+#[implement(ITfCompositionSink)]
+struct CompositionSink {
+    svc: *const TextService_Impl,
+    /// Strong ref keeping `svc` valid: `OnCompositionTerminated` can arrive
+    /// after `Deactivate` dropped the service's own sink reference (the
+    /// service-side half of the cycle is released there, same as the langbar
+    /// button). Same keep-alive discipline as CandidateUIElement/LangBarButton;
+    /// the strong interface pins the object exactly like their IUnknown.
+    #[allow(dead_code)]
+    keep_alive: ITfTextInputProcessorEx,
+}
+
+impl ITfCompositionSink_Impl for CompositionSink_Impl {
+    fn OnCompositionTerminated(
+        &self,
+        _ecwrite: u32,
+        _composition: windows::core::Ref<ITfComposition>,
+    ) -> Result<()> {
+        // SAFETY: `svc` points at the TextService_Impl that created this child object; the child is kept alive by the service's IUnknown hold and TSF invokes it only on the service's apartment thread while that pointer is valid (see the constructor that received it).
+        let svc = unsafe { &*self.svc };
+        svc.on_composition_terminated();
+        Ok(())
+    }
+}
+
+/// Display-attribute provider (preedit styling): the host looks our
+/// composition's `GUID_PROP_ATTRIBUTE` atom up through this interface.
+/// Thin solid underline, host-default colors; see display_attr.rs.
+impl ITfDisplayAttributeProvider_Impl for TextService_Impl {
+    fn EnumDisplayAttributeInfo(&self) -> Result<IEnumTfDisplayAttributeInfo> {
+        Ok(crate::display_attr::DisplayAttributeEnum::interface())
+    }
+
+    fn GetDisplayAttributeInfo(&self, guid: *const GUID) -> Result<ITfDisplayAttributeInfo> {
+        let is_ours =
+            // SAFETY: caller-supplied pointer, null-checked before the dereference (COM contract).
+            unsafe { !guid.is_null() && *guid == crate::display_attr::DISPLAYATTR_INPUT };
+        if !is_ours {
+            return Err(E_INVALIDARG.into());
+        }
+        Ok(crate::display_attr::DisplayAttributeInfo::interface())
+    }
+}
+
+/// Input-mode compartment sink: the thread-wide
+/// `GUID_COMPARTMENT_KEYBOARD_OPENCLOSE` is the documented open/closed
+/// switch for converting IMEs. Hosts set it to force Latin input (password
+/// fields, kiosk surfaces); shell UI flips it on IME toggle.
+impl ITfCompartmentEventSink_Impl for TextService_Impl {
+    fn OnChange(&self, rguid: *const GUID) -> Result<()> {
+        let guid =
+            // SAFETY: caller-supplied pointer, null-checked before the dereference (COM contract).
+            unsafe {
+                if rguid.is_null() {
+                    GUID::zeroed()
+                } else {
+                    *rguid
+                }
+            };
+        if guid == GUID_COMPARTMENT_KEYBOARD_DISABLED {
+            return self.on_keyboard_disabled_compartment_change();
+        }
+        let is_openclose = guid == GUID_COMPARTMENT_KEYBOARD_OPENCLOSE;
+        if !is_openclose {
+            return Ok(());
+        }
+        let comp = self.openclose.borrow().clone(); // bind first (hygiene)
+        let Some(comp) = comp else {
+            return Ok(());
+        };
+        // SAFETY: COM call on an interface obtained/validated above in the same function; out-params are locals; failures are handled, never unwrapped.
+        let open = unsafe {
+            comp.GetValue()
+                .map(|v| variant_i32(&v) != Some(0))
+                .unwrap_or(true)
+        };
+        if open == self.compartment_open.get() {
+            return Ok(());
+        }
+        self.compartment_open.set(open);
+        // Tray-mode mirror: the config exe's tray badge polls this value.
+        crate::settings::publish_mode_open(open);
+        crate::alog!(
+            "openclose compartment: {}",
+            if open { "open" } else { "closed" }
+        );
+        self.refresh_langbar_icon();
+        // #133 Ruling C: the pill mirrors the mode state (accent open, slate
+        // closed) — it is the touch-discoverable way back into Bangla, so it
+        // stays visible in BOTH states.
+        let pill = *self.mode_pill.borrow();
+        if let Some(pill) = pill {
+            pill.set_open(open);
+        }
+        if !open {
+            // Closing mid-word: finalize (never lose the word), then the
+            // pass-through gate in eat_key takes over.
+            self.finalize_word_on_focus_loss("openclose close");
+        }
+        Ok(())
+    }
+}
+
+/// Search-provider half: the TIP ITSELF is the function provider (MS
+/// SampleIME pattern) — exposed per-thread via
+/// `ITfSourceSingle::AdviseSingleSink` at Activate (no registry, no
+/// category). Only the documented pair is served:
+/// `GUID_NULL + IID_ITfFnSearchCandidateProvider`.
+impl ITfFunctionProvider_Impl for TextService_Impl {
+    fn GetType(&self) -> Result<GUID> {
+        Ok(crate::CLSID_AVROKEYBOARD)
+    }
+
+    fn GetDescription(&self) -> Result<windows::core::BSTR> {
+        Ok(windows::core::BSTR::from("Avro Keyboard functions"))
+    }
+
+    fn GetFunction(
+        &self,
+        rguid: *const GUID,
+        riid: *const GUID,
+    ) -> Result<windows::core::IUnknown> {
+        // SAFETY: caller-supplied pointers, null-checked (zeroed fallback) before the copy.
+        let guid = unsafe {
+            if rguid.is_null() {
+                GUID::zeroed()
+            } else {
+                *rguid
+            }
+        };
+        let iid = unsafe {
+            if riid.is_null() {
+                GUID::zeroed()
+            } else {
+                *riid
+            }
+        };
+        if guid == GUID::zeroed() && iid == ITfFnSearchCandidateProvider::IID {
+            crate::alog!("provider: GetFunction -> search provider");
+            let provider = crate::search_provider::SearchCandidateProvider::interface(
+                crate::settings::bundled_database_path(),
+            );
+            return Ok(provider.cast()?);
+        }
+        // #181: hosts that only probe the alternates IID (MS documents
+        // ITfFnGetLinguisticAlternates as the EITHER/OR alternative to the
+        // search provider above — we answer both; this branch is new and the
+        // search branch is byte-identical). Stateless provider over the
+        // bundled DB; the requested range's text is the query.
+        if guid == GUID::zeroed() && iid == ITfFnGetLinguisticAlternates::IID {
+            crate::alog!("provider: GetFunction -> linguistic alternates");
+            let provider = crate::linguistic_alternates::LinguisticAlternatesProvider::interface(
+                self.client_id.get(),
+                crate::settings::bundled_database_path(),
+            );
+            return Ok(provider.cast()?);
+        }
+        if guid == GUID::zeroed() && iid == ITfFnShowHelp::IID {
+            crate::alog!("provider: GetFunction -> show help");
+            let help = crate::search_provider::ShowHelp {};
+            let iface: ITfFnShowHelp = help.into_object().to_interface();
+            return Ok(iface.cast()?);
+        }
+        if guid == GUID::zeroed() && iid == ITfFnConfigure::IID {
+            // #174: hosts' "Options…" menus — same provider surface, the
+            // settings app instead of help.
+            crate::alog!("provider: GetFunction -> configure");
+            let configure = crate::search_provider::FnConfigure;
+            let iface: ITfFnConfigure = configure.into_object().to_interface();
+            return Ok(iface.cast()?);
+        }
+        if guid == GUID::zeroed() && iid == ITfFnReconversion::IID {
+            crate::alog!("provider: GetFunction -> reconversion");
+            let iface_ref: windows::core::InterfaceRef<'_, ITfTextInputProcessorEx> =
+                self.as_interface_ref();
+            let reconversion = crate::reconversion::Reconversion::interface(
+                self as *const _,
+                iface_ref.to_owned(),
+            );
+            return Ok(reconversion.cast()?);
+        }
+        crate::alog!("provider: GetFunction no match guid={guid:?} iid={iid:?}");
+        Err(E_NOINTERFACE.into())
+    }
+}
+
+impl ITfFunction_Impl for TextService_Impl {
+    fn GetDisplayName(&self) -> Result<windows::core::BSTR> {
+        Ok(windows::core::BSTR::from("Avro Keyboard"))
+    }
+}
+
+/// VT_I4 extraction for compartment values (VT_EMPTY = unset -> None).
+fn variant_i32(v: &windows::Win32::System::Variant::VARIANT) -> Option<i32> {
+    use windows::Win32::System::Variant::{VARENUM, VT_I4};
+    // SAFETY: VARIANT union read — the vt tag is checked (VT_EMPTY/VT_I4) before touching the tagged member.
+    unsafe {
+        if v.Anonymous.Anonymous.vt == VARENUM(0xFFFF) {
+            return None; // VT_EMPTY
+        }
+        if v.Anonymous.Anonymous.vt == VT_I4 {
+            return Some(v.Anonymous.Anonymous.Anonymous.lVal);
+        }
+        None
+    }
+}
+
+/// Human-readable `ITfThreadMgrEx::GetActiveFlags` — the MS branch point
+/// that names the host class (rich / console / XAML-UILess / secure /
+/// comless). Unknown bits are never dropped.
+fn describe_thread_flags(flags: u32) -> String {
+    const TABLE: &[(u32, &str)] = &[
+        (TF_TMF_ACTIVATED, "ACTIVATED"),
+        (TF_TMF_COMLESS, "COMLESS"),
+        (TF_TMF_CONSOLE, "CONSOLE"),
+        (TF_TMF_IMMERSIVEMODE, "IMMERSIVE"),
+        (TF_TMF_NOACTIVATETIP, "NOACTIVATETIP"),
+        (TF_TMF_SECUREMODE, "SECURE"),
+        (TF_TMF_UIELEMENTENABLEDONLY, "UIELEMENTONLY"),
+        (TF_TMF_WOW16, "WOW16"),
+    ];
+    let mut names: Vec<&str> = TABLE
+        .iter()
+        .filter(|(bit, _)| flags & bit != 0)
+        .map(|(_, name)| *name)
+        .collect();
+    let known: u32 = TABLE.iter().map(|(bit, _)| bit).fold(0, |a, b| a | b);
+    let unknown = flags & !known;
+    if unknown != 0 {
+        names.push("UNKNOWN");
+    }
+    if names.is_empty() {
+        return "none".to_string();
+    }
+    if unknown != 0 {
+        format!("{} (unknown bits 0x{unknown:08X})", names.join("|"))
+    } else {
+        names.join("|")
+    }
+}
+
+#[implement(
+    ITfTextInputProcessorEx,
+    ITfThreadMgrEventSink,
+    ITfThreadFocusSink,
+    ITfKeyEventSink,
+    ITfTextEditSink,
+    ITfTextLayoutSink,
+    ITfDisplayAttributeProvider,
+    ITfCompartmentEventSink,
+    ITfFunctionProvider,
+    ITfFunction,
+    IAvroVersion
+)]
+pub struct TextService {
+    /// Phonetic engine; fed by `ITfKeyEventSink::OnKeyDown` (interior-mutable
+    /// because COM hands us `&self`).
+    pub engine: RefCell<Engine>,
+    /// Bounded roman-source history for `ITfFnReconversion` (#176). The newest
+    /// entry is the last committed word; `pub(crate)` so the reconversion
+    /// object can read it via its pinned service pointer.
+    pub(crate) reconversion_ring: RefCell<VecDeque<CommitSource>>,
+    /// Last session-active-gate answer, to log transitions only (see
+    /// `eat_key`).
+    was_session_us: Cell<bool>,
+    /// Thread manager passed to `Activate`, kept for `Deactivate`.
+    thread_mgr: RefCell<Option<ITfThreadMgr>>,
+    /// `TfClientId` from `Activate` — used for edit sessions + key-sink (un)advise.
+    client_id: Cell<u32>,
+    /// Sink cookies for the thread-manager/focus event sinks.
+    sink_cookies: RefCell<Vec<u32>>,
+    key_sink_advised: Cell<bool>,
+    /// Last seen `SettingsVersion` (bumped by the config app after a save).
+    /// A difference from the registry value on keystroke = reload.
+    settings_ver: Cell<u32>,
+    /// Global preedit presentation. Default false = shaped Bengali inline;
+    /// true = raw phonetic Latin in every host until commit.
+    latin_preedit: Cell<bool>,
+    /// The open word's composition (`Some` from the first key of a word until
+    /// commit/cancel/host-termination). Sessions rewrite its range per key.
+    composition: RefCell<Option<ITfComposition>>,
+    /// Lazily created, kept for the service lifetime: TSF holds its own ref
+    /// while a composition exists; ours keeps the object alive between words.
+    composition_sink: RefCell<Option<ITfCompositionSink>>,
+    /// The candidate window (T5 step 3); created on Activate (host UI
+    /// thread), hidden on Deactivate.
+    candidate_window: RefCell<Option<crate::candidate_window::CandidateWindow>>,
+    /// #133 Ruling C: the floating mode pill, alive across
+    /// Activate/Deactivate; created/destroyed per the TouchModePill
+    /// setting + Bangla-profile activation (visible whenever active on a
+    /// Bangla profile, not only mid-composition).
+    mode_pill: RefCell<Option<crate::candidate_window::ModePill>>,
+    /// The last ITfContext a session was requested on — the click handler
+    /// and focus-loss commit need a context to finalize through.
+    last_ctx: RefCell<Option<ITfContext>>,
+    /// TSF caret line box (screen x, top, bottom) captured in the last edit
+    /// session; `None` when GetTextExt couldn't tell us.
+    caret_anchor: RefCell<Option<(i32, i32, i32)>>,
+    /// weasel `_fTestKeyDownPending`: set when OnTestKeyDown fully processed
+    /// (and ate) a key, so the matching OnKeyDown (hosts that deliver both)
+    /// doesn't process it twice. Stores the pending VK instead of a bare
+    /// bool: if a DIFFERENT VK arrives before the matching OnKeyDown (some
+    /// hosts skip OnKeyDown for eaten keys entirely), the stale entry would
+    /// swallow that new key indefinitely — a VK mismatch invalidates it.
+    /// 0 = nothing pending (VK 0 is never a real keystroke VK).
+    test_key_down_pending: Cell<u32>,
+    /// Word-active edge tracker: the candidate view resets to page 0 when a
+    /// NEW word starts (empty->composing transition).
+    word_active: Cell<bool>,
+    /// Wall-clock start of the in-flight keystroke, stamped at `process_key`
+    /// entry and logged at the end of `DoEditSession` — the whole-DLL
+    /// keystroke cost (engine + SetText + GetTextExt + paint).
+    pub(crate) keystroke_t0: Cell<Option<std::time::Instant>>,
+    /// UILess (search box): the UI-element manager, cast from the thread
+    /// manager at Activate.
+    ui_mgr: RefCell<Option<ITfUIElementMgr>>,
+    /// Category manager (cached at Activate): mints the TfGuidAtom for
+    /// `GUID_PROP_ATTRIBUTE` so hosts style the preedit from our display
+    /// attribute provider at composition time.
+    category_mgr: RefCell<Option<ITfCategoryMgr>>,
+    /// Input-mode compartment: the thread-wide
+    /// `GUID_COMPARTMENT_KEYBOARD_OPENCLOSE`. Kept alive so Deactivate can
+    /// unadvise our sink. A host (or shell UI) setting this to 0 closes the
+    /// IME: keys pass through untouched, word finalized.
+    openclose: RefCell<Option<ITfCompartment>>,
+    openclose_cookie: Cell<u32>,
+    /// Current OPENCLOSE answer (fail-open: unset compartment = open).
+    compartment_open: Cell<bool>,
+    /// The thread-wide `GUID_COMPARTMENT_KEYBOARD_DISABLED` compartment —
+    /// kept alive so Deactivate can unadvise our sink. Advised at Activate
+    /// so a runtime flip reaches us mid-session (#133 fix 4).
+    kb_disabled: RefCell<Option<ITfCompartment>>,
+    kb_disabled_cookie: Cell<u32>,
+    /// Current KEYBOARD_DISABLED answer (false = normal). A runtime flip to
+    /// nonzero ends the in-flight word and suppresses keys until re-enabled
+    /// (#133 fix 4; no notify toast — the host owns the messaging).
+    keyboard_disabled: Cell<bool>,
+    /// Live touch-keyboard screen rect (`IFrameworkInputPane`
+    /// Showing/Hiding), consulted by candidate placement. None = hidden /
+    /// no touch hardware.
+    tkb_rect: RefCell<Option<RECT>>,
+    /// Assistive-tech pending selection: UIA `SelectionItem::Select` arrives
+    /// on client threads with no TSF context, so it records the wish here;
+    /// process_key drains it on the next Enter/Space commit and any other
+    /// in-app keystroke clears it. usize::MAX = none.
+    uia_pending_select: std::sync::atomic::AtomicUsize,
+    /// Language-bar mode button (GUID_LBI_INPUTMODE), alive across
+    /// Activate/Deactivate. Icon + tooltip track the OPENCLOSE compartment;
+    /// left-click toggles it.
+    langbar_button: RefCell<Option<crate::lang_bar::LangBarButtonHandle>>,
+    /// The host-rendered candidate element, while UILess is active.
+    uielement: RefCell<Option<crate::ui_element::CandidateUIElementHandle>>,
+    /// Active UILess element id (valid while `uiless_active`).
+    uielement_id: Cell<u32>,
+    /// The host answered BeginUIElement with pbShow=TRUE — it draws the
+    /// candidates; our own window must stay hidden.
+    uiless_active: Cell<bool>,
+    /// The host actually called `SetIntegrationStyle` on the active element
+    /// — it PROMISED to drive selection via the element's OnKeyDown. Only
+    /// then does the key sink yield Up/Down/Enter/Esc (a host that begins
+    /// the element without integrating would leave those keys ownerless).
+    integrated_style: Cell<bool>,
+    /// The focused document (set by OnSetFocus) — the UILess element's
+    /// GetDocumentMgr answer.
+    last_dim: RefCell<Option<ITfDocumentMgr>>,
+    /// Text-edit sink context + cookie (weasel `_InitTextEditSink`): advised
+    /// on the focused document's top context; OnEndEdit closes the word when
+    /// the caret moves out of the composition range (otherwise the candidate
+    /// window lingers with dead state — arrows and ESC dead).
+    text_edit_sink_ctx: RefCell<Option<ITfContext>>,
+    text_edit_sink_cookie: Cell<u32>,
+    /// Text-layout sink context + cookie: advised on the focused document's
+    /// top context alongside the text-edit sink. OnLayoutChange re-anchors the
+    /// candidate window when the host reflows text (scroll/resize), so the
+    /// strip follows the caret without waiting for the next keystroke.
+    text_layout_sink_ctx: RefCell<Option<ITfContext>>,
+    text_layout_sink_cookie: Cell<u32>,
+}
+
+impl TextService {
+    pub fn new() -> Self {
+        Self::with_autocorrect(crate::settings::load_autocorrect_dict())
+    }
+
+    /// Build the service with an explicit autocorrect dictionary. `new` loads
+    /// the real (bundled + user) dict; tests inject an empty one so they
+    /// never depend on the developer's actual user.dict.
+    pub fn with_autocorrect(dict: avro_keyboard_parser::Autocorrect) -> Self {
+        // Debug logging is opt-in (release gate #66): `DebugLogging=YES`.
+        crate::log::set_enabled(crate::settings::debug_logging());
+        let mut engine = Engine::new(crate::settings::load_engine_options());
+        engine.with_autocorrect(dict);
+        // Remembered manual candidate choices (CandidateOptions.dat).
+        engine.with_candidate_dict(crate::settings::load_candidate_dict());
+        // Attach the bundled word database when findable (installed or dev
+        // layout). PhoneticMode still gates use — Char/OnlyChar typing is
+        // unchanged; DICT selects dictionary-first.
+        if let Some(path) = crate::settings::bundled_database_path() {
+            let t0 = std::time::Instant::now();
+            match avro_keyboard_parser::WordDb::open(&path) {
+                Some(db) => {
+                    engine.attach_db(db);
+                    crate::alog!(
+                        "word db attached: {:?} (open+suffix load {:?})",
+                        path,
+                        t0.elapsed()
+                    );
+                }
+                None => crate::alog!("word db open FAILED: {:?}", path),
+            }
+        } else {
+            crate::alog!(
+                "word db not found near {:?} (installed or dev layout); dictionary candidates inactive",
+                crate::settings::dll_dir_for_log()
+            );
+        }
+        // Attach the LM pack when a valid one is found (see `validate_lm_pack`).
+        // The SmartRank OPTION gates use per keystroke, so installing the pack
+        // is enough to make the config toggle work; a lite pack loads
+        // unigram-only.
+        if let Some(dir) = crate::settings::bundled_lm_dir() {
+            let variant = crate::settings::validate_lm_pack(&dir).unwrap_or_else(|| "?".into());
+            match avro_keyboard_parser::FstLm::open(&dir) {
+                Some(lm) => {
+                    engine.attach_lm(std::sync::Arc::new(lm));
+                    crate::alog!("lm attached: {:?} variant={}", dir, variant);
+                }
+                None => crate::alog!("lm blobs unreadable: {:?}", dir),
+            }
+        }
+        // COM server lock: this object registers MSCTF sinks and owns a
+        // window class — the DLL must stay resident until the LAST service
+        // is released (see com.rs G_OBJECTS).
+        crate::com::G_OBJECTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self {
+            engine: RefCell::new(engine),
+            reconversion_ring: RefCell::new(VecDeque::new()),
+            was_session_us: Cell::new(true),
+            // Baseline for the settings-version poll: don't reload for a
+            // change that predates this TIP's activation.
+            settings_ver: Cell::new(crate::settings::settings_version()),
+            latin_preedit: Cell::new(crate::settings::load_latin_preedit()),
+            thread_mgr: RefCell::new(None),
+            client_id: Cell::new(0),
+            sink_cookies: RefCell::new(Vec::new()),
+            key_sink_advised: Cell::new(false),
+            composition: RefCell::new(None),
+            composition_sink: RefCell::new(None),
+            candidate_window: RefCell::new(None),
+            mode_pill: RefCell::new(None),
+            last_ctx: RefCell::new(None),
+            caret_anchor: RefCell::new(None),
+            test_key_down_pending: Cell::new(0),
+            word_active: Cell::new(false),
+            keystroke_t0: Cell::new(None),
+            ui_mgr: RefCell::new(None),
+            category_mgr: RefCell::new(None),
+            openclose: RefCell::new(None),
+            openclose_cookie: Cell::new(0),
+            compartment_open: Cell::new(true),
+            kb_disabled: RefCell::new(None),
+            kb_disabled_cookie: Cell::new(0),
+            keyboard_disabled: Cell::new(false),
+            tkb_rect: RefCell::new(None),
+            uia_pending_select: std::sync::atomic::AtomicUsize::new(usize::MAX),
+            langbar_button: RefCell::new(None),
+            uielement: RefCell::new(None),
+            uielement_id: Cell::new(0),
+            uiless_active: Cell::new(false),
+            integrated_style: Cell::new(false),
+            last_dim: RefCell::new(None),
+            text_edit_sink_ctx: RefCell::new(None),
+            text_edit_sink_cookie: Cell::new(u32::MAX), // TF_INVALID_COOKIE
+            text_layout_sink_ctx: RefCell::new(None),
+            text_layout_sink_cookie: Cell::new(u32::MAX), // TF_INVALID_COOKIE
+        }
+    }
+
+    /// The open composition, if any (cloned interface ref).
+    pub(crate) fn composition(&self) -> Option<ITfComposition> {
+        self.composition.borrow().clone()
+    }
+
+    pub(crate) fn set_composition(&self, comp: ITfComposition) {
+        *self.composition.borrow_mut() = Some(comp);
+    }
+
+    /// Take the open composition (ownership transfer — see the commit path).
+    pub(crate) fn take_composition(&self) -> Option<ITfComposition> {
+        self.composition.borrow_mut().take()
+    }
+
+    pub(crate) fn is_composing(&self) -> bool {
+        // Source of truth is the engine buffer, NOT the (possibly async)
+        // composition state. This keeps the eat-key / commit decision correct
+        // even before an edit session has run.
+        !self.engine.borrow().buffer().is_empty()
+    }
+
+    /// Global Latin compatibility mode, or an explicit advanced host override.
+    pub(crate) fn latin_preedit(&self) -> bool {
+        self.latin_preedit.get() || latin_preedit_host_override()
+    }
+
+    /// Capture the single commit choke point's engine state BEFORE
+    /// `engine.commit()` clears the buffer (#176). Source, options and the
+    /// final Bangla output are read under two borrows — the buffer text and
+    /// the committed output — so a later candidate selection cannot split the
+    /// entry. `None` for swallowed keys (no source).
+    pub(crate) fn capture_commit_source(&self) -> Option<CommitSource> {
+        let (source, options, candidates) = {
+            let engine = self.engine.borrow();
+            let source = engine.buffer().to_string();
+            if source.is_empty() {
+                return None;
+            }
+            (
+                source,
+                engine.options.clone(),
+                bounded_candidates(engine.last_candidates()),
+            )
+        };
+        let output = self.final_output().unwrap_or_default();
+        Some(CommitSource {
+            source,
+            options,
+            output,
+            candidates,
+        })
+    }
+
+    /// Record a captured committed word in the bounded ring (#176). Append-only
+    /// — normal commit semantics are untouched.
+    pub(crate) fn record_commit_source(&self, entry: CommitSource) {
+        let mut ring = self.reconversion_ring.borrow_mut();
+        if ring.len() == MAX_RECONVERSION_HISTORY {
+            ring.pop_front();
+        }
+        ring.push_back(entry);
+    }
+
+    /// Last focused document context (reconversion fallback when the passed
+    /// range has no context). Returns a clone so no borrow spans a COM call.
+    pub(crate) fn last_context(&self) -> Option<ITfContext> {
+        self.last_ctx.borrow().clone()
+    }
+
+    /// The word's final Bangla output at commit time: the currently selected
+    /// candidate (the engine's live output == `last_candidates[selected]`).
+    /// `None` when the engine has no candidates (swallowed keys only).
+    pub(crate) fn final_output(&self) -> Option<String> {
+        let engine = self.engine.borrow();
+        engine
+            .selected_index()
+            .and_then(|i| engine.last_candidates().get(i).cloned())
+            .filter(|t| !t.is_empty())
+    }
+}
+
+impl Drop for TextService {
+    fn drop(&mut self) {
+        // Pair with the constructor's G_OBJECTS increment (com.rs): the DLL
+        // becomes unloadable only when no service instance remains —
+        // unloading earlier dangled MSCTF sink callbacks into freed code.
+        crate::com::G_OBJECTS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl ITfTextInputProcessor_Impl for TextService_Impl {
+    fn Activate(&self, ptim: Ref<ITfThreadMgr>, tid: u32) -> Result<()> {
+        let thread_mgr = ptim.ok()?;
+        self.client_id.set(tid);
+        // Re-read settings on activation so config changes apply live (the
+        // engine re-parses the whole buffer each keystroke, so an option flip
+        // re-renders consistently on the next key).
+        self.engine.borrow_mut().options = crate::settings::load_engine_options();
+        self.latin_preedit
+            .set(crate::settings::load_latin_preedit());
+
+        // Create the candidate window on this (host UI) thread — the host
+        // message pump drives our wndproc.
+        *self.candidate_window.borrow_mut() =
+            crate::candidate_window::CandidateWindow::create(std::ptr::from_ref(self));
+        crate::alog!("candidate window created");
+
+        // SAFETY: ITfThreadMgrEx::GetActiveFlags on a successfully cast live interface; best-effort, silence on failure.
+        unsafe {
+            // Name the host class once per activation — the MS
+            // `GetActiveFlags` branch point (rich / console / XAML-UILess /
+            // secure / comless). Best-effort; silence on failure.
+            if let Ok(tmex) = thread_mgr.cast::<ITfThreadMgrEx>() {
+                if let Ok(flags) = tmex.GetActiveFlags() {
+                    crate::alog!(
+                        "hostclass: [{}] flags=0x{flags:08X} ({})",
+                        host_exe_for_log(),
+                        describe_thread_flags(flags)
+                    );
+                }
+            }
+            let source: ITfSource = thread_mgr.cast()?;
+            let mut cookies = self.sink_cookies.borrow_mut();
+            cookies.push(source.AdviseSink(&ITfThreadMgrEventSink::IID, self.as_interface_ref())?);
+            cookies.push(source.AdviseSink(&ITfThreadFocusSink::IID, self.as_interface_ref())?);
+
+            // Advise the key-event sink so we receive keystrokes while in
+            // the foreground (delivery limited to keystroke focus).
+            let keystroke_mgr: ITfKeystrokeMgr = thread_mgr.cast()?;
+            keystroke_mgr.AdviseKeyEventSink(tid, self.as_interface_ref(), true)?;
+            self.key_sink_advised.set(true);
+
+            *self.ui_mgr.borrow_mut() = thread_mgr.cast::<ITfUIElementMgr>().ok();
+            // Display attributes (preedit styling): the category manager
+            // mints the TfGuidAtom for GUID_PROP_ATTRIBUTE at composition
+            // time (see `apply_display_attribute`).
+            let catmgr = {
+                use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+                CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER).ok()
+            };
+            *self.category_mgr.borrow_mut() = catmgr;
+
+            // Expose the function provider on this thread (SampleIME
+            // `_InitFunctionProviderSink` = AdviseSingleSink); unadvised in
+            // Deactivate. Failure is non-fatal — typing must not depend on it.
+            if let Ok(source_single) = thread_mgr.cast::<ITfSourceSingle>() {
+                let iface: windows::core::InterfaceRef<'_, ITfTextInputProcessorEx> =
+                    self.as_interface_ref();
+                let strong: Option<windows::core::IUnknown> = iface.to_owned().cast().ok();
+                match strong {
+                    Some(strong) => {
+                        if let Err(e) =
+                            source_single.AdviseSingleSink(tid, &ITfFunctionProvider::IID, &strong)
+                        {
+                            crate::alog!("provider: AdviseSingleSink FAILED hr={e:?}");
+                        } else {
+                            crate::alog!("provider: function provider advised");
+                        }
+                    }
+                    None => crate::alog!("provider: self-cast to IUnknown failed"),
+                }
+            }
+
+            // Input-mode compartment: honor the thread-wide OPENCLOSE —
+            // advise a sink so a host (or shell UI) can close us, and
+            // announce open on activation (a selected converting IME is
+            // open; matches Japanese IME behavior).
+            if let Ok(comp_mgr) = thread_mgr.cast::<ITfCompartmentMgr>() {
+                // KEYBOARD_DISABLED: a nonzero value means the host wants no
+                // keyboard at all (password/secure surfaces). Honor it from
+                // the first keystroke AND advise the sink so a runtime flip
+                // ends the word + suppresses keys until re-enabled (#133
+                // fix 4; unset = normal, fail-open).
+                if let Ok(dis) = comp_mgr.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_DISABLED) {
+                    let v = dis.GetValue().ok().as_ref().and_then(variant_i32);
+                    self.keyboard_disabled.set(v.unwrap_or(0) != 0);
+                    if let Ok(source) = dis.cast::<ITfSource>() {
+                        if let Ok(cookie) = source
+                            .AdviseSink(&ITfCompartmentEventSink::IID, self.as_interface_ref())
+                        {
+                            *self.kb_disabled.borrow_mut() = Some(dis);
+                            self.kb_disabled_cookie.set(cookie);
+                        }
+                    }
+                    crate::alog!(
+                        "keyboard disabled compartment: advised (initial {})",
+                        self.keyboard_disabled.get()
+                    );
+                }
+                if let Ok(comp) = comp_mgr.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE) {
+                    self.compartment_open.set(
+                        comp.GetValue()
+                            .map(|v| variant_i32(&v) != Some(0))
+                            .unwrap_or(true),
+                    );
+                    // Tray-mode mirror: publish the initial state so the
+                    // tray badge is correct from the first activation.
+                    crate::settings::publish_mode_open(self.compartment_open.get());
+                    let _ = comp.SetValue(0, &windows::Win32::System::Variant::VARIANT::from(1i32));
+                    if let Ok(source) = comp.cast::<ITfSource>() {
+                        if let Ok(cookie) = source
+                            .AdviseSink(&ITfCompartmentEventSink::IID, self.as_interface_ref())
+                        {
+                            *self.openclose.borrow_mut() = Some(comp);
+                            self.openclose_cookie.set(cookie);
+                        }
+                    }
+                    crate::alog!(
+                        "openclose: advised (initial {})",
+                        if self.compartment_open.get() {
+                            "open"
+                        } else {
+                            "closed"
+                        }
+                    );
+                }
+            }
+
+            // #133 Ruling C (option 1): the floating mode pill — visible
+            // whenever the TIP is active on a Bangla profile (TouchModePill
+            // = NO opts out). Created on this thread like the candidate
+            // window; AFTER the compartment block so the pill reflects the
+            // announced initial open state.
+            self.refresh_mode_pill();
+
+            // Language-bar mode button — OPT-IN (default OFF): on Win11 the
+            // SHOWNINTRAY item renders as a second tray icon and the config
+            // exe's tray badge supersedes it. Removal paired in Deactivate.
+            if crate::settings::load_langbar_item_enabled() {
+                if let Ok(bar_mgr) = thread_mgr.cast::<ITfLangBarItemMgr>() {
+                    let iface: windows::core::InterfaceRef<'_, ITfTextInputProcessorEx> =
+                        self.as_interface_ref();
+                    let strong: Option<windows::core::IUnknown> = iface.to_owned().cast().ok();
+                    if let Some(strong) = strong {
+                        let button = crate::lang_bar::LangBarButton::new(self as *const _, strong);
+                        let handle = crate::lang_bar::LangBarButtonHandle::new(button);
+                        if bar_mgr.AddItem(&handle.item()).is_ok() {
+                            *self.langbar_button.borrow_mut() = Some(handle);
+                            crate::alog!("langbar: button added");
+                        }
+                    }
+                }
+            }
+        }
+        self.thread_mgr.replace(Some(thread_mgr.clone()));
+        // The DLL is the only exact source of its own activation — announce
+        // it to the badge host (best-effort; see crates/tsf/src/badge.rs).
+        // The Win32 thread id, NOT the TfClientId `tid` parameter (different
+        // id spaces — the badge matches against foreground thread ids).
+        // SAFETY: pointerless Win32 thread/state query; nothing to violate.
+        crate::badge::tip_activated(unsafe {
+            windows::Win32::System::Threading::GetCurrentThreadId()
+        });
+        Ok(())
+    }
+
+    fn Deactivate(&self) -> Result<()> {
+        // SAFETY: pointerless Win32 thread/state query; nothing to violate.
+        crate::badge::tip_deactivated(unsafe {
+            windows::Win32::System::Threading::GetCurrentThreadId()
+        });
+        let thread_mgr = self.thread_mgr.take();
+        let cookies = self.sink_cookies.take();
+        self.engine.borrow_mut().reset();
+        // End any active UILess element BEFORE dropping the interfaces.
+        self.end_uiless_element();
+        *self.ui_mgr.borrow_mut() = None;
+        if let Some(tm) = thread_mgr.as_ref() {
+            if let Ok(source_single) = tm.cast::<ITfSourceSingle>() {
+                // SAFETY: unadvise/remove with the cookie or handle returned by the matching Advise/Add earlier in this object's lifetime.
+                let _ = unsafe {
+                    source_single
+                        .UnadviseSingleSink(self.client_id.get(), &ITfFunctionProvider::IID)
+                };
+                crate::alog!("provider: function provider unadvised");
+            }
+        }
+        *self.category_mgr.borrow_mut() = None;
+        // Unadvise the OPENCLOSE sink (advised on the compartment's own
+        // ITfSource, not the thread manager) and reset to fail-open.
+        if let Some(comp) = self.openclose.borrow_mut().take() {
+            if let Ok(source) = comp.cast::<ITfSource>() {
+                // SAFETY: unadvise/remove with the cookie or handle returned by the matching Advise/Add earlier in this object's lifetime.
+                let _ = unsafe { source.UnadviseSink(self.openclose_cookie.get()) };
+            }
+        }
+        self.openclose_cookie.set(0);
+        self.compartment_open.set(true);
+        // Unadvise the DISABLED compartment sink the same way; reset to the
+        // fail-open normal answer for the next activation (#133 fix 4).
+        if let Some(comp) = self.kb_disabled.borrow_mut().take() {
+            if let Ok(source) = comp.cast::<ITfSource>() {
+                // SAFETY: unadvise/remove with the cookie or handle returned by the matching Advise/Add earlier in this object's lifetime.
+                let _ = unsafe { source.UnadviseSink(self.kb_disabled_cookie.get()) };
+            }
+        }
+        self.kb_disabled_cookie.set(0);
+        self.keyboard_disabled.set(false);
+        // Unadvise the layout sink from the focused context (best-effort,
+        // idempotent) — the advise happens in thread-mgr OnSetFocus.
+        self.unadvise_text_layout_sink();
+        // #197: same for the text-edit sink (advised on the same top context
+        // by init_text_edit_sink) — releasing only the layout sink left it
+        // advised on a context that can outlive the activation.
+        self.unadvise_text_edit_sink();
+        if let Some(handle) = self.langbar_button.borrow_mut().take() {
+            if let Some(bar_mgr) = thread_mgr
+                .as_ref()
+                .and_then(|tm| tm.cast::<ITfLangBarItemMgr>().ok())
+            {
+                // SAFETY: unadvise/remove with the cookie or handle returned by the matching Advise/Add earlier in this object's lifetime.
+                let _ = unsafe { bar_mgr.RemoveItem(&handle.item()) };
+            }
+            crate::alog!("langbar: button removed");
+        }
+        *self.last_dim.borrow_mut() = None;
+        // Tear the mode pill down on this thread (created at Activate like
+        // the candidate window; #133 Ruling C).
+        if let Some(pill) = self.mode_pill.borrow_mut().take() {
+            pill.destroy();
+            crate::alog!("mode pill: destroyed");
+        }
+        // Tear the candidate window down on this thread (it was created
+        // here; its wndproc ran on this thread's pump).
+        if let Some(window) = self.candidate_window.borrow_mut().take() {
+            window.destroy();
+            crate::alog!("candidate window destroyed");
+        }
+        // Deactivate drops everything — clear the Predicting state too.
+        self.engine.borrow_mut().leave_predicting();
+        // Drop the click-handler's context reference — holding it across
+        // Deactivate keeps a closed document's context alive.
+        *self.last_ctx.borrow_mut() = None;
+        // Drop the composition reference without ending it: if a composition
+        // is still open the host terminates it (OnCompositionTerminated
+        // resyncs the engine; with the cell already empty it no-ops).
+        self.composition.borrow_mut().take();
+        self.composition_sink.borrow_mut().take();
+        // Deactivate drops the whole key state — a stale pending entry here
+        // would swallow the first key after reactivation.
+        self.test_key_down_pending.set(0);
+        if let Some(thread_mgr) = thread_mgr {
+            // SAFETY: unadvise/remove with the cookie or handle returned by the matching Advise/Add earlier in this object's lifetime.
+            unsafe {
+                if self.key_sink_advised.replace(false) {
+                    // Best-effort: a failure here must not strand the sinks
+                    // unadvised below (early return leaked them until 2026-11).
+                    match thread_mgr.cast::<ITfKeystrokeMgr>() {
+                        Ok(keystroke_mgr) => {
+                            if let Err(err) =
+                                keystroke_mgr.UnadviseKeyEventSink(self.client_id.get())
+                            {
+                                crate::alog!("deactivate: UnadviseKeyEventSink failed: {err}");
+                            }
+                        }
+                        Err(err) => {
+                            crate::alog!("deactivate: keystroke-mgr cast failed: {err}");
+                        }
+                    }
+                }
+                match thread_mgr.cast::<ITfSource>() {
+                    Ok(source) => {
+                        for cookie in cookies {
+                            if let Err(err) = source.UnadviseSink(cookie) {
+                                crate::alog!("deactivate: UnadviseSink({cookie}) failed: {err}");
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        crate::alog!("deactivate: thread-mgr ITfSource cast failed: {err}");
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl ITfTextInputProcessorEx_Impl for TextService_Impl {
+    fn ActivateEx(&self, ptim: Ref<ITfThreadMgr>, tid: u32, _dwflags: u32) -> Result<()> {
+        self.Activate(ptim, tid)
+    }
+}
+
+impl ITfThreadMgrEventSink_Impl for TextService_Impl {
+    fn OnInitDocumentMgr(&self, _pdim: Ref<ITfDocumentMgr>) -> Result<()> {
+        Ok(())
+    }
+    fn OnUninitDocumentMgr(&self, _pdim: Ref<ITfDocumentMgr>) -> Result<()> {
+        Ok(())
+    }
+    fn OnSetFocus(
+        &self,
+        pdimfocus: Ref<ITfDocumentMgr>,
+        _pdimprevfocus: Ref<ITfDocumentMgr>,
+    ) -> Result<()> {
+        // The UILess element's GetDocumentMgr answer.
+        let dim = pdimfocus.ok().ok().cloned();
+        // weasel `_InitTextEditSink`: (re)advise the text-edit sink on the
+        // newly focused document's top context.
+        self.init_text_edit_sink(dim.as_ref());
+        // Advise the layout sink on the same top context so host reflow
+        // notifications keep the candidate strip anchored to the caret.
+        self.advise_text_layout_sink(dim.as_ref());
+        *self.last_dim.borrow_mut() = dim;
+        Ok(())
+    }
+    fn OnPushContext(&self, _pic: Ref<ITfContext>) -> Result<()> {
+        Ok(())
+    }
+    fn OnPopContext(&self, _pic: Ref<ITfContext>) -> Result<()> {
+        Ok(())
+    }
+}
+
+impl ITfThreadFocusSink_Impl for TextService_Impl {
+    fn OnSetThreadFocus(&self) -> Result<()> {
+        // #191 finding 3: OnKillThreadFocus unadvised the layout sink, but a
+        // thread-focus cycle need not produce a thread-mgr OnSetFocus — the
+        // next keystroke would otherwise re-anchor against a dead sink. Restore
+        // from the remembered docmgr; a no-op after Deactivate cleared it.
+        let dim = self.last_document_mgr();
+        self.advise_text_layout_sink(dim.as_ref());
+        Ok(())
+    }
+    fn OnKillThreadFocus(&self) -> Result<()> {
+        // Unadvise the layout sink: no document is focused on this thread now;
+        // re-advise on the next thread-mgr OnSetFocus.
+        self.unadvise_text_layout_sink();
+        // Same treatment as key-sink focus loss: never lose the word.
+        self.finalize_word_on_focus_loss("thread focus lost");
+        // Predictions are not committed text — focus loss dismisses them
+        // even when no word was in flight.
+        if self.engine.borrow().predicting() {
+            self.dismiss_predictions();
+        }
+        Ok(())
+    }
+}
+
+impl ITfTextLayoutSink_Impl for TextService_Impl {
+    /// The host reflowed the document (scroll / resize / layout change):
+    /// re-anchor the candidate strip to the composition's fresh extent so it
+    /// keeps tracking the caret without a keystroke. Only `TF_LC_CHANGE` while
+    /// a word is in flight matters; everything else is a no-op.
+    fn OnLayoutChange(
+        &self,
+        pic: Ref<ITfContext>,
+        lcode: TfLayoutCode,
+        _pview: Ref<ITfContextView>,
+    ) -> Result<()> {
+        if !Self::layout_change_needs_reanchor(lcode, self.is_composing()) {
+            return Ok(());
+        }
+        // A layout callback has no edit cookie: re-anchor through a read-only
+        // edit session so GetTextExt gets a real document lock (the same
+        // capture the keystroke path uses). No RefCell borrow is held across
+        // the session request.
+        if let Ok(ctx) = pic.ok() {
+            self.reanchor_from_layout(ctx);
+        }
+        self.refresh_candidate_window();
+        Ok(())
+    }
+}
+
+impl ITfKeyEventSink_Impl for TextService_Impl {
+    fn OnSetFocus(&self, fforeground: BOOL) -> Result<()> {
+        if !fforeground.as_bool() {
+            // Unadvise the layout sink: its callbacks belong to the focused
+            // document; re-advise on the next thread-mgr OnSetFocus.
+            self.unadvise_text_layout_sink();
+            // weasel KeyEventSink.cpp:65-74 — focus loss aborts the in-flight
+            // word. Avro semantics: keep the typed text (commit), never lose
+            // the word on an alt-tab.
+            self.finalize_word_on_focus_loss("key-sink focus lost");
+            // Predictions dismiss on focus loss (never committed text).
+            if self.engine.borrow().predicting() {
+                self.dismiss_predictions();
+            }
+            // #133 S1: the pill is scoped to the focused thread — hide it
+            // with the input context. A DIRECT hide, not a re-evaluation: a
+            // same-process foreground must not resurrect it mid-loss. The
+            // sync path (foreground hook / focus regain) re-shows it.
+            let pill = *self.mode_pill.borrow();
+            if let Some(pill) = pill {
+                pill.hide();
+            }
+        } else {
+            // Focus (re)gained on this thread: re-advise the layout sink the
+            // focus-loss arm unadvised (#191 finding 3) — a keyboard-focus
+            // cycle need not produce a thread-mgr document focus change.
+            let dim = self.last_document_mgr();
+            self.advise_text_layout_sink(dim.as_ref());
+            // Re-run the foreground rule.
+            self.sync_mode_pill_visibility();
+        }
+        Ok(())
+    }
+
+    /// Keys are FULLY processed here (weasel `_ProcessKeyEvent` +
+    /// `_UpdateComposition` in OnTestKeyDown, KeyEventSink.cpp:76-100): some
+    /// hosts deliver keys ONLY via the test sink — Illustrator/CUAS never
+    /// calls OnKeyDown for keys we don't eat — and some call OnTestKeyDown
+    /// multiple times per key (Word 2010). The pending flag dedups the hosts
+    /// that deliver both.
+    fn OnTestKeyDown(&self, pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
+        let vk = wparam.0 as u32;
+        if self.test_key_down_pending.get() == vk {
+            return Ok(BOOL(1));
+        }
+        // A different VK while a stale pending entry exists (its matching
+        // OnKeyDown never arrived) invalidates the pending entry — process
+        // this key normally instead of swallowing it.
+        self.test_key_down_pending.set(0);
+        let eaten = self.process_key(&pic, vk, lparam.0);
+        if eaten {
+            self.test_key_down_pending.set(vk);
+        }
+        Ok(BOOL(eaten as i32))
+    }
+
+    fn OnKeyDown(&self, pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
+        let vk = wparam.0 as u32;
+        let pending = self.test_key_down_pending.replace(0);
+        if pending != 0 && pending == vk {
+            // Already processed (and eaten) in OnTestKeyDown.
+            return Ok(BOOL(1));
+        }
+        // Stale pending entry for a different VK: already cleared — process
+        // this key normally.
+        Ok(BOOL(self.process_key(&pic, vk, lparam.0) as i32))
+    }
+
+    fn OnTestKeyUp(&self, _pic: Ref<ITfContext>, _wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
+        Ok(BOOL(0))
+    }
+    fn OnKeyUp(&self, _pic: Ref<ITfContext>, _wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
+        Ok(BOOL(0))
+    }
+    fn OnPreservedKey(
+        &self,
+        _pic: Ref<ITfContext>,
+        _rguid: *const windows::core::GUID,
+    ) -> Result<BOOL> {
+        // Required by the trait, but the mode-switch hotkey lives in the
+        // config exe (§system-hotkey) — no preserved key is registered here.
+        Ok(BOOL(0))
+    }
+}
+
+impl ITfTextEditSink_Impl for TextService_Impl {
+    /// weasel `OnEndEdit` (TextEditSink.cpp:20-57): fires on every document
+    /// edit. If the SELECTION moved outside the composition range, the
+    /// in-flight word is irrelevant — finalize it (Avro keeps the typed
+    /// word) so the candidate window closes and arrow/ESC keys stop being
+    /// claimed. Our own preedit updates keep the caret INSIDE the range.
+    fn OnEndEdit(
+        &self,
+        pic: Ref<ITfContext>,
+        ecreadonly: u32,
+        peditrecord: Ref<ITfEditRecord>,
+    ) -> Result<()> {
+        let selection_changed = peditrecord
+            .ok()
+            .ok()
+            // SAFETY: COM call on an interface obtained/validated above in the same function; out-params are locals; failures are handled, never unwrapped.
+            .and_then(|r| unsafe { r.GetSelectionStatus().ok() })
+            .map(|b| b.as_bool())
+            .unwrap_or(false);
+        if !selection_changed || !self.is_composing() {
+            return Ok(());
+        }
+        let Some(ctx) = pic.ok().ok().cloned() else {
+            return Ok(());
+        };
+        // SAFETY: COM call on an interface obtained/validated above in the same function; out-params are locals; failures are handled, never unwrapped.
+        let comp_range = self
+            .composition()
+            .and_then(|comp| unsafe { comp.GetRange().ok() });
+        let left = match comp_range {
+            Some(range) => self.selection_outside(&ctx, ecreadonly, &range),
+            None => false,
+        };
+        if left {
+            crate::alog!("selection left composition range: finalizing word");
+            // Bind first: the if-let scrutinee temporary would keep the Ref
+            // alive across request()'s borrow_mut() (edition-2021) ->
+            // BorrowMutError panic.
+            let last = self.last_ctx.borrow().clone();
+            if let Some(last) = last {
+                self.request(&last, SessionAction::Commit);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl TextService_Impl {
+    /// If the config app bumped `SettingsVersion`, re-read the registry
+    /// options and the user dict (a version counter, not a signal-event, so
+    /// EVERY host reloads).
+    fn refresh_settings_if_changed(&self) {
+        let ver = crate::settings::settings_version();
+        if ver == self.settings_ver.get() {
+            return;
+        }
+        crate::alog!("settings version {ver}: re-reading registry");
+        self.settings_ver.set(ver);
+        // The debug flag reloads with everything else so YES→NO goes quiet
+        // without a host restart (release gate #66).
+        crate::log::set_enabled(crate::settings::debug_logging());
+        self.latin_preedit
+            .set(crate::settings::load_latin_preedit());
+        let mut engine = self.engine.borrow_mut();
+        engine.options = crate::settings::load_engine_options();
+        // user.dict may have changed in the config GUI — reload the merged dict.
+        engine.with_autocorrect(crate::settings::load_autocorrect_dict());
+        drop(engine);
+        // The pill tracks TouchModePill at runtime (created/destroyed on
+        // this thread — the keystroke's thread IS the UI thread; #133
+        // Ruling C).
+        self.refresh_mode_pill();
+    }
+
+    /// #133 fix 3 (Ruling A=c): read the focused range's input scope
+    /// (every read is logged) and apply the password-only suppression.
+    /// Fail-open everywhere: unreadable scope, empty set, `IS_ENUMSTRING` —
+    /// none suppress.
+    fn input_scope_suppresses(&self, ctx: &ITfContext) -> bool {
+        crate::input_scope::read_focused(self.client_id.get(), ctx)
+            .as_deref()
+            .is_some_and(crate::input_scope::suppresses)
+    }
+
+    /// The per-key `pfEaten` decision, shared verbatim by `OnTestKeyDown`
+    /// and `OnKeyDown`. App shortcuts (Ctrl/Alt/Win) always pass through.
+    fn eat_key(&self, vk: u32, ch: char) -> BOOL {
+        // Fail-safes first (#133 fix 4): a host-disabled keyboard or a
+        // closed OPENCLOSE means the host wants no claims — claim nothing,
+        // fail-open. (The password input-scope suppression runs after this
+        // gate in process_key; it needs the focused context to decide.)
+        if self.keyboard_disabled.get() || !self.compartment_open.get() {
+            return BOOL(0);
+        }
+        if modifiers_pressed() {
+            return BOOL(0);
+        }
+        // Selection-owner rule: only when the host ACTUALLY integrated
+        // (SetIntegrationStyle promises to drive selection via the element's
+        // OnKeyDown) do we yield Up/Down/Enter/Esc — otherwise they would be
+        // ownerless.
+        if self.uiless_active.get() && self.integrated_style.get() {
+            match vk {
+                VK_UP | VK_DOWN | VK_ESCAPE | VK_RETURN => return BOOL(0),
+                _ => {}
+            }
+        }
+        // Session gate: per-thread activation outlives
+        // a session-default switch-out, and GetActiveProfile answers
+        // stale-ours after a programmatic switch — the thread's OWN HKL is
+        // ground truth for the keystroke at hand. Our en-US profile being
+        // session-active passes despite an English HKL (deliberate input
+        // method). Fail-open by design.
+        let hkl_bangla = crate::active::thread_layout_is_bangla();
+        let english_ours = crate::active::session_profile_is_english_avro();
+        let session_us = crate::active::gate_passes(
+            crate::active::we_are_session_active(),
+            hkl_bangla,
+            english_ours,
+        );
+        if session_us != self.was_session_us.get() {
+            crate::alog!(
+                "session-active gate: ours={} hkl_bangla={} en_avro={} (was={})",
+                session_us,
+                hkl_bangla,
+                english_ours,
+                self.was_session_us.get()
+            );
+            self.was_session_us.set(session_us);
+        }
+        if !session_us {
+            return BOOL(0);
+        }
+        // VK_PACKET (software keyboards / SendInput unicode): the char comes
+        // from the LPARAM scan field, not the VK — feed it to the engine gate
+        // so `is_key_needed`'s VK_PACKET arms can decide (engine.rs:763/788).
+        let ch = if vk == avro_keyboard_parser::engine::vk::VK_PACKET {
+            ch
+        } else {
+            vk_to_char(vk)
+        };
+        let needed = self
+            .engine
+            .borrow()
+            .is_key_needed(vk, ch, self.is_composing());
+        BOOL(needed as i32)
+    }
+
+    /// The shared composition sink (created lazily, kept for the service
+    /// lifetime — TSF AddRefs its own reference at StartComposition).
+    pub(crate) fn composition_sink(&self) -> ITfCompositionSink {
+        if let Some(sink) = self.composition_sink.borrow().as_ref() {
+            return sink.clone();
+        }
+        // Strong self-reference: the host may call `OnCompositionTerminated`
+        // after `Deactivate` released the service-side references — the sink
+        // pins the service itself for exactly its lifetime (an owned
+        // interface ref; AddRef at construction, release at sink drop).
+        let iface_ref: windows::core::InterfaceRef<'_, ITfTextInputProcessorEx> =
+            self.as_interface_ref();
+        let iface: ITfCompositionSink = CompositionSink {
+            svc: self as *const _,
+            keep_alive: iface_ref.to_owned(),
+        }
+        .into_object()
+        .into_interface();
+        *self.composition_sink.borrow_mut() = Some(iface.clone());
+        iface
+    }
+
+    /// T5: a candidate row was clicked — classic `ListClick` (:502-505):
+    /// select the picked candidate AND commit the word immediately. Two
+    /// sessions, serial ordering guarantees SelectIndex runs first (rewrites
+    /// the preedit + persists the choice), then Commit finalizes.
+    pub(crate) fn on_candidate_clicked(&self, idx: usize) {
+        let ctx = self.last_ctx.borrow().clone(); // bind first (see OnEndEdit)
+        if let Some(ctx) = ctx {
+            if self.engine.borrow().predicting() {
+                // A clicked prediction PICKS it (insert + chain) — there is
+                // no in-flight word to SelectIndex+Commit.
+                self.request(&ctx, SessionAction::PredictSelect(idx));
+                return;
+            }
+            self.request(&ctx, SessionAction::SelectIndex(idx));
+            self.request(&ctx, SessionAction::Commit);
+        }
+    }
+
+    /// Close the Predicting strip (Esc / any released key). Not a text
+    /// operation — no edit session; the refresh now finds no predicting
+    /// state and hides the window + ends any UILess element.
+    pub(crate) fn dismiss_predictions(&self) {
+        self.engine.borrow_mut().leave_predicting();
+        self.refresh_candidate_window();
+    }
+
+    /// Shared key processing (weasel `_ProcessKeyEvent` shape) — called from
+    /// both OnTestKeyDown and OnKeyDown. Returns the eaten decision, which
+    /// must be identical in both. Advances nothing outside an edit session;
+    /// per-key state (settings poll) is hoisted here so TestKeyDown-only
+    /// hosts (Illustrator/CUAS) behave like everyone else.
+    fn process_key(&self, pic: &Ref<'_, ITfContext>, vk: u32, lparam: isize) -> bool {
+        // VK_PACKET (software keyboards / SendInput unicode): the character
+        // rides in the LPARAM scan field — decode once, use it for both the
+        // eaten decision and the routing below (#133; weasel KeyEventSink
+        // reads the same field).
+        let packet_char = if vk == avro_keyboard_parser::engine::vk::VK_PACKET {
+            vk_packet_wchar(lparam)
+        } else {
+            '\0'
+        };
+        // Stamp the keystroke start (the settings poll is part of the
+        // per-keystroke cost); DoEditSession logs the total.
+        self.keystroke_t0.set(Some(std::time::Instant::now()));
+        // Poll the settings version once per keystroke so changed settings
+        // apply in every already-open app without a re-activation.
+        self.refresh_settings_if_changed();
+        let eaten = self.eat_key(vk, packet_char).as_bool();
+        // #133 fix 3 (Ruling A=c): a password-scope focused range suppresses
+        // composition — fail-safe wins over OPENCLOSE (this check runs only
+        // where the gate would claim a key; a closed compartment already
+        // passed nothing above). Every other scope fails open. The read also
+        // logs scopes + dwStaticFlags (Ruling B) as Phase-B baseline data.
+        let Some(ctx) = pic.ok().ok().map(|c| c.clone()) else {
+            return eaten; // no context to mutate — just the eaten decision
+        };
+        let eaten = if eaten && self.input_scope_suppresses(&ctx) {
+            crate::alog!("input scope: password scope suppresses (vk=0x{:02X})", vk);
+            false
+        } else {
+            eaten
+        };
+        // Read once — no engine borrow is held across the routing below.
+        let predicting = self.engine.borrow().predicting();
+        crate::alog!(
+            "process_key vk=0x{:02X} eaten={} composing={} predicting={}",
+            vk,
+            eaten,
+            self.is_composing(),
+            predicting
+        );
+        if eaten {
+            // Any in-app keystroke supersedes an assistive-tech pending
+            // selection (the Enter/Space commit in the non-eaten branch is
+            // the only consumer — see below).
+            if self.take_uia_pending().is_some() {
+                crate::alog!("a11y: UIA pending selection superseded by key");
+            }
+            if vk == VK_BACK {
+                self.request(&ctx, SessionAction::Backspace);
+            } else if vk == VK_UP {
+                // Candidate navigation keys — claimed by eat_key only while
+                // the engine reports a selectable list (classic :1050-1081).
+                self.request(&ctx, SessionAction::SelectPrev);
+            } else if vk == VK_DOWN || vk == VK_TAB {
+                self.request(&ctx, SessionAction::SelectNext);
+            } else if vk == VK_PRIOR || vk == VK_NEXT {
+                // Page through long candidate lists (the window shows at
+                // most `visible_row_count` rows).
+                self.request(
+                    &ctx,
+                    if vk == VK_PRIOR {
+                        SessionAction::SelectPagePrev
+                    } else {
+                        SessionAction::SelectPageNext
+                    },
+                );
+            } else if vk == VK_ESCAPE {
+                if predicting {
+                    // Esc DISMISSES the prediction strip — there is no
+                    // in-flight word to commit-and-stay.
+                    self.dismiss_predictions();
+                } else {
+                    // Commit-and-stay: the word remains, the buffer resets
+                    // (classic VK_ESCAPE :1105-1113).
+                    self.request(&ctx, SessionAction::Commit);
+                }
+            } else if predicting && vk == VK_RETURN {
+                // Enter inserts the SELECTED prediction (default row 1;
+                // arrows move it). Digits TYPE — see the Char arm below.
+                let idx = self.engine.borrow().selected_index().unwrap_or(0);
+                self.request(&ctx, SessionAction::PredictSelect(idx));
+            } else if !swallow_key(vk) {
+                if predicting {
+                    // A word-STARTER key dismisses the strip so it opens the
+                    // next word's composition instead of leaking through the
+                    // base layout as Latin. Digits included: literal digits
+                    // must type (classic top-row digit → Bangla numeral in a
+                    // fresh word).
+                    self.dismiss_predictions();
+                }
+                // Claimed-but-unmapped keys (VK_INSERT 0x2D, VK_SEPARATOR
+                // 0x6C) are swallowed by Avro; vk_to_char yields '\0' —
+                // eaten, but no edit session so a literal NUL is never
+                // inserted.
+                //
+                // VK_DECIMAL (0x6E): classic feeds the TWO-char ".`" —
+                // `AddStr('.`')` (clsE2BCharBased.pas:493-495) — which
+                // Dot() collapses to a literal PERIOD, unlike the OEM '.'
+                // key whose lone '.' gives a dāri. Route it through
+                // translate_seq like the PipeToDot `|` key (audit #118, F-1;
+                // `vk_to_char` still maps it to '.' for the key gate).
+                if vk == avro_keyboard_parser::engine::vk::VK_DECIMAL {
+                    self.request(&ctx, SessionAction::CharSeq(".`"));
+                } else if vk == avro_keyboard_parser::engine::vk::VK_PACKET {
+                    // Software-injected text: the decoded char routes where a
+                    // typed key's char would — same composition pipeline
+                    // (#133). vk_to_char(0xE7) is '\0', so this arm is the
+                    // only path that gives the packet its character.
+                    if packet_char != '\0' {
+                        self.request(&ctx, SessionAction::Char(packet_char));
+                    }
+                } else {
+                    let ch = vk_to_char(vk);
+                    self.request(&ctx, SessionAction::Char(ch));
+                }
+            }
+            true
+        } else {
+            // Non-eaten key while composing ends the word — space, enter,
+            // punctuation — BEFORE the key reaches the app (the Illustrator
+            // path: CUAS never delivers OnKeyDown for keys we don't eat, so
+            // the finalize must happen here). Bare modifiers don't end the
+            // word; the key passes through (pfEaten = 0). #179 ruling
+            // (2026-11-20): this includes Ctrl/Alt/Win-modified app
+            // shortcuts — "finish the word, then copy" — a deliberate
+            // divergence from classic's ride-through (clsE2BCharBased.pas
+            // :1384-1390); exempting them is a future deliberate change.
+            match non_eaten_key_action(
+                self.is_composing(),
+                predicting,
+                vk,
+                self.uiless_active.get(),
+                self.integrated_style.get(),
+            ) {
+                NonEatenAction::CommitBeforePassThrough => {
+                    // An assistive-tech Select + Enter/Space commits the
+                    // chosen row (SelectIndex is OOB-safe — stale indices
+                    // no-op). Serial sessions: select runs first.
+                    if let Some(idx) = self.take_uia_pending() {
+                        self.request(&ctx, SessionAction::SelectIndex(idx));
+                    }
+                    self.request(&ctx, SessionAction::Commit);
+                }
+                NonEatenAction::DismissPredictions => {
+                    // Any released key while Predicting dismisses the strip
+                    // FIRST — the next letter then starts a fresh composition
+                    // normally, and space/enter stay the app's.
+                    self.dismiss_predictions();
+                }
+                NonEatenAction::ElementOwns
+                | NonEatenAction::BareModifierPassThrough
+                | NonEatenAction::PassThrough => {}
+            }
+            false
+        }
+    }
+
+    /// Focus loss mid-word: finalize (commit) through the last session
+    /// context — Avro semantics keep the typed text; never lose the word.
+    fn finalize_word_on_focus_loss(&self, why: &str) {
+        if !self.is_composing() {
+            return;
+        }
+        let ctx = self.last_ctx.borrow().clone(); // bind first (see OnEndEdit)
+        if let Some(ctx) = ctx {
+            crate::alog!("{}: committing word", why);
+            self.request(&ctx, SessionAction::Commit);
+        } else {
+            // No context to finalize through - drop all word state. If a
+            // composition is still open the host will terminate it (the
+            // sink resets again, harmlessly).
+            self.engine.borrow_mut().reset();
+            self.composition.borrow_mut().take();
+            // Never leave a UILess element (or the key yield it implies)
+            // outliving the word.
+            self.end_uiless_element();
+            crate::alog!("{}: no context, word state dropped", why);
+        }
+    }
+
+    /// weasel `_InitTextEditSink`: advise `ITfTextEditSink` on the top
+    /// context of `dim` (unadvising any previous). `None` just unadvises.
+    /// Same shape as `advise_text_layout_sink`: unadvise-then-advise, each
+    /// sink keeping its own ctx/cookie pair.
+    fn init_text_edit_sink(&self, dim: Option<&ITfDocumentMgr>) {
+        self.unadvise_text_edit_sink();
+        let Some(dim) = dim else { return };
+        // SAFETY: COM call on an interface obtained/validated above in the same function; out-params are locals; failures are handled, never unwrapped.
+        unsafe {
+            let Ok(top) = dim.GetTop() else { return };
+            let Ok(source) = top.cast::<ITfSource>() else {
+                return;
+            };
+            if let Ok(cookie) = source.AdviseSink(&ITfTextEditSink::IID, self.as_interface_ref()) {
+                self.text_edit_sink_cookie.set(cookie);
+                *self.text_edit_sink_ctx.borrow_mut() = Some(top);
+            }
+        }
+    }
+
+    /// Idempotent: unadvise the text-edit sink from the remembered context.
+    /// #197 symmetry fix: mirrors `unadvise_text_layout_sink` — Deactivate
+    /// previously released only the layout sink, leaving the text-edit sink
+    /// advised on a context that can outlive the activation. Safe to call
+    /// repeatedly (focus loss may already have unadvised before Deactivate):
+    /// the context is taken first, so a second call finds `None` and no-ops.
+    fn unadvise_text_edit_sink(&self) {
+        let old = self.text_edit_sink_ctx.borrow_mut().take();
+        if let Some(old_ctx) = old {
+            // SAFETY: unadvise with the cookie returned by the matching AdviseSink earlier in this object's lifetime.
+            unsafe {
+                if let Ok(source) = old_ctx.cast::<ITfSource>() {
+                    let _ = source.UnadviseSink(self.text_edit_sink_cookie.get());
+                }
+            }
+            self.text_edit_sink_cookie.set(u32::MAX);
+        }
+    }
+
+    /// Mirror of `init_text_edit_sink` for `ITfTextLayoutSink`: advise on the
+    /// focused document's top context (unadvising any previous first); `None`
+    /// just unadvises. Kept separate so each sink has its own ctx/cookie.
+    fn advise_text_layout_sink(&self, dim: Option<&ITfDocumentMgr>) {
+        self.unadvise_text_layout_sink();
+        let Some(dim) = dim else { return };
+        // SAFETY: COM call on an interface obtained/validated above in the same function; out-params are locals; failures are handled, never unwrapped.
+        unsafe {
+            let Ok(top) = dim.GetTop() else { return };
+            let Ok(source) = top.cast::<ITfSource>() else {
+                return;
+            };
+            if let Ok(cookie) = source.AdviseSink(&ITfTextLayoutSink::IID, self.as_interface_ref())
+            {
+                self.text_layout_sink_cookie.set(cookie);
+                *self.text_layout_sink_ctx.borrow_mut() = Some(top);
+            }
+        }
+    }
+
+    /// Idempotent: unadvise the layout sink from the remembered context. Safe
+    /// to call repeatedly (focus loss may fire on more than one sink path).
+    fn unadvise_text_layout_sink(&self) {
+        let old = self.text_layout_sink_ctx.borrow_mut().take();
+        if let Some(old_ctx) = old {
+            // SAFETY: unadvise with the cookie returned by the matching AdviseSink earlier in this object's lifetime.
+            unsafe {
+                if let Ok(source) = old_ctx.cast::<ITfSource>() {
+                    let _ = source.UnadviseSink(self.text_layout_sink_cookie.get());
+                }
+            }
+            self.text_layout_sink_cookie.set(u32::MAX);
+        }
+    }
+
+    /// weasel `IsRangeCovered` inverted: TRUE when the current selection
+    /// sits OUTSIDE `comp_range` (comp.start <= sel.start AND comp.end >=
+    /// sel.end is the covered case).
+    pub(crate) fn selection_outside(
+        &self,
+        ctx: &ITfContext,
+        ec: u32,
+        comp_range: &ITfRange,
+    ) -> bool {
+        // SAFETY: GetSelection on the live context with edit cookie `ec` (an active session's document lock keeps it valid); out-arrays are locals.
+        unsafe {
+            let mut sel = [TF_SELECTION::default(); 1];
+            let mut fetched = 0u32;
+            if ctx
+                .GetSelection(ec, TF_DEFAULT_SELECTION, &mut sel, &mut fetched)
+                .is_err()
+                || fetched != 1
+            {
+                return false; // can't tell — assume inside (conservative)
+            }
+            let Some(sel_range) = (*sel[0].range).clone() else {
+                return false;
+            };
+            let Ok(start_cmp) = comp_range.CompareStart(ec, &sel_range, TF_ANCHOR_START) else {
+                return false;
+            };
+            let Ok(end_cmp) = comp_range.CompareEnd(ec, &sel_range, TF_ANCHOR_END) else {
+                return false;
+            };
+            !(start_cmp <= 0 && end_cmp >= 0)
+        }
+    }
+
+    /// Host cancelled our composition (focus switch, app override) — the
+    /// external-abort boundary. Our OWN commit/cancel paths take() the
+    /// composition BEFORE EndComposition (weasel ownership-drop), so a
+    /// synchronous sink fire from our own end sees an empty cell and no-ops;
+    /// a Some here means a genuine external termination.
+    pub(crate) fn on_composition_terminated(&self) {
+        if self.composition.borrow_mut().take().is_some() {
+            self.engine.borrow_mut().reset();
+            self.clear_caret_anchor();
+            // Refresh now that the engine is empty: the refresh hides the
+            // window + ends any UILess element (otherwise dead state
+            // lingers — arrows pass through, ESC does nothing).
+            self.refresh_candidate_window();
+            crate::alog!("composition terminated by host; engine reset");
+        }
+    }
+
+    /// Pure gate for the layout sink: only a genuine layout CHANGE while a
+    /// word is in flight triggers a re-anchor. Factored out so the decision is
+    /// testable without live TSF.
+    fn layout_change_needs_reanchor(lcode: TfLayoutCode, composing: bool) -> bool {
+        lcode.0 == TF_LC_CHANGE.0 && composing
+    }
+
+    /// Re-anchor through a read-only edit session so `GetTextExt` gets a real
+    /// edit cookie (a layout callback has none — `ec = 0` would fail the
+    /// document lock and silently no-op). Best-effort: a refused synchronous
+    /// lock leaves the previous anchor untouched, and there is deliberately
+    /// NO async retry (read-only observation, same fail-open deviation as the
+    /// input-scope read in AGENTS.md § session-gate).
+    fn reanchor_from_layout(&self, ctx: &ITfContext) {
+        let iface_ref: windows::core::InterfaceRef<'_, ITfTextInputProcessorEx> =
+            self.as_interface_ref();
+        let session: ITfEditSession = crate::edit_session::LayoutAnchorSession::new(
+            self as *const _,
+            iface_ref.to_owned(),
+            ctx.clone(),
+        )
+        .into_object()
+        .into_interface();
+        // SAFETY: read-only session request on the live context with the real
+        // TfClientId from Activate and explicit TF_ES_READ|TF_ES_SYNC; a Cell
+        // read cannot span the COM call (AGENTS panic-safety rule).
+        let client = self.client_id.get();
+        if let Err(e) = unsafe { ctx.RequestEditSession(client, &session, TF_ES_READ | TF_ES_SYNC) }
+        {
+            crate::alog!(
+                "layout reanchor: edit session refused hr={:?} — fail open",
+                e.code()
+            );
+        }
+    }
+
+    /// Capture the TSF-authoritative caret line box (screen coordinates via
+    /// `GetTextExt`, inside the session that just moved it) — the primary
+    /// positioning source. While a composition is open the anchor is the
+    /// FULL composition range's box: a collapsed-caret x JITTERS during
+    /// Bengali composition (cluster reordering) — word-start anchoring is
+    /// stable. A failed capture never downgrades a good anchor mid-word.
+    pub(crate) fn capture_caret_anchor(&self, ctx: &ITfContext, ec: u32) {
+        // SAFETY: COM call on an interface obtained/validated above in the same function; out-params are locals; failures are handled, never unwrapped.
+        let anchor = unsafe {
+            (|| -> Option<RECT> {
+                let range: ITfRange = match self.composition.borrow().as_ref() {
+                    Some(comp) => comp.GetRange().ok()?,
+                    None => {
+                        let mut sel = [TF_SELECTION::default()];
+                        let mut fetched = 0u32;
+                        ctx.GetSelection(ec, TF_DEFAULT_SELECTION, &mut sel, &mut fetched)
+                            .ok()?;
+                        if fetched == 0 {
+                            return None;
+                        }
+                        let range = (*sel[0].range).clone()?;
+                        range.Collapse(ec, TF_ANCHOR_END).ok()?;
+                        range
+                    }
+                };
+                let view = ctx.GetActiveView().ok()?;
+                let mut rc = RECT::default();
+                let mut clipped = BOOL(0);
+                view.GetTextExt(ec, &range, &mut rc, &mut clipped).ok()?;
+                // GetTextExt returns SCREEN coordinates (documented) — do
+                // NOT map client->screen via GetWnd (shifts anchors by the
+                // host window origin). A collapsed caret range is zero-WIDTH
+                // by definition: only a missing HEIGHT (or an all-origin box)
+                // means "host doesn't know".
+                if rc.bottom - rc.top <= 0 || (rc.left == 0 && rc.top == 0 && rc.right == 0) {
+                    return None;
+                }
+                Some(rc)
+            })()
+        };
+        if anchor.is_some() {
+            *self.caret_anchor.borrow_mut() = anchor.map(|rc| (rc.left, rc.top, rc.bottom));
+        }
+        crate::alog!(
+            "caret anchor [{}] (GetTextExt): {:?}",
+            host_exe_for_log(),
+            self.caret_anchor.borrow().map(|a| a.0)
+        );
+    }
+
+    /// Drop the anchor (word ended) so the next word re-anchors instead of
+    /// reusing the previous word's line.
+    pub(crate) fn clear_caret_anchor(&self) {
+        *self.caret_anchor.borrow_mut() = None;
+    }
+
+    /// The registered TfClientId, for read-only edit-session requests made
+    /// from the reconversion function object (same apartment as the service).
+    pub(crate) fn client_id(&self) -> u32 {
+        self.client_id.get()
+    }
+
+    /// The focused document (UILess `GetDocumentMgr` answer).
+    pub(crate) fn last_document_mgr(&self) -> Option<ITfDocumentMgr> {
+        self.last_dim.borrow().clone()
+    }
+
+    /// Begin the UILess element for this word (weasel `StartUI` / DIME
+    /// semantics — NOTE THE POLARITY): `pbShow == TRUE` → host says show
+    /// your OWN window (the default non-UILess answer, e.g. Notepad) — end
+    /// the element and use ours (returns false). `pbShow == FALSE` → UILess
+    /// host (search box) draws from the element data (returns true; our
+    /// window stays hidden).
+    fn begin_uiless_element(&self) -> bool {
+        let Some(mgr) = self.ui_mgr.borrow().clone() else {
+            return false;
+        };
+        // Strong self-reference: keeps `svc` valid for exactly the element's
+        // lifetime, even if the host holds the ELEMENT past our own handle.
+        // (QI for IUnknown on a live object cannot fail; treat failure as
+        // "no UILess this word".)
+        let Some(strong) = (|| {
+            let iface: windows::core::InterfaceRef<'_, ITfTextInputProcessorEx> =
+                self.as_interface_ref();
+            Some::<windows::core::IUnknown>(iface.to_owned().cast().ok()?)
+        })() else {
+            return false;
+        };
+        let element = crate::ui_element::CandidateUIElement::new(self as *const _, strong);
+        let handle = crate::ui_element::CandidateUIElementHandle::new(element);
+        // SAFETY: BeginUIElement with our own live element interface; show/id are local out-values, failure returns false (never unwrapped).
+        unsafe {
+            let mut show = BOOL(0);
+            let mut id = 0u32;
+            if let Err(e) = mgr.BeginUIElement(&handle.interface(), &mut show, &mut id) {
+                crate::alog!(
+                    "uiless: BeginUIElement FAILED in [{}] hr={:?}",
+                    host_exe_for_log(),
+                    e.code()
+                );
+                return false;
+            }
+            crate::alog!(
+                "uiless: BeginUIElement in [{}] -> id={id} show={}",
+                host_exe_for_log(),
+                show.as_bool()
+            );
+            if show.as_bool() {
+                let _ = mgr.EndUIElement(id);
+                false
+            } else {
+                *self.uielement.borrow_mut() = Some(handle);
+                self.uielement_id.set(id);
+                self.uiless_active.set(true);
+                crate::alog!("UILess element begun (host-drawn), id={id}");
+                true
+            }
+        }
+    }
+
+    /// Push the current engine state to the host-drawn candidate list.
+    fn update_uiless_element(&self) {
+        if !self.uiless_active.get() {
+            return;
+        }
+        let mgr = self.ui_mgr.borrow().clone(); // bind first (hygiene: no Ref across COM)
+        if let Some(mgr) = mgr {
+            // SAFETY: UpdateUIElement on the cached live ITfUIElementMgr with the id this service obtained at BeginUIElement.
+            unsafe {
+                let id = self.uielement_id.get();
+                let r = mgr.UpdateUIElement(id);
+                crate::alog!("uiless: UpdateUIElement id={id} ok={}", r.is_ok());
+            }
+        }
+    }
+
+    /// End the UILess element (word done / hide / deactivate).
+    fn end_uiless_element(&self) {
+        if !self.uiless_active.replace(false) {
+            return;
+        }
+        let mgr = self.ui_mgr.borrow().clone(); // bind first (hygiene: no Ref across COM)
+        if let Some(mgr) = mgr {
+            // SAFETY: EndUIElement with the id this service obtained at BeginUIElement; best-effort by design.
+            unsafe {
+                let _ = mgr.EndUIElement(self.uielement_id.get());
+            }
+        }
+        self.uielement.borrow_mut().take();
+        self.integrated_style.set(false);
+        crate::alog!("UILess element ended");
+    }
+
+    /// UILess `SetSelection` (host candidate clicked): route through the
+    /// same session path as our own window's clicks.
+    pub(crate) fn on_candidate_clicked_uiless(&self, idx: usize) {
+        self.on_candidate_clicked(idx);
+    }
+
+    /// Armed by the element's SetIntegrationStyle (see the field).
+    pub(crate) fn set_integrated_style(&self, on: bool) {
+        self.integrated_style.set(on);
+    }
+
+    /// Touch-keyboard rect accessors for the InputPane handler
+    /// (candidate_window.rs) and candidate placement.
+    pub(crate) fn set_tkb_rect(&self, r: Option<RECT>) {
+        *self.tkb_rect.borrow_mut() = r;
+    }
+
+    pub(crate) fn tkb_rect(&self) -> Option<RECT> {
+        *self.tkb_rect.borrow()
+    }
+
+    /// Record an assistive-tech selection wish (UIA thread-safe by
+    /// construction — atomic store only, no sessions, no borrows).
+    pub(crate) fn request_uia_select(&self, idx: usize) {
+        self.uia_pending_select
+            .store(idx, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Take-and-clear the pending selection (UI thread only).
+    fn take_uia_pending(&self) -> Option<usize> {
+        let idx = self
+            .uia_pending_select
+            .swap(usize::MAX, std::sync::atomic::Ordering::Relaxed);
+        (idx != usize::MAX).then_some(idx)
+    }
+
+    /// Current open/closed answer for the language-bar icon.
+    pub(crate) fn is_compartment_open(&self) -> bool {
+        self.compartment_open.get()
+    }
+
+    /// The DISABLED compartment changed at runtime: read the value (None =
+    /// unset) and apply the flip.
+    fn on_keyboard_disabled_compartment_change(&self) -> Result<()> {
+        let comp = self.kb_disabled.borrow().clone(); // bind first (hygiene)
+        let Some(comp) = comp else {
+            return Ok(());
+        };
+        // SAFETY: COM call on an interface obtained/validated above in the same function; out-params are locals; failures are handled, never unwrapped.
+        let v = unsafe { comp.GetValue() }
+            .ok()
+            .as_ref()
+            .and_then(variant_i32);
+        self.on_keyboard_disabled_change(v);
+        Ok(())
+    }
+
+    /// The runtime KEYBOARD_DISABLED flip (#133 fix 4): a nonzero value
+    /// means the host wants NO keyboard input (password/secure surfaces) —
+    /// end any in-flight composition (Avro keeps the word) and suppress
+    /// further keys until re-enabled. No notify toast: the host that
+    /// disabled the keyboard owns the messaging.
+    fn on_keyboard_disabled_change(&self, value: Option<i32>) {
+        let disabled = value.unwrap_or(0) != 0;
+        if disabled == self.keyboard_disabled.get() {
+            return; // no flip — never re-finalize or log-spam
+        }
+        self.keyboard_disabled.set(disabled);
+        crate::alog!(
+            "keyboard disabled compartment: {}",
+            if disabled { "set" } else { "cleared" }
+        );
+        if disabled {
+            // Same treatment as an OPENCLOSE close: finalize (never lose
+            // the word); the eat_key gate below suppresses the rest.
+            self.finalize_word_on_focus_loss("keyboard disabled");
+        }
+    }
+
+    /// Current KEYBOARD_DISABLED answer (diagnostics + tests).
+    fn keyboard_disabled(&self) -> bool {
+        self.keyboard_disabled.get()
+    }
+
+    /// Flip the OPENCLOSE compartment (language-bar click). The OnChange
+    /// sink updates the cell + refreshes the icon on success.
+    pub(crate) fn toggle_openclose(&self) {
+        let comp = self.openclose.borrow().clone(); // bind first (hygiene)
+        let Some(comp) = comp else {
+            // No compartment (shouldn't happen): flip the cell directly.
+            let open = !self.compartment_open.get();
+            self.compartment_open.set(open);
+            crate::settings::publish_mode_open(open);
+            return;
+        };
+        let open = !self.compartment_open.get();
+        let var = windows::Win32::System::Variant::VARIANT::from(if open { 1i32 } else { 0i32 });
+        // SAFETY: COM call on an interface obtained/validated above in the same function; out-params are locals; failures are handled, never unwrapped.
+        unsafe {
+            let _ = comp.SetValue(0, &var);
+        }
+    }
+
+    /// Re-query icon/tooltip/status after a compartment change.
+    pub(crate) fn refresh_langbar_icon(&self) {
+        // Bind-before-call hygiene: clone the handle under the borrow and
+        // let the borrow end BEFORE the COM call below (the bar may
+        // synchronously re-enter our button inside OnUpdate).
+        let handle = self.langbar_button.borrow().clone();
+        if let Some(handle) = handle.as_ref() {
+            handle.refresh();
+        }
+    }
+
+    /// #133 Ruling C (option 1): create/destroy the floating mode pill per
+    /// the TouchModePill setting and the thread's Bangla-profile answer.
+    /// Visible whenever the TIP is active on a Bangla profile — not only
+    /// mid-composition. Runs at Activate, on settings reload, and (via
+    /// idempotence) is safe on any compartment change; UI thread in all
+    /// three.
+    fn refresh_mode_pill(&self) {
+        let enabled = crate::settings::load_touch_pill_enabled();
+        let bangla = crate::active::thread_layout_is_bangla();
+        if !enabled || !bangla {
+            if let Some(pill) = self.mode_pill.borrow_mut().take() {
+                pill.destroy();
+                crate::alog!("mode pill: destroyed");
+            }
+            return;
+        }
+        if self.mode_pill.borrow().is_none() {
+            let Some(pill) = crate::candidate_window::ModePill::create(self as *const _) else {
+                return;
+            };
+            *self.mode_pill.borrow_mut() = Some(pill);
+            crate::alog!("mode pill: created");
+        }
+        // S1: every refresh re-evaluates visibility — the pill shows ONLY
+        // while this thread owns the foreground. Two Bangla-profile apps
+        // each keep their own pill object, but only the foreground thread's
+        // is on screen (the QA S1 finding: pills were per-TIP-thread and
+        // always visible).
+        self.sync_mode_pill_visibility();
+    }
+
+    /// S1: apply the foreground rule to this thread's pill (`pill_visible` —
+    /// the badge's foreground matching mirrored). Clicks still toggle only
+    /// this thread's compartment, but per-thread visibility makes the
+    /// visible pill BE the foreground thread's pill. Runs on the TIP thread
+    /// in every path (refresh, OnSetFocus, the foreground WinEvent hook).
+    pub(crate) fn sync_mode_pill_visibility(&self) {
+        let Some(pill) = *self.mode_pill.borrow() else {
+            return; // ModePill is Copy — the borrow ends before any Win32 call
+        };
+        // SAFETY: pointerless Win32 thread/state query; nothing to violate.
+        let self_tid = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+        let (fg_tid, fg_pid) = crate::candidate_window::foreground_owner();
+        if crate::candidate_window::pill_visible(self_tid, std::process::id(), fg_tid, fg_pid) {
+            pill.show_near_foreground();
+        } else {
+            pill.hide();
+        }
+    }
+
+    /// Apply our display attribute to the composition range so hosts style
+    /// the preedit (thin solid underline, host-default colors). Best-effort:
+    /// any failure leaves the host's default rendering (today's behavior).
+    /// Same atom shape as the `GUID_PROP_LANGID` code in edit_session.rs.
+    pub(crate) fn apply_display_attribute(&self, ctx: &ITfContext, ec: u32, range: &ITfRange) {
+        let catmgr = self.category_mgr.borrow().clone(); // bind first (hygiene)
+        let Some(catmgr) = catmgr else {
+            return;
+        };
+        // SAFETY: COM call on an interface obtained/validated above in the same function; out-params are locals; failures are handled, never unwrapped.
+        let Ok(prop) = (unsafe { ctx.GetProperty(&GUID_PROP_ATTRIBUTE) }) else {
+            return;
+        };
+        let Ok(atom) =
+            // SAFETY: COM call on an interface obtained/validated above in the same function; out-params are locals; failures are handled, never unwrapped.
+            (unsafe { catmgr.RegisterGUID(&crate::display_attr::DISPLAYATTR_INPUT) })
+        else {
+            return;
+        };
+        let var = windows::Win32::System::Variant::VARIANT::from(atom as i32);
+        // SAFETY: COM call on an interface obtained/validated above in the same function; out-params are locals; failures are handled, never unwrapped.
+        unsafe {
+            let _ = prop.SetValue(ec, range, &var);
+        }
+    }
+
+    /// UILess `Finalize`/`Abort`: commit the word (Avro keeps the word).
+    pub(crate) fn finalize_uiless(&self, _commit: bool) {
+        // While Predicting the element's Enter picks the selected row
+        // (chained) — there is no in-flight word to finalize.
+        let picked = {
+            let engine = self.engine.borrow();
+            engine
+                .predicting()
+                .then(|| engine.selected_index().unwrap_or(0))
+        };
+        if let Some(idx) = picked {
+            let ctx = self.last_ctx.borrow().clone();
+            if let Some(ctx) = ctx {
+                self.request(&ctx, SessionAction::PredictSelect(idx));
+            }
+            return;
+        }
+        let ctx = self.last_ctx.borrow().clone(); // bind first (see OnEndEdit)
+        if let Some(ctx) = ctx {
+            self.request(&ctx, SessionAction::Commit);
+        }
+    }
+
+    /// Integration-style element key handling — the HOST's candidate list
+    /// owns Up/Down/Enter/Esc while it is active (the key sink must not
+    /// also claim them or selection double-steps). The element methods run
+    /// in the host callback context — the same TSF-safe shape as the key
+    /// sink itself (no unwraps, no borrow across the call).
+    pub(crate) fn uiless_navigate(&self, next: bool) {
+        let Some(ctx) = self.last_ctx.borrow().clone() else {
+            return;
+        };
+        self.request(
+            &ctx,
+            if next {
+                SessionAction::SelectNext
+            } else {
+                SessionAction::SelectPrev
+            },
+        );
+    }
+
+    pub(crate) fn uiless_commit(&self) {
+        let Some(ctx) = self.last_ctx.borrow().clone() else {
+            return;
+        };
+        self.request(&ctx, SessionAction::Commit);
+        // Word ended: mirror the hide/element-end the key path gets from
+        // its post-commit refresh.
+        self.refresh_candidate_window();
+    }
+
+    /// The popup owner follows the MS rule: the active view's document
+    /// window (`ITfContextView::GetWnd`, promoted to its top-level ancestor
+    /// — an owner must be top-level), the thread focus window as fallback,
+    /// the foreground window last (an MDI child view can make GetWnd
+    /// non-root, where fg is the more correct owner). No RefCell borrow is
+    /// held across the COM calls.
+    fn popup_owner(&self) -> HWND {
+        // SAFETY: COM call on an interface obtained/validated above in the same function; out-params are locals; failures are handled, never unwrapped.
+        unsafe {
+            let ctx = self.last_ctx.borrow().clone();
+            if let Some(ctx) = ctx {
+                if let Ok(view) = ctx.GetActiveView() {
+                    if let Ok(wnd) = view.GetWnd() {
+                        if !wnd.0.is_null() {
+                            let root = GetAncestor(wnd, GA_ROOT);
+                            return if root.0.is_null() { wnd } else { root };
+                        }
+                    }
+                }
+            }
+            let focus = GetFocus();
+            if !focus.0.is_null() {
+                return focus;
+            }
+            GetForegroundWindow()
+        }
+    }
+
+    pub(crate) fn refresh_candidate_window(&self) {
+        let window_ref = self.candidate_window.borrow();
+        let engine = self.engine.borrow();
+        let composing = !engine.buffer().is_empty();
+        // The Predicting state shares the same window/UILess machinery; not
+        // gated on show_prev_window — `Predict` is its own switch.
+        let predicting = engine.predicting();
+        if (composing && engine.options.show_prev_window) || predicting {
+            // New word (empty -> composing): restart the visible page at the
+            // top; mid-word keeps the view so paging/arrows stay coherent.
+            let new_word = !self.word_active.replace(true);
+            if self.uiless_active.get() {
+                drop(engine);
+                drop(window_ref);
+                self.update_uiless_element();
+                return;
+            }
+            let Some(window) = window_ref.as_ref() else {
+                return;
+            };
+            if new_word {
+                window.reset_view();
+            }
+            // Caption row: the English buffer (classic lblPreview) in
+            // Bangla-preedit hosts. Latin-preedit hosts pass None — the
+            // inline preedit already shows the typed Latin; the selected
+            // candidate row shows the Bangla.
+            let caption: Option<&str> = if predicting || self.latin_preedit() {
+                None
+            } else {
+                Some(engine.buffer())
+            };
+            window.update(
+                engine.last_candidates(),
+                engine.selected_index(),
+                caption,
+                predicting,
+            );
+            let follow = engine.options.follow_caret;
+            drop(engine);
+            if follow || !window.is_visible() {
+                // First show of a word: offer UILess; if the host takes over,
+                // our window never appears.
+                if !window.is_visible() && self.begin_uiless_element() {
+                    drop(window_ref);
+                    self.update_uiless_element();
+                    return;
+                }
+                let anchor = *self.caret_anchor.borrow();
+                // Own the popup to the host's top-level window (popup_owner:
+                // GetWnd top-level ancestor → GetFocus → foreground; desktop
+                // only when all three fail).
+                let owner = self.popup_owner();
+                window.set_owner(owner);
+                window.show_at(anchor);
+                // #133 Ruling C: the pill rides next to the strip (a no-op
+                // when the strip didn't move; never reached in UILess hosts
+                // — they return above).
+                let pill = *self.mode_pill.borrow();
+                if let Some(pill) = pill {
+                    pill.anchor_next_to(window.hwnd());
+                }
+            }
+        } else {
+            drop(engine);
+            self.word_active.set(false);
+            self.end_uiless_element();
+            if let Some(window) = window_ref.as_ref() {
+                window.hide();
+            }
+        }
+    }
+
+    /// Request an edit session — sakura discipline, see
+    /// [`crate::edit_session::request_with_sync_fallback`]. TSF runs
+    /// sessions serially, so ordering stays consistent for Ran and Queued
+    /// outcomes.
+    pub(crate) fn request(&self, ctx: &ITfContext, action: SessionAction) {
+        *self.last_ctx.borrow_mut() = Some(ctx.clone());
+        let action_dbg = format!("{:?}", action);
+        let ran = Rc::new(Cell::new(false));
+        // Pin the service for the session's lifetime: a queued (TF_ES_ASYNC)
+        // session can run after Deactivate released the service-side refs —
+        // the session's owned interface ref then holds the only live
+        // reference (an owned interface ref; AddRef here, release at drop).
+        let iface_ref: windows::core::InterfaceRef<'_, ITfTextInputProcessorEx> =
+            self.as_interface_ref();
+        let session = EditSession::new(
+            self as *const _,
+            iface_ref.to_owned(),
+            ctx.clone(),
+            action,
+            ran.clone(),
+        )
+        .into_object()
+        .into_interface::<ITfEditSession>();
+        let client = self.client_id.get();
+        let rctx = ctx.clone();
+        let state = crate::edit_session::request_with_sync_fallback(
+            // SAFETY: session request on the live context with explicit TF_ES_SYNC/ASYNC flags; no RefCell borrow spans the call (AGENTS panic-safety rule), and the callback advances the engine only when it actually runs.
+            |flags| unsafe {
+                rctx.RequestEditSession(client, &session, flags)
+                    .and_then(|hr| {
+                        if hr.is_ok() {
+                            Ok(())
+                        } else {
+                            Err(windows::core::Error::from_hresult(hr))
+                        }
+                    })
+            },
+            || ran.get(),
+        );
+        crate::alog!(
+            "request {} -> {:?}",
+            action_dbg,
+            state.map_err(|e| e.code())
+        );
+    }
+}
+
+/// Virtual-key codes used by the shell (superset of the engine's `vk` module).
+const VK_BACK: u32 = 0x08;
+const VK_TAB: u32 = 0x09;
+const VK_ESCAPE: u32 = 0x1B;
+const VK_RETURN: u32 = 0x0D;
+const VK_PRIOR: u32 = 0x21;
+const VK_NEXT: u32 = 0x22;
+const VK_UP: u32 = 0x26;
+const VK_DOWN: u32 = 0x28;
+
+#[cfg(test)]
+thread_local! {
+    /// #179 test seam (see `modifiers_pressed`): Some(true) = a modifier
+    /// is held, Some(false) = none held, None = read the real state.
+    static MODIFIERS_HELD_OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+/// True if a modifier (Ctrl/Alt/Win) is currently held — those combos are app
+/// shortcuts and must never be eaten.
+fn modifiers_pressed() -> bool {
+    // #179 test seam: unit tests cannot seed the thread keyboard state
+    // (GetKeyState reads real synchronized input; SendInput would mutate
+    // global desktop state). Tests force the answer instead. Compiled out
+    // of non-test builds — the DLL never sees this block.
+    #[cfg(test)]
+    {
+        if let Some(held) = MODIFIERS_HELD_OVERRIDE.with(|c| c.get()) {
+            return held;
+        }
+    }
+    // SAFETY: pointerless Win32 thread/state query; nothing to violate.
+    unsafe {
+        (GetKeyState(0x11) as u16) & 0x8000 != 0 // VK_CONTROL
+            || (GetKeyState(0x12) as u16) & 0x8000 != 0 // VK_MENU (Alt)
+            || (GetKeyState(0x5B) as u16) & 0x8000 != 0 // VK_LWIN
+            || (GetKeyState(0x5C) as u16) & 0x8000 != 0 // VK_RWIN
+    }
+}
+
+/// True if `vk` is a bare modifier/lock keydown (Shift, Ctrl, Alt, Win, Caps,
+/// NumLock, Scroll). These never end a word — they only modify the following
+/// keystroke (e.g. the Shift before a capital letter).
+fn is_modifier_vk(vk: u32) -> bool {
+    matches!(
+        vk,
+        0x10 | 0x11 | 0x12 |       // VK_SHIFT, VK_CONTROL, VK_MENU
+        0x14 |                      // VK_CAPITAL (Caps Lock)
+        0x5B | 0x5C |              // VK_LWIN, VK_RWIN
+        0x90 | 0x91 |              // VK_NUMLOCK, VK_SCROLL
+        0xA0 | 0xA1 |              // VK_LSHIFT, VK_RSHIFT
+        0xA2 | 0xA3 |              // VK_LCONTROL, VK_RCONTROL
+        0xA4 | 0xA5 // VK_LMENU, VK_RMENU
+    )
+}
+
+/// What `process_key`'s non-eaten branch does with a key. Pure decision
+/// core (the `vk_packet_wchar` seam pattern): the OS/COM-coupled plumbing
+/// stays in `process_key`; this table is pinned by tests (#179). Zero
+/// runtime change — same conditions, same order, same actions as the
+/// inline branch it replaced. Modifier-blind by design: the Ctrl/Alt/Win
+/// held-state is decided upstream in `eat_key`'s modifier gate (those keys
+/// arrive here non-eaten); only the key's own VK matters here.
+#[derive(Debug, PartialEq, Eq)]
+enum NonEatenAction {
+    /// Finalize the in-flight word, THEN let the key reach the app
+    /// (pfEaten = 0): space/enter/punctuation while composing, and — #179
+    /// ruling (2026-11-20, deliberate divergence from classic's
+    /// clsE2BCharBased.pas:1384-1390 ride-through) — Ctrl/Alt/Win-modified
+    /// app-shortcut keys ("finish the word, then copy").
+    CommitBeforePassThrough,
+    /// Bare modifier keydown (Shift/Ctrl/Alt/Win/...): never ends the word.
+    BareModifierPassThrough,
+    /// UILess integrated element owns the key (Up/Down/Esc/Enter) — no
+    /// commit, no dismiss (the element's OnKeyDown drives selection).
+    ElementOwns,
+    /// Not composing, strip predicting, non-modifier key: dismiss the
+    /// prediction strip so the next letter starts fresh.
+    DismissPredictions,
+    /// Nothing to do.
+    PassThrough,
+}
+
+fn non_eaten_key_action(
+    composing: bool,
+    predicting: bool,
+    vk: u32,
+    uiless_active: bool,
+    integrated_style: bool,
+) -> NonEatenAction {
+    if composing {
+        if is_modifier_vk(vk) {
+            // The key's own identity is a bare modifier (Shift/Ctrl/Alt/Win
+            // keydown): it never ends the word — same no-op the inline branch
+            // took (the Ctrl/Alt/Win HELD-state is decided upstream in
+            // `eat_key`; see the enum doc).
+            NonEatenAction::BareModifierPassThrough
+        } else if uiless_active
+            && integrated_style
+            && matches!(vk, VK_UP | VK_DOWN | VK_ESCAPE | VK_RETURN)
+        {
+            NonEatenAction::ElementOwns
+        } else {
+            NonEatenAction::CommitBeforePassThrough
+        }
+    } else if predicting && !is_modifier_vk(vk) {
+        NonEatenAction::DismissPredictions
+    } else {
+        NonEatenAction::PassThrough
+    }
+}
+
+/// Delphi `IsTrueShift` (KeyboardFunctions.pas): physical Shift is down. Uses
+/// `GetKeyState` with L/R shift because `GetKeyState(VK_SHIFT)` alone is
+/// unreliable in TSF key-event callbacks.
+fn shift_pressed() -> bool {
+    // SAFETY: pointerless Win32 thread/state query; nothing to violate.
+    unsafe {
+        (GetKeyState(0x10) as u16) & 0x8000 != 0 // VK_SHIFT
+            || (GetKeyState(0xA0) as u16) & 0x8000 != 0 // VK_LSHIFT
+            || (GetKeyState(0xA1) as u16) & 0x8000 != 0 // VK_RSHIFT
+    }
+}
+
+/// Delphi `IsKeyToggledOn(VK_CAPITAL)`: CapsLock toggled on (low-order bit of
+/// `GetKeyState`).
+fn capslock_on() -> bool {
+    // SAFETY: pointerless Win32 thread/state query; nothing to violate.
+    unsafe { (GetKeyState(0x14) as u16) & 0x0001 != 0 }
+}
+
+/// Delphi `IsLogicalShift = IsTrueShift xor IsKeyToggledOn(VK_CAPITAL)`: the
+/// shift state that governs letter case.
+fn logical_shift_pressed() -> bool {
+    shift_pressed() ^ capslock_on()
+}
+
+/// Whether `vk` uses CapsLock-aware (logical) shift. Per Avro's
+/// `MyProcessVKeyDown`, letters A–Z use `IsLogicalShift`; the digit row, OEM
+/// keys, and numpad use raw `IsTrueShift`.
+fn uses_logical_shift(vk: u32) -> bool {
+    (0x41..=0x5A).contains(&vk)
+}
+
+/// Map a virtual-key code to the character it produces on a US QWERTY layout
+/// (Avro phonetic is designed around this layout). Used both for the engine
+/// gate (`is_key_needed`) and `translate`.
+pub(crate) fn vk_to_char(vk: u32) -> char {
+    // Match Avro's IsLogicalShift-vs-IsTrueShift split so CapsLock affects
+    // letters exactly as in Avro (and only letters).
+    let shifted = if uses_logical_shift(vk) {
+        logical_shift_pressed()
+    } else {
+        shift_pressed()
+    };
+    vk_to_char_with_shift(vk, shifted)
+}
+
+/// Decode the character a VK_PACKET keystroke carries. Software keyboards
+/// (OSK/TabTip) and SendInput(KEYEVENTF_UNICODE) deliver text as VK_PACKET
+/// with the UTF-16 code unit in the scan-code field of LPARAM (weasel
+/// KeyEventSink reads the same field). Returns '\0' when the unit is not a
+/// standalone BMP char (surrogates need the pending-pair dance — classic
+/// Avro never composed those either).
+pub(crate) fn vk_packet_wchar(lparam: isize) -> char {
+    let unit = ((lparam as usize) >> 16) & 0xFFFF;
+    char::from_u32(unit as u32).unwrap_or('\0')
+}
+
+/// True if a claimed key has no character to commit and must be swallowed
+/// (eaten, no edit session): VK_INSERT and VK_SEPARATOR are claimed by the
+/// engine gate (matching Avro's "Block := True") but map to '\0' here —
+/// committing them would insert a literal NUL.
+fn swallow_key(vk: u32) -> bool {
+    vk_to_char_with_shift(vk, false) == '\0'
+}
+
+/// Shift-invariant core of [`vk_to_char`], unit-testable without the OS.
+fn vk_to_char_with_shift(vk: u32, shifted: bool) -> char {
+    match vk {
+        0x41..=0x5A => {
+            let c = (b'a' + (vk - 0x41) as u8) as char;
+            if shifted {
+                c.to_ascii_uppercase()
+            } else {
+                c
+            }
+        }
+        0x30..=0x39 => {
+            // US QWERTY: unshifted = digits, shifted = the symbol row. Avro's
+            // chandrabindu (`^` = Shift+6) and taka (`$` = Shift+4) rules live
+            // here, so the shifted symbol must reach the parser.
+            if shifted {
+                match vk {
+                    0x30 => ')',
+                    0x31 => '!',
+                    0x32 => '@',
+                    0x33 => '#',
+                    0x34 => '$',
+                    0x35 => '%',
+                    0x36 => '^',
+                    0x37 => '&',
+                    0x38 => '*',
+                    0x39 => '(',
+                    _ => '\0',
+                }
+            } else {
+                (b'0' + (vk - 0x30) as u8) as char
+            }
+        }
+        0x60..=0x69 => (b'0' + (vk - 0x60) as u8) as char, // numpad 0-9
+        0x6A => '*',
+        0x6B => '+',
+        0x6D => '-',
+        0x6E => '.',
+        0x6F => '/',
+        0xBA => {
+            if shifted {
+                ':'
+            } else {
+                ';'
+            }
+        }
+        0xBB => {
+            if shifted {
+                '+'
+            } else {
+                '='
+            }
+        }
+        0xBC => {
+            if shifted {
+                '<'
+            } else {
+                ','
+            }
+        }
+        0xBD => {
+            if shifted {
+                '_'
+            } else {
+                '-'
+            }
+        }
+        0xBE => {
+            if shifted {
+                '>'
+            } else {
+                '.'
+            }
+        }
+        0xBF => {
+            if shifted {
+                '?'
+            } else {
+                '/'
+            }
+        }
+        0xC0 => {
+            if shifted {
+                '~'
+            } else {
+                '`'
+            }
+        }
+        0xDB => {
+            if shifted {
+                '{'
+            } else {
+                '['
+            }
+        }
+        0xDC => {
+            if shifted {
+                '|'
+            } else {
+                '\\'
+            }
+        }
+        0xDD => {
+            if shifted {
+                '}'
+            } else {
+                ']'
+            }
+        }
+        0xDE => {
+            if shifted {
+                '"'
+            } else {
+                '\''
+            }
+        }
+        _ => '\0',
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use avro_keyboard_parser::EngineOptions;
+
+    #[test]
+    fn vk_to_char_letters_and_digits() {
+        assert_eq!(vk_to_char_with_shift(0x41, false), 'a');
+        assert_eq!(vk_to_char_with_shift(0x41, true), 'A');
+        assert_eq!(vk_to_char_with_shift(0x5A, false), 'z');
+        assert_eq!(vk_to_char_with_shift(0x30, false), '0');
+        assert_eq!(vk_to_char_with_shift(0x39, false), '9');
+    }
+
+    #[test]
+    fn vk_to_char_oem_period() {
+        assert_eq!(vk_to_char_with_shift(0xBE, false), '.');
+        assert_eq!(vk_to_char_with_shift(0xDC, true), '|'); // pipe -> danda source
+    }
+
+    // #133 VK_PACKET: the char rides in the LPARAM scan field (weasel
+    // KeyEventSink reads the same bits). The decoder is the red-first seam —
+    // it did not exist before the fix, and eat_key/routing consume it.
+    #[test]
+    fn vk_packet_wchar_decodes_the_scan_field() {
+        // 'a' (0x61) in bits 16-23: a plain OSK/SendInput letter tap.
+        assert_eq!(vk_packet_wchar(0x61 << 16), 'a');
+        // Shifted 'A' (0x41): same field, different unit.
+        assert_eq!(vk_packet_wchar(0x41 << 16), 'A');
+        // Digit '1' from the on-screen keyboard.
+        assert_eq!(vk_packet_wchar(0x31 << 16), '1');
+    }
+
+    #[test]
+    fn vk_packet_wchar_rejects_non_chars() {
+        // Surrogate half (0xD800): no standalone char — must give '\0' so the
+        // routing arm skips it (classic never composed surrogate halves).
+        assert_eq!(vk_packet_wchar(0xD800 << 16), '\0');
+        // Empty scan field: nothing to say.
+        assert_eq!(vk_packet_wchar(0), '\0');
+    }
+
+    #[test]
+    fn vk_packet_engine_gate_eats_printable_only() {
+        // Engine contract (engine.rs is_key_needed VK_PACKET arms): printable
+        // ASCII 0x21..=0x7E is claimed, space (0x20) and control chars are
+        // not — decode must feed exactly this wchar to the gate.
+        let mut e = Engine::new(EngineOptions::default());
+        assert!(e.is_key_needed(avro_keyboard_parser::engine::vk::VK_PACKET, 'a', false));
+        assert!(!e.is_key_needed(avro_keyboard_parser::engine::vk::VK_PACKET, ' ', false));
+        assert!(!e.is_key_needed(avro_keyboard_parser::engine::vk::VK_PACKET, '\0', false));
+    }
+
+    #[test]
+    fn letters_use_logical_shift_others_use_raw() {
+        // Avro (KeyboardFunctions.pas + clsE2BCharBased.MyProcessVKeyDown):
+        // A-Z use IsLogicalShift (CapsLock-aware); digits/OEM/numpad use raw
+        // IsTrueShift. CapsLock must flip letters but NOT the digit row.
+        assert!(uses_logical_shift(0x41)); // 'A'
+        assert!(uses_logical_shift(0x5A)); // 'Z'
+        assert!(!uses_logical_shift(0x30)); // digit row
+        assert!(!uses_logical_shift(0x39));
+        assert!(!uses_logical_shift(0xBE)); // OEM_PERIOD
+        assert!(!uses_logical_shift(0xDC)); // OEM_5 (pipe)
+        assert!(!uses_logical_shift(0x60)); // numpad
+    }
+
+    #[test]
+    fn numpad_maps_to_digits() {
+        assert_eq!(vk_to_char_with_shift(0x60, false), '0');
+        assert_eq!(vk_to_char_with_shift(0x69, false), '9');
+    }
+
+    #[test]
+    fn shifted_digit_row_maps_to_symbols() {
+        // Chandrabindu (^ = Shift+6) and taka ($ = Shift+4) must reach the
+        // parser; the rest of the shifted digit row passes through as literals.
+        assert_eq!(vk_to_char_with_shift(0x36, true), '^');
+        assert_eq!(vk_to_char_with_shift(0x34, true), '$');
+        assert_eq!(vk_to_char_with_shift(0x31, true), '!');
+        assert_eq!(vk_to_char_with_shift(0x30, true), ')');
+        assert_eq!(vk_to_char_with_shift(0x36, false), '6');
+    }
+
+    #[test]
+    fn engine_translates_ami() {
+        let mut e = Engine::new(EngineOptions::default());
+        assert_eq!(e.translate('a'), "আ");
+        assert_eq!(e.translate('m'), "আম");
+        assert_eq!(e.translate('i'), "আমি");
+    }
+
+    // #133 fix 4: the KEYBOARD_DISABLED compartment flip (host-set at
+    // runtime for password/secure surfaces) must END the in-flight word
+    // and suppress claims until re-enabled. The compartment READ itself
+    // needs live TSF; the flip handler takes the decoded VARIANT value —
+    // this test pins its decision table (red-first seam).
+    #[test]
+    fn keyboard_disabled_flip_ends_word_and_suppresses_keys() {
+        // The sink methods live on the generated Impl wrapper.
+        let svc =
+            TextService::with_autocorrect(avro_keyboard_parser::Autocorrect::empty()).into_object();
+        // In-flight word (engine buffer non-empty).
+        svc.engine.borrow_mut().translate('a');
+        assert!(svc.is_composing());
+        assert!(!svc.keyboard_disabled(), "unset compartment = normal");
+        // Host flips KEYBOARD_DISABLED on: word ends (Avro keeps the text),
+        // keys are suppressed, no toast.
+        svc.on_keyboard_disabled_change(Some(1));
+        assert!(svc.keyboard_disabled());
+        assert!(
+            !svc.is_composing(),
+            "the flip must end the in-flight composition"
+        );
+        assert_eq!(
+            svc.eat_key(0x41, 'a'),
+            BOOL(0),
+            "a disabled keyboard claims nothing"
+        );
+        // Re-enable: state clears; the normal gate decides claims again.
+        svc.on_keyboard_disabled_change(Some(0));
+        assert!(!svc.keyboard_disabled());
+        // Unset compartment is NOT a disable (fail-open on missing value).
+        svc.on_keyboard_disabled_change(Some(1));
+        svc.on_keyboard_disabled_change(None);
+        assert!(!svc.keyboard_disabled());
+    }
+
+    #[test]
+    fn thread_flags_formatter_names_sdk_bits() {
+        // Expectations are the windows-crate constant VALUES (the SDK
+        // contract), not our output.
+        assert!(describe_thread_flags(0).contains("none"));
+        assert!(describe_thread_flags(TF_TMF_IMMERSIVEMODE).contains("IMMERSIVE"));
+        assert!(describe_thread_flags(TF_TMF_UIELEMENTENABLEDONLY).contains("UIELEMENTONLY"));
+        assert!(describe_thread_flags(TF_TMF_CONSOLE).contains("CONSOLE"));
+        let both = describe_thread_flags(TF_TMF_IMMERSIVEMODE | TF_TMF_UIELEMENTENABLEDONLY);
+        assert!(both.contains("IMMERSIVE") && both.contains("UIELEMENTONLY"));
+        // Unknown bits survive as hex (never silently dropped).
+        assert!(describe_thread_flags(0x0800_0000).contains("0x08000000"));
+    }
+
+    #[test]
+    fn claimed_unmapped_keys_are_swallowed_not_nul() {
+        // VK_INSERT (0x2D) and VK_SEPARATOR (0x6C) are claimed by the gate
+        // but produce no character — committing them would type a literal
+        // NUL. They must be swallowed (eaten, no commit).
+        assert!(swallow_key(0x2D));
+        assert!(swallow_key(0x6C));
+        assert!(!swallow_key(0x41)); // 'A' types a char
+        assert_eq!(vk_to_char_with_shift(0x2D, false), '\0');
+        assert_eq!(vk_to_char_with_shift(0x6C, false), '\0');
+    }
+
+    mod layout_sink_tests {
+        use super::*;
+        use std::cell::RefCell;
+        use std::mem::ManuallyDrop;
+        use std::rc::Rc;
+        use windows::core::{ComObjectInner, HRESULT, PWSTR};
+        use windows::Win32::Foundation::{E_NOTIMPL, E_POINTER, RECT};
+        use windows::Win32::System::Com::IDataObject;
+        use windows::Win32::UI::TextServices::{
+            IEnumTfContextViews, IEnumTfContexts, IEnumTfProperties, ITfContextView,
+            ITfContextView_Impl, ITfDocumentMgr, ITfDocumentMgr_Impl, ITfKeyEventSink, ITfProperty,
+            ITfRange, ITfRangeBackup, ITfRange_Impl, ITfReadOnlyProperty, ITfSource,
+            ITfSource_Impl, ITfTextEditSink, ITfTextInputProcessor, ITfTextInputProcessorEx,
+            ITfTextLayoutSink, ITfThreadFocusSink, TfAnchor, TfGravity, TfShiftDir, TF_HALTCOND,
+            TS_STATUS,
+        };
+
+        #[derive(Default)]
+        struct SinkState {
+            advised: RefCell<Option<(GUID, windows::core::IUnknown, u32)>>,
+            requests: RefCell<Vec<(u32, TF_CONTEXT_EDIT_CONTEXT_FLAGS)>>,
+        }
+
+        #[implement(ITfContext, ITfSource)]
+        struct TestContext {
+            state: Rc<SinkState>,
+        }
+
+        impl ITfContext_Impl for TestContext_Impl {
+            fn RequestEditSession(
+                &self,
+                tid: u32,
+                pes: windows::core::Ref<ITfEditSession>,
+                dwflags: TF_CONTEXT_EDIT_CONTEXT_FLAGS,
+            ) -> windows::core::Result<HRESULT> {
+                self.state.requests.borrow_mut().push((tid, dwflags));
+                if let Ok(session) = pes.ok() {
+                    // SAFETY: fake in-crate host granting a synchronous edit
+                    // cookie (7) to the session it just received.
+                    unsafe { session.DoEditSession(7)? };
+                }
+                Ok(HRESULT(0))
+            }
+            fn InWriteSession(&self, _tid: u32) -> windows::core::Result<BOOL> {
+                Ok(BOOL(0))
+            }
+            #[allow(clippy::too_many_arguments)]
+            fn GetSelection(
+                &self,
+                _ec: u32,
+                _ulindex: u32,
+                _ulcount: u32,
+                pselection: *mut TF_SELECTION,
+                pcfetched: *mut u32,
+            ) -> windows::core::Result<()> {
+                unsafe {
+                    let range = TestRange {
+                        text: RefCell::new(String::new()),
+                    }
+                    .into_object()
+                    .to_interface();
+                    *pselection = TF_SELECTION {
+                        range: ManuallyDrop::new(Some(range)),
+                        style: TF_SELECTIONSTYLE {
+                            ase: TF_AE_NONE,
+                            fInterimChar: BOOL(0),
+                        },
+                    };
+                    *pcfetched = 1;
+                }
+                Ok(())
+            }
+            fn SetSelection(
+                &self,
+                _ec: u32,
+                _ulcount: u32,
+                _pselection: *const TF_SELECTION,
+            ) -> windows::core::Result<()> {
+                Ok(())
+            }
+            fn GetStart(&self, _ec: u32) -> windows::core::Result<ITfRange> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+            fn GetEnd(&self, _ec: u32) -> windows::core::Result<ITfRange> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+            fn GetActiveView(&self) -> windows::core::Result<ITfContextView> {
+                Ok(TestView.into_object().to_interface())
+            }
+            fn EnumViews(&self) -> windows::core::Result<IEnumTfContextViews> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+            fn GetStatus(&self) -> windows::core::Result<TS_STATUS> {
+                Ok(TS_STATUS::default())
+            }
+            fn GetProperty(&self, _guidprop: *const GUID) -> windows::core::Result<ITfProperty> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+            fn GetAppProperty(
+                &self,
+                _guidprop: *const GUID,
+            ) -> windows::core::Result<ITfReadOnlyProperty> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+            fn TrackProperties(
+                &self,
+                _prgprop: *const *const GUID,
+                _cprop: u32,
+                _prgappprop: *const *const GUID,
+                _cappprop: u32,
+            ) -> windows::core::Result<ITfReadOnlyProperty> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+            fn EnumProperties(&self) -> windows::core::Result<IEnumTfProperties> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+            fn GetDocumentMgr(&self) -> windows::core::Result<ITfDocumentMgr> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+            fn CreateRangeBackup(
+                &self,
+                _ec: u32,
+                _prange: windows::core::Ref<ITfRange>,
+            ) -> windows::core::Result<ITfRangeBackup> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+        }
+
+        impl ITfSource_Impl for TestContext_Impl {
+            fn AdviseSink(
+                &self,
+                riid: *const GUID,
+                punk: windows::core::Ref<windows::core::IUnknown>,
+            ) -> windows::core::Result<u32> {
+                let guid = unsafe { *riid };
+                let cookie = 4242;
+                let unk = punk
+                    .cloned()
+                    .ok_or_else(|| windows::core::Error::from(E_POINTER))?;
+                *self.state.advised.borrow_mut() = Some((guid, unk, cookie));
+                Ok(cookie)
+            }
+            fn UnadviseSink(&self, dwcookie: u32) -> windows::core::Result<()> {
+                let matches = self
+                    .state
+                    .advised
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|(_, _, c)| *c == dwcookie);
+                if matches {
+                    *self.state.advised.borrow_mut() = None;
+                }
+                Ok(())
+            }
+        }
+
+        #[implement(ITfDocumentMgr)]
+        struct TestDocMgr {
+            top: ITfContext,
+        }
+
+        impl ITfDocumentMgr_Impl for TestDocMgr_Impl {
+            fn CreateContext(
+                &self,
+                _tidowner: u32,
+                _dwflags: u32,
+                _punk: windows::core::Ref<windows::core::IUnknown>,
+                _ppic: windows::core::OutRef<ITfContext>,
+                _pectextstore: *mut u32,
+            ) -> windows::core::Result<()> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+            fn Push(&self, _pic: windows::core::Ref<ITfContext>) -> windows::core::Result<()> {
+                Ok(())
+            }
+            fn Pop(&self, _dwflags: u32) -> windows::core::Result<()> {
+                Ok(())
+            }
+            fn GetTop(&self) -> windows::core::Result<ITfContext> {
+                Ok(self.top.clone())
+            }
+            fn GetBase(&self) -> windows::core::Result<ITfContext> {
+                Ok(self.top.clone())
+            }
+            fn EnumContexts(&self) -> windows::core::Result<IEnumTfContexts> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+        }
+
+        #[implement(ITfContextView)]
+        struct TestView;
+
+        impl ITfContextView_Impl for TestView_Impl {
+            fn GetRangeFromPoint(
+                &self,
+                _ec: u32,
+                _ppt: *const windows::Win32::Foundation::POINT,
+                _dwflags: u32,
+            ) -> windows::core::Result<ITfRange> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+            fn GetTextExt(
+                &self,
+                _ec: u32,
+                _prange: windows::core::Ref<ITfRange>,
+                prc: *mut RECT,
+                _pfclipped: *mut BOOL,
+            ) -> windows::core::Result<()> {
+                unsafe {
+                    *prc = RECT {
+                        left: 100,
+                        top: 200,
+                        right: 140,
+                        bottom: 220,
+                    };
+                }
+                Ok(())
+            }
+            fn GetScreenExt(&self) -> windows::core::Result<RECT> {
+                Ok(RECT::default())
+            }
+            fn GetWnd(&self) -> windows::core::Result<windows::Win32::Foundation::HWND> {
+                Ok(windows::Win32::Foundation::HWND::default())
+            }
+        }
+
+        /// Text-backed fake range (same shape as the reconversion tests'
+        /// TestRange): GetText answers from the RefCell so a test can pin
+        /// range-text-dependent session behavior (#197 TOCTOU re-verify).
+        #[implement(ITfRange)]
+        struct TestRange {
+            text: RefCell<String>,
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        impl ITfRange_Impl for TestRange_Impl {
+            fn GetText(
+                &self,
+                _ec: u32,
+                _dwflags: u32,
+                pchtext: PWSTR,
+                cchmax: u32,
+                pcch: *mut u32,
+            ) -> windows::core::Result<()> {
+                let units: Vec<u16> = self.text.borrow().encode_utf16().collect();
+                let n = (units.len() as u32).min(cchmax.saturating_sub(1)) as usize;
+                // SAFETY: fake range backed by our own Vec; n <= cchmax - 1 and the caller's buffer is valid for that many UTF-16 units.
+                unsafe {
+                    if !pchtext.is_null() && n > 0 {
+                        std::ptr::copy_nonoverlapping(units.as_ptr(), pchtext.0, n);
+                    }
+                    if !pcch.is_null() {
+                        *pcch = n as u32;
+                    }
+                }
+                Ok(())
+            }
+            fn SetText(
+                &self,
+                _ec: u32,
+                _dwflags: u32,
+                _pchtext: &windows::core::PCWSTR,
+                _cch: i32,
+            ) -> windows::core::Result<()> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+            fn GetFormattedText(&self, _ec: u32) -> windows::core::Result<IDataObject> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+            fn GetEmbedded(
+                &self,
+                _ec: u32,
+                _rguidservice: *const GUID,
+                _riid: *const GUID,
+            ) -> windows::core::Result<windows::core::IUnknown> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+            fn InsertEmbedded(
+                &self,
+                _ec: u32,
+                _dwflags: u32,
+                _pdataobject: windows::core::Ref<IDataObject>,
+            ) -> windows::core::Result<()> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+            fn ShiftStart(
+                &self,
+                _ec: u32,
+                _cchreq: i32,
+                _pcch: *mut i32,
+                _phalt: *const TF_HALTCOND,
+            ) -> windows::core::Result<()> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+            fn ShiftEnd(
+                &self,
+                _ec: u32,
+                _cchreq: i32,
+                _pcch: *mut i32,
+                _phalt: *const TF_HALTCOND,
+            ) -> windows::core::Result<()> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+            fn ShiftStartToRange(
+                &self,
+                _ec: u32,
+                _prange: windows::core::Ref<ITfRange>,
+                _apos: TfAnchor,
+            ) -> windows::core::Result<()> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+            fn ShiftEndToRange(
+                &self,
+                _ec: u32,
+                _prange: windows::core::Ref<ITfRange>,
+                _apos: TfAnchor,
+            ) -> windows::core::Result<()> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+            fn ShiftStartRegion(&self, _ec: u32, _dir: TfShiftDir) -> windows::core::Result<BOOL> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+            fn ShiftEndRegion(&self, _ec: u32, _dir: TfShiftDir) -> windows::core::Result<BOOL> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+            fn IsEmpty(&self, _ec: u32) -> windows::core::Result<BOOL> {
+                Ok(BOOL(1))
+            }
+            fn Collapse(&self, _ec: u32, _apos: TfAnchor) -> windows::core::Result<()> {
+                Ok(())
+            }
+            fn IsEqualStart(
+                &self,
+                _ec: u32,
+                _pwith: windows::core::Ref<ITfRange>,
+                _apos: TfAnchor,
+            ) -> windows::core::Result<BOOL> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+            fn IsEqualEnd(
+                &self,
+                _ec: u32,
+                _pwith: windows::core::Ref<ITfRange>,
+                _apos: TfAnchor,
+            ) -> windows::core::Result<BOOL> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+            fn CompareStart(
+                &self,
+                _ec: u32,
+                _pwith: windows::core::Ref<ITfRange>,
+                _apos: TfAnchor,
+            ) -> windows::core::Result<i32> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+            fn CompareEnd(
+                &self,
+                _ec: u32,
+                _pwith: windows::core::Ref<ITfRange>,
+                _apos: TfAnchor,
+            ) -> windows::core::Result<i32> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+            fn AdjustForInsert(&self, _ec: u32, _cchinsert: u32) -> windows::core::Result<BOOL> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+            fn GetGravity(
+                &self,
+                _pgstart: *mut TfGravity,
+                _pgend: *mut TfGravity,
+            ) -> windows::core::Result<()> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+            fn SetGravity(
+                &self,
+                _ec: u32,
+                _gstart: TfGravity,
+                _gend: TfGravity,
+            ) -> windows::core::Result<()> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+            fn Clone(&self) -> windows::core::Result<ITfRange> {
+                Ok(TestRange {
+                    text: RefCell::new(self.text.borrow().clone()),
+                }
+                .into_object()
+                .to_interface())
+            }
+            fn GetContext(&self) -> windows::core::Result<ITfContext> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+        }
+
+        fn test_context() -> (ITfContext, Rc<SinkState>) {
+            let state = Rc::new(SinkState::default());
+            let ctx: ITfContext = TestContext {
+                state: state.clone(),
+            }
+            .into_object()
+            .to_interface();
+            (ctx, state)
+        }
+
+        fn text_range(text: &str) -> ITfRange {
+            TestRange {
+                text: RefCell::new(text.to_string()),
+            }
+            .into_object()
+            .to_interface()
+        }
+
+        #[test]
+        fn layout_change_gate_only_reanchors_on_change_while_composing() {
+            assert_eq!(TF_LC_CREATE.0, 0);
+            assert_eq!(TF_LC_CHANGE.0, 1);
+            assert_eq!(TF_LC_DESTROY.0, 2);
+            assert!(TextService_Impl::layout_change_needs_reanchor(
+                TF_LC_CHANGE,
+                true
+            ));
+            assert!(!TextService_Impl::layout_change_needs_reanchor(
+                TF_LC_CHANGE,
+                false
+            ));
+            assert!(!TextService_Impl::layout_change_needs_reanchor(
+                TF_LC_CREATE,
+                true
+            ));
+            assert!(!TextService_Impl::layout_change_needs_reanchor(
+                TF_LC_DESTROY,
+                true
+            ));
+        }
+
+        #[test]
+        fn thread_focus_cycle_readvises_the_layout_sink() {
+            let svc = TextService::with_autocorrect(avro_keyboard_parser::Autocorrect::empty())
+                .into_object();
+            let (ctx, state) = test_context();
+            let dim: ITfDocumentMgr = TestDocMgr { top: ctx }.into_object().to_interface();
+            *svc.last_dim.borrow_mut() = Some(dim.clone());
+            svc.advise_text_layout_sink(Some(&dim));
+            assert!(state.advised.borrow().is_some());
+
+            let sink: ITfThreadFocusSink = svc.to_interface();
+            unsafe {
+                sink.OnKillThreadFocus().unwrap();
+                assert!(state.advised.borrow().is_none());
+                // No document focus change between kill and restore — exactly
+                // the lock-screen path that used to leave the sink dead.
+                sink.OnSetThreadFocus().unwrap();
+            }
+            assert!(state.advised.borrow().is_some());
+            assert_ne!(svc.text_layout_sink_cookie.get(), u32::MAX);
+        }
+
+        #[test]
+        fn key_focus_cycle_readvises_the_layout_sink() {
+            let svc = TextService::with_autocorrect(avro_keyboard_parser::Autocorrect::empty())
+                .into_object();
+            let (ctx, state) = test_context();
+            let dim: ITfDocumentMgr = TestDocMgr { top: ctx }.into_object().to_interface();
+            *svc.last_dim.borrow_mut() = Some(dim.clone());
+            svc.advise_text_layout_sink(Some(&dim));
+
+            let sink: ITfKeyEventSink = svc.to_interface();
+            unsafe {
+                sink.OnSetFocus(false).unwrap();
+                assert!(state.advised.borrow().is_none());
+                sink.OnSetFocus(true).unwrap();
+            }
+            assert!(state.advised.borrow().is_some());
+        }
+
+        #[test]
+        fn advice_cookie_exists_while_composing_and_callback_recomputes_placement() {
+            let svc = TextService::with_autocorrect(avro_keyboard_parser::Autocorrect::empty())
+                .into_object();
+            svc.client_id.set(123);
+            svc.engine.borrow_mut().translate('a'); // in-flight word
+            assert!(svc.is_composing());
+
+            let (ctx, state) = test_context();
+            let dim: ITfDocumentMgr = TestDocMgr { top: ctx.clone() }.into_object().to_interface();
+            svc.advise_text_layout_sink(Some(&dim));
+
+            // The advise cookie is recorded on the focused context, and the
+            // registered sink is exactly ITfTextLayoutSink.
+            assert_ne!(svc.text_layout_sink_cookie.get(), u32::MAX);
+            assert!(svc.text_layout_sink_ctx.borrow().is_some());
+            let (iid, sink, cookie) = state.advised.borrow().as_ref().unwrap().clone();
+            assert_eq!(iid, ITfTextLayoutSink::IID);
+            assert_eq!(cookie, svc.text_layout_sink_cookie.get());
+            let sink: ITfTextLayoutSink = sink.cast().expect("advised sink is a layout sink");
+
+            // Fire the host's reflow callback with TF_LC_CHANGE while composing.
+            let view: ITfContextView = TestView.into_object().to_interface();
+            *svc.caret_anchor.borrow_mut() = None;
+            unsafe { sink.OnLayoutChange(&ctx, TF_LC_CHANGE, &view).unwrap() };
+
+            // Placement was recomputed through the read session: it asked the
+            // fake context for a document lock with the real client id and
+            // TF_ES_READ | TF_ES_SYNC, then captured the fresh caret box.
+            let requests = state.requests.borrow();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].0, 123);
+            assert_eq!(requests[0].1, TF_ES_READ | TF_ES_SYNC);
+            drop(requests);
+            assert_eq!(*svc.caret_anchor.borrow(), Some((100, 200, 220)));
+
+            // Idempotent unadvise clears the cookie and the remembered context.
+            svc.unadvise_text_layout_sink();
+            assert_eq!(svc.text_layout_sink_cookie.get(), u32::MAX);
+            assert!(svc.text_layout_sink_ctx.borrow().is_none());
+            assert!(state.advised.borrow().is_none());
+        }
+
+        // #197 symmetry: the text-edit sink now has the layout sink's exact
+        // unadvise shape. The advise records the ITfTextEditSink on the fake
+        // context; the FIRST unadvise releases it and resets the cookie, and
+        // a SECOND unadvise is a safe no-op (focus loss may already have
+        // unadvised before Deactivate runs).
+        #[test]
+        fn text_edit_sink_unadvise_is_idempotent() {
+            let svc = TextService::with_autocorrect(avro_keyboard_parser::Autocorrect::empty())
+                .into_object();
+            let (ctx, state) = test_context();
+            let dim: ITfDocumentMgr = TestDocMgr { top: ctx }.into_object().to_interface();
+            svc.init_text_edit_sink(Some(&dim));
+            assert_ne!(svc.text_edit_sink_cookie.get(), u32::MAX);
+            assert!(svc.text_edit_sink_ctx.borrow().is_some());
+            {
+                let advised = state.advised.borrow();
+                let (iid, _sink, cookie) = advised.as_ref().unwrap();
+                assert_eq!(
+                    *iid,
+                    ITfTextEditSink::IID,
+                    "the advised sink is the text-edit sink"
+                );
+                assert_eq!(*cookie, svc.text_edit_sink_cookie.get());
+            }
+            // First unadvise releases the sink and resets the cookie...
+            svc.unadvise_text_edit_sink();
+            assert_eq!(svc.text_edit_sink_cookie.get(), u32::MAX);
+            assert!(svc.text_edit_sink_ctx.borrow().is_none());
+            assert!(state.advised.borrow().is_none());
+            // ...and the second is a safe no-op.
+            svc.unadvise_text_edit_sink();
+            assert_eq!(svc.text_edit_sink_cookie.get(), u32::MAX);
+            assert!(svc.text_edit_sink_ctx.borrow().is_none());
+            assert!(state.advised.borrow().is_none());
+        }
+
+        // #197: Deactivate must unadvise the text-edit sink exactly like the
+        // layout sink (it previously released only the layout half). The COM
+        // Deactivate call runs against the fake context; everything else it
+        // tears down is absent on a never-activated service.
+        #[test]
+        fn deactivate_unadvises_the_text_edit_sink_like_the_layout_sink() {
+            let svc = TextService::with_autocorrect(avro_keyboard_parser::Autocorrect::empty())
+                .into_object();
+            let (ctx, state) = test_context();
+            let dim: ITfDocumentMgr = TestDocMgr { top: ctx }.into_object().to_interface();
+            svc.init_text_edit_sink(Some(&dim));
+            assert!(state.advised.borrow().is_some());
+            let tip: ITfTextInputProcessorEx = svc.to_interface();
+            let tip: ITfTextInputProcessor = tip.cast().expect("QI for ITfTextInputProcessor");
+            unsafe { tip.Deactivate().unwrap() };
+            assert!(
+                state.advised.borrow().is_none(),
+                "Deactivate must unadvise the text-edit sink, not only the layout sink"
+            );
+            assert_eq!(svc.text_edit_sink_cookie.get(), u32::MAX);
+            assert!(svc.text_edit_sink_ctx.borrow().is_none());
+        }
+
+        // #197 TOCTOU close, full session path: the fake host grants a
+        // synchronous cookie, so this drives the REAL EditSession. Reconvert
+        // verified "আমি" in its own read; the host then flipped the
+        // selection. The in-cookie re-verify must see the flipped text,
+        // mismatch the retained CommitSource output, and abort the session
+        // — no seeding (engine buffer stays empty), no composition.
+        #[test]
+        fn reconvert_session_aborts_when_range_text_flips_under_the_cookie() {
+            let svc = TextService::with_autocorrect(avro_keyboard_parser::Autocorrect::empty())
+                .into_object();
+            svc.record_commit_source(CommitSource {
+                source: "ami".to_string(),
+                options: EngineOptions::default(),
+                output: "আমি".to_string(),
+                candidates: vec!["আমি".to_string()],
+            });
+            let (ctx, _state) = test_context();
+            // The selection NOW covers different text than at Reconvert time.
+            let flipped = text_range("পুরনো লেখা");
+            svc.request(
+                &ctx,
+                SessionAction::Reconvert {
+                    source: "ami".to_string(),
+                    options: EngineOptions::default(),
+                    expected: "আমি".to_string(),
+                    range: Some(flipped),
+                },
+            );
+            assert_eq!(
+                svc.engine.borrow().buffer(),
+                "",
+                "an aborted reconversion must not seed the engine"
+            );
+            assert!(
+                svc.composition.borrow().is_none(),
+                "an aborted reconversion must not open a composition"
+            );
+        }
+
+        // The complementary row: when the range text still equals the
+        // retained output UNDER the cookie, the re-verify passes and the
+        // session seeds the engine (the fake context has no
+        // ITfContextComposition, so StartComposition cannot run — the
+        // seeding is the observable half of the pass branch).
+        #[test]
+        fn reconvert_session_seeds_when_range_text_matches_under_the_cookie() {
+            let svc = TextService::with_autocorrect(avro_keyboard_parser::Autocorrect::empty())
+                .into_object();
+            svc.record_commit_source(CommitSource {
+                source: "ami".to_string(),
+                options: EngineOptions::default(),
+                output: "আমি".to_string(),
+                candidates: vec!["আমি".to_string()],
+            });
+            let (ctx, _state) = test_context();
+            let range = text_range("আমি");
+            svc.request(
+                &ctx,
+                SessionAction::Reconvert {
+                    source: "ami".to_string(),
+                    options: EngineOptions::default(),
+                    expected: "আমি".to_string(),
+                    range: Some(range),
+                },
+            );
+            assert_eq!(
+                svc.engine.borrow().buffer(),
+                "ami",
+                "a verified range must seed the engine under the cookie"
+            );
+            assert!(svc.composition.borrow().is_none());
+        }
+
+        // #179 ruling (2026-11-20): a Ctrl/Alt/Win-modified app shortcut arrives
+        // NON-EATEN — eat_key's modifier gate declines it up front ("finish the
+        // word, then copy"). The commit itself needs a live TSF context (the
+        // non-eaten branch of process_key); what a unit test pins is the gate
+        // half — the key passes through uneaten and the in-flight word is
+        // untouched by the gate. The commit decision is pinned by the decision
+        // table in non_eaten_modified_key_commits_bare_modifier_does_not.
+        #[test]
+        fn ctrl_combo_passes_through_not_eaten() {
+            let svc = TextService::with_autocorrect(avro_keyboard_parser::Autocorrect::empty())
+                .into_object();
+            svc.engine.borrow_mut().translate('a');
+            assert!(svc.is_composing());
+            MODIFIERS_HELD_OVERRIDE.with(|c| c.set(Some(true)));
+            assert_eq!(
+                svc.eat_key(0x43, 'C'),
+                BOOL(0),
+                "a Ctrl-modified key is an app shortcut — never eaten"
+            );
+            assert!(
+                svc.is_composing(),
+                "the modifier gate passes the key through without ending the word"
+            );
+            MODIFIERS_HELD_OVERRIDE.with(|c| c.set(None));
+        }
+
+        // #179 ruling (2026-11-20): the non-eaten branch's decision table. A
+        // modified key (arriving non-eaten — see ctrl_combo_passes_through_not_
+        // eaten) commits the in-flight word BEFORE the app sees the key; a BARE
+        // modifier keydown never does. The rows pin `non_eaten_key_action` (the
+        // pure seam); the modified-key row holds because the fn only sees the
+        // key's own VK — eat_key's modifier gate already declined the combo
+        // upstream, so the held Ctrl/Alt/Win state never reaches this table.
+        #[test]
+        fn non_eaten_modified_key_commits_bare_modifier_does_not() {
+            // Service half: an in-flight word plus a Ctrl-modified key passes
+            // the gate untouched (the commit is the non-eaten branch's job).
+            let svc = TextService::with_autocorrect(avro_keyboard_parser::Autocorrect::empty())
+                .into_object();
+            svc.engine.borrow_mut().translate('m');
+            assert!(svc.is_composing());
+            MODIFIERS_HELD_OVERRIDE.with(|c| c.set(Some(true)));
+            assert_eq!(svc.eat_key(0x43, 'C'), BOOL(0));
+            assert!(svc.is_composing());
+            MODIFIERS_HELD_OVERRIDE.with(|c| c.set(None));
+            // Decision table: (composing, predicting, vk, uiless_active,
+            // integrated_style) -> action. VK space = 0x20, VK_CONTROL = 0x11.
+            // Modified key while composing (Ctrl+C, vk 0x43): commit first, then
+            // the app sees the key ("finish the word, then copy").
+            assert_eq!(
+                non_eaten_key_action(true, false, 0x43, false, false),
+                NonEatenAction::CommitBeforePassThrough
+            );
+            // Plain released key while composing (space, 0x20): the same commit.
+            assert_eq!(
+                non_eaten_key_action(true, false, 0x20, false, false),
+                NonEatenAction::CommitBeforePassThrough
+            );
+            // BARE modifier keydown while composing (VK_CONTROL, 0x11): never
+            // commits — the word survives the modifier press.
+            assert_eq!(
+                non_eaten_key_action(true, false, 0x11, false, false),
+                NonEatenAction::BareModifierPassThrough
+            );
+            // UILess integrated element owns nav keys while composing
+            // (Up/Down/Esc/Enter): no commit, no dismiss.
+            assert_eq!(
+                non_eaten_key_action(true, false, VK_UP, true, true),
+                NonEatenAction::ElementOwns
+            );
+            // Predicting + released key: dismiss the strip only.
+            assert_eq!(
+                non_eaten_key_action(false, true, 0x20, false, false),
+                NonEatenAction::DismissPredictions
+            );
+            // Idle (not composing, not predicting): nothing to do.
+            assert_eq!(
+                non_eaten_key_action(false, false, 0x20, false, false),
+                NonEatenAction::PassThrough
+            );
+        }
+    }
+}

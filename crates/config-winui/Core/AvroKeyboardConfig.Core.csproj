@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Testable core of the settings app: models, registry/file persistence,
+       TSF interop, the parser-capi bridge, the string catalog. No WinUI —
+       the app project references this and keeps only XAML + view wiring.
+       Registry dialect must stay 1:1 with crates/config/src/persist.rs. -->
+
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <RootNamespace>AvroKeyboardConfig.Core</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Unsafe blocks: SwitchInterop's AOT-safe COM vtable calls (fixed
+         Guid pointers). Mirrors the app project under PublishAot. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="AvroKeyboardConfig.Core.Tests" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,54 @@
+{\rtf1\ansi\deff0{\fonttbl{\f0\fnil\fcharset0 Calibri;}{\f1\fnil\fcharset0 Consolas;}}\f0\fs22
+{\b\fs30 License\par}
+{\b\fs26 Our code\par}
+{\b Avro Keyboard} is developed by {\b OmicronLab}.\par\par
+All original code in this repository (the Rust crates, TSF shell, config GUI, installer scripts, and documentation authored by us) is licensed under the {\b Mozilla Public License 2.0} (MPL-2.0).\par\par
+This project is a fresh, independent implementation of Bangla phonetically ({\f1\fs20 Avro Phonetic}) typing. It is written in Rust and derives the phonetic engine algorithm from the Avro-Keyboard project (<https://github.com/mugli/Avro-Keyboard>, MPL-2.0). Because the phonetic engine port is a derivative of Avro's MPL-2.0 state machine, the whole project uses MPL-2.0 so that those derivative files remain under a compatible license.\par\par
+Full text of MPL-2.0: <https://www.mozilla.org/MPL/2.0/>\par\par
+Source files state their origin and license in their leading doc comments (the parser files cite the Delphi unit each was ported from); per-file MPL-2.0 header blocks are not enforced. For files where an explicit header is preferred, the canonical form is:\par\par
+{\f1\fs20 Copyright (c) 2026 OmicronLab\par}
+{\f1\fs20 \par}
+{\f1\fs20 This Source Code Form is subject to the terms of the Mozilla Public\par}
+{\f1\fs20 License, v. 2.0. If a copy of the MPL was not distributed with this\par}
+{\f1\fs20 file, You can obtain one at https://mozilla.org/MPL/2.0/.\par}
+{\b\fs26 Bundled third-party data and assets\par}
+This project is not just our code \u8212? it redistributes data and fonts from the Avro-Keyboard project. Each item retains its own license. None of these license terms impose any obligation on our original code beyond what MPL-2.0 already permits; they only govern the bundled files themselves.\par\par
+{\b\fs24 Avro data (MPL-2.0)\par}
+The following files are taken verbatim from Avro-Keyboard (MPL-2.0, <https://github.com/mugli/Avro-Keyboard>) and remain MPL-2.0:\par\par
+\u8226?  {\f1\fs20 data/autodict.dct} \u8212? phonetic auto-correct dictionary\par
+\u8226?  {\f1\fs20 data/Database.db3} \u8212? SQLite word database (~150k words, 45 per-phoneme tables + Suffix table)\par
+These files are data, not executable code. They are redistributed under MPL-2.0 with their original copyright notices intact.\par\par
+{\b\fs24 Language-model n-gram data (MPL-2.0 vocabulary + CC-BY-4.0 counts)\par}
+The installer bundles the LM pack \u8212? {\f1\fs20 data/lm/\{unigram,succ,bigram\}.fst} plus {\f1\fs20 manifest.txt} \u8212? the word-frequency and word-pair counts behind word completion, next-word prediction, and SmartRank:\par\par
+\u8226?  {\b Vocabulary}: the words of {\f1\fs20 data/Database.db3} \u8212? MPL-2.0 (above).\par
+\u8226?  {\b Counts}: derived from the [hishab/titulm-bangla-corpus](https://huggingface.co/datasets/hishab/titulm-bangla-corpus) dataset (Hishab), licensed {\b CC-BY-4.0} (<https://creativecommons.org/licenses/by/4.0/>), {\b with modifications} (aggregated word-frequency and word-pair counts, pruned and canonicalized; distributed as binary FST blobs).\par
+The CC-BY-4.0 attribution travels beside the blobs as {\f1\fs20 data/lm/ATTRIBUTION.txt} in every installed copy. The corpus itself is not distributed.\par\par
+{\b\fs24 Fonts\par}
+The MVP installer bundles two Bangla fonts, taken from Avro-Keyboard's {\f1\fs20 assets/fonts/} directory (Unicode variants only):\par\par
+\u8226?  {\b Kalpurush} \u8212? SIL Open Font License (OFL-1.1). Source: <https://github.com/potasiyam/Kalpurush>. Redistributable with the OFL license text; the installer must ship {\f1\fs20 OFL.txt} alongside the font.\par
+\u8226?  {\b Siyam Rupali} \u8212? GNU GPL {\b v3} (as shipped upstream, {\b no GPL font exception}). Source: <https://github.com/potasiyam/Siyam-Rupali>. Redistributable with the GPL text; the installer must ship the license text alongside the font. Corresponding source: the repository carries the TTF plus the VTT hinting program source ({\f1\fs20 1.064.vtp}, verified 2026-11-05); outline sources ({\f1\fs20 .sfd}/{\f1\fs20 .glyphs}-class) are not separately published \u8212? the source offer for this font points at that repository.\par
+Font licenses do not apply to the software and do not affect the licensing of our code.\par\par
+{\b\fs26 Brand assets (artwork)\par}
+All artwork in this repository is {\b OmicronLab's own work} \u8212? there is no third-party art and nothing to clear (authorship confirmed by the maintainer, 2026-11-06, issue #64):\par\par
+\u8226?  {\f1\fs20 assets/*.svg}, {\f1\fs20 avro.ico}, {\f1\fs20 avro-installer.ico}, {\f1\fs20 avro-amber-512.png}, {\f1\fs20 avro-ink-512.png}, {\f1\fs20 avro-tray-*.rgba}, {\f1\fs20 avro-512.png}, {\f1\fs20 assets/avro-titlebar-48.png}\par
+The icons ship in the MSI (the {\f1\fs20 avro-installer.ico} product icon, {\f1\fs20 avro.ico} on the settings app and host exes, the tray icon in the host), so they are distributed files and need a declared license. {\b License declaration pending maintainer decision} (issue #64): the options on record are (A) MPL-2.0 \u8212? same terms as the code, (B) CC-BY-4.0, or (C) all-rights-reserved. No choice has been recorded yet; all three are compatible with the MSI shipping as-is because the artwork is ours. This paragraph must be replaced with the actual declaration once the maintainer records the choice.\par\par
+{\b\fs26 Reference projects consulted (no code copied)\par}
+\u8226?  {\b Microsoft SampleIME} \u8212? TSF sample (MIT). Structural reference for the TSF shell interfaces.\par
+\u8226?  {\b saschanaz/ime-rs} (MIT), {\b chewing/windows-chewing-tsf} (GPL), {\b imekit} \u8212? feasibility references for Rust TSF development.\par
+\u8226?  {\b OpenBangla/rupantor-rs} (MPL-2.0) \u8212? evaluated and {\b rejected} as a dependency; the parser is ported fresh to keep full control of the engine.\par
+{\b\fs26 License compatibility summary\par}
+{\f1\fs20 | Component                       | Origin                | License in this project |\par}
+{\f1\fs20 | Our Rust source                 | Written fresh         | MPL-2.0                 |\par}
+{\f1\fs20 | phonetic engine (port)          | Derivative of Avro    | MPL-2.0                 |\par}
+{\f1\fs20 | autodict.dct                    | Avro-Keyboard         | MPL-2.0                 |\par}
+{\f1\fs20 | Database.db3                    | Avro-Keyboard         | MPL-2.0                 |\par}
+{\f1\fs20 | Kalpurush (Unicode TTF)         | potasiyam/Kalpurush   | OFL-1.1                 |\par}
+{\f1\fs20 | Siyam Rupali (Unicode TTF)      | Siyam Rupali authors  | GPL v3 (no font exception) |\par}
+{\f1\fs20 | LM pack vocabulary              | Avro-Keyboard (DB)    | MPL-2.0                 |\par}
+{\f1\fs20 | LM pack counts                  | hishab/titulm-bangla-corpus | CC-BY-4.0 (with modifications) |\par}
+{\f1\fs20 | Brand artwork (icons/svg)       | OmicronLab (own work) | declaration pending (A/B/C \u8212? see Brand assets) |\par}
+No GPL code is copied (the GPL font is bundled data with its own license). This project is MPL-2.0 + independent font and data licenses (CC-BY-4.0 for the LM counts, attribution-only \u8212? see the compatibility research record in {\f1\fs20 data/README.md}).\par\par
+{\b\fs26 Notices shipped with this copy\par}
+An installed copy carries the full picture alongside the binaries: {\f1\fs20 THIRD-PARTY-NOTICES.md} (dependency licenses + the bundled-data section), the font license texts in {\f1\fs20 data/fonts/}, and {\f1\fs20 data/lm/ATTRIBUTION.txt} (the CC-BY-4.0 credit for the corpus-derived counts). The notices file is regenerated from {\f1\fs20 Cargo.toml} by {\f1\fs20 tools/make-notices.ps1} (cargo-about) and CI fails if the committed copy drifts from the regenerated output.\par\par
+{\b The WinUI settings app is NOT yet distributed} (it is not packaged into the MSI \u8212? the installer ships the host + TIP + data + fonts only). Its NuGet dependencies are already documented in {\f1\fs20 crates/config-winui/THIRD-PARTY-NOTICES.md}: {\f1\fs20 Microsoft.WindowsAppSDK} 1.8 (the binary package ships under Microsoft Software License Terms \u8212? NOT MIT; its source repo is MIT \u8212? and the package sets {\f1\fs20 requireLicenseAcceptance=true}, so its {\f1\fs20 license.txt} must be presented when packaging lands) and {\f1\fs20 CommunityToolkit.WinUI.Controls.SettingsControls} 8.2 (MIT, .NET Foundation). That file must ship beside {\f1\fs20 AvroKeyboardConfig.exe} in the packaging pass.\par\par
+}

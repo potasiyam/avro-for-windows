@@ -1,0 +1,79 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Native C# WinUI 3 settings app. Unpackaged + Windows App SDK
+       self-contained (plain-folder exe, not shipped in the MSI); the 1.x
+       App SDK line keeps the Windows 10 1809 floor that
+       TargetPlatformMinVersion mirrors. -->
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
+    <RootNamespace>AvroKeyboardConfig</RootNamespace>
+    <AssemblyName>AvroKeyboardConfig</AssemblyName>
+    <!-- #134: the third PE must carry the SAME version as the two cargo-built
+         PEs. Mirrors [workspace.package].version in the root Cargo.toml; both
+         release.yml and tools/build-msi.ps1 override AvroVersion when a tag
+         stamps the workspace. VersionInfo.FileVersion reads this value. -->
+    <AvroVersion>0.0.1-alpha.1</AvroVersion>
+    <Version>$(AvroVersion)</Version>
+    <FileVersion>$(AvroVersion)</FileVersion>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- Multi-size app icon (16-256, #36): the exe's Win32 icon — Explorer,
+         taskbar, Alt-Tab all fall back to it in an unpackaged app. -->
+    <ApplicationIcon>..\..\assets\avro.ico</ApplicationIcon>
+    <UseWinUI>true</UseWinUI>
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <!-- NativeAOT spike (feat/winui-aot-spike, docs/research-winui-aot.md):
+         set unconditionally per the WinAppSDK 1.6 guidance so restore-time
+         publishing targets see it. Unsafe is required by CsWinRT1030
+         (generated vtable code) and Core's COM vtable interop. -->
+    <PublishAot>true</PublishAot>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <PlatformTarget>x64</PlatformTarget>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Pinned exact versions (release gate #66 criterion 7): floating
+         ranges made release builds non-reproducible. Bump deliberately,
+         not passively. Resolved from the last 1.8.* / 8.2.* / 10.0.26100.*
+         restore on 2026-11-08. -->
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.9457" />
+    <!-- SettingsCard / SettingsExpander — the app-shape anchor for settings
+         tools per the winui-design skill (microsoft/win-dev-skills). -->
+    <PackageReference Include="CommunityToolkit.WinUI.Controls.SettingsControls" Version="8.2.251219" />
+  </ItemGroup>
+
+  <!-- Core is a separate WinUI-free project so it unit-tests without the
+       XAML compiler; keep Core and Tests out of the app's Compile glob. -->
+  <ItemGroup>
+    <ProjectReference Include="Core\AvroKeyboardConfig.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="Assets\avro-titlebar-48.png" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Remove="Core\**\*.cs" />
+    <Compile Remove="Tests\**\*.cs" />
+  </ItemGroup>
+
+  <!-- Unpackaged builds don't flow the Toolkit's .pri into the output, so
+       the SettingsControls theme merge crashes at startup — copy the pri
+       beside the exe. -->
+  <Target Name="CopyToolkitPri" AfterTargets="Build">
+    <ItemGroup>
+      <ToolkitPri Include="$(NuGetPackageRoot)communitytoolkit.winui.controls.settingscontrols\*\lib\net8.0-windows10.0.19041\CommunityToolkit.WinUI.Controls.SettingsControls.pri" />
+    </ItemGroup>
+    <Copy SourceFiles="@(ToolkitPri)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>

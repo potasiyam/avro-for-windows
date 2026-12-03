@@ -1,0 +1,624 @@
+name: release
+# Channel-agnostic release pipeline (Plan-StoreRelease-Pipeline-2026-09-22
+# §Phase 2) + Plan-GitHubRelease-Pipeline-2026-11-09 Phase R1 ergonomics:
+#
+#   push tag vX.Y.Z        -> tests -> stamped MSI -> silent round-trip ->
+#                             checksum -> SLSA provenance (MSI + both PEs) ->
+#                             DRAFT GitHub Release; the maintainer eyeballs
+#                             assets + notes, then publishes by hand:
+#                               gh release edit <tag> --draft=false
+#   push tag vX.Y.Z-rc.N   -> same pipeline, draft created with
+#                             --prerelease: never marked releases/latest even
+#                             after publishing (hydra's discipline — nothing
+#                             polling releases/latest ever sees an RC). The
+#                             MSI ProductVersion / PE resources carry the
+#                             BASE X.Y.Z (ProductVersion cannot hold a
+#                             suffix); the ASSET is named after the full tag
+#                             (AvroKeyboard-X.Y.Z-rc.N.msi).
+#   push tag vX.Y.Z-label.N -> same prerelease path. #212 scheme: the BASE
+#                             counts up per pre-release (v0.0.1-alpha.1,
+#                             v0.0.1-beta.1, then v0.0.1), so the installer
+#                             can tell builds apart. The older -label-N
+#                             (v0.0.0-alpha-1) and legacy -rc.N stay accepted
+#                             for tags cut before that.
+#   workflow_dispatch      -> build-only REHEARSAL (MDM's pattern): tests +
+#                             MSI + round-trip + uploaded artifacts; nothing
+#                             published, no tag involved.
+#
+# TWO ARCHES (#205): the msi job is a matrix (x64 + arm64). The arm64 leg
+# cross-builds on the x64 runner — the GitHub Windows image ships the MSVC
+# ARM64 build tools (Microsoft.VisualStudio.Component.VC.Tools.ARM64 in the
+# runner-images readme; rustup only needs the Rust target) — and asserts
+# every shipped PE's machine field, because a wrong-arch TIP DLL fails
+# SILENTLY on ARM64 (it never loads into native apps). The x64 leg keeps the
+# silent install round-trip: an arm64 MSI cannot install on an x64 runner,
+# so that leg's install gate stays the x64 one until real ARM64 hardware
+# runs the #157/#205 install legs. Consequence (the build-setup.ps1
+# discipline): the arm64 pair is uploaded as the release-assets-arm64
+# ARTIFACT but is NOT attached to the draft release. Flip when the hardware
+# legs pass: add the arm64 .msi + .sha256 pair in the release job's ghArgs.
+# Failure coupling: the release job runs even when the arm64 leg fails
+# (`if: !cancelled()`, split per-arch verifies) — an x64 failure still
+# aborts assembly, and an arm64-only failure yields an x64-only draft plus
+# a workflow warning, never a silently missing release.
+# Both arches still build the bare MSI only (the Burn setup bundle stays a
+# local/script artifact — its acceptance test runs elsewhere).
+# NOT in this workflow yet: SignPath signing (2026-11-09 plan Phase R2 —
+# account application pending; runbook in that plan, signing order per
+# Store plan §1.3, non-negotiable inside-out). Until then every release is
+# UNSIGNED and the notes template says so. winget submission lives in its
+# own MANUAL workflow (winget.yml) so it can only run after the draft is
+# published — an in-pipeline submission would race the hand-publish and
+# point winget at an unpublished asset.
+#
+# The MSI BUNDLES the LM pack since 2026-11-06 (full installer, user
+# directive): the blobs are not committed — the msi job fetches the pinned
+# lm-pack-v1 zip via tools/fetch-lm-pack.ps1 (sha256 gate:
+# tools/lm-pack-v1.pin). The standalone pack release remains the per-user
+# path for older installs; it is ALWAYS the full zip only, never lite
+# (user directive 2026-10-03, data/README.md).
+#
+# Named release.yml (not the plan's store-release.yml): the workflow is
+# distribution-channel-neutral; the Store question is a submission concern,
+# not a build concern.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+# Dedupe same-ref double runs; never cancel mid-flight. Cross-tag asset
+# duplicates stay capped by gh-release-create-fails-if-exists (the
+# immutability guarantee, plan §Phase 2.11).
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+# One tag grammar, read by both the fail-fast validator in `test` and the
+# version resolver in `msi` ($env:TAG_RE / $env:TAG_SUFFIX_RE). Accepts vX.Y.Z,
+# vX.Y.Z-label.N and vX.Y.Z-label-N, and the legacy vX.Y.Z-rc.N alias; the BASE
+# must still pass the zero/bounds checks below. Validation table (PowerShell
+# -match, then those checks) — preserved from 01bb78b so it is not lost in a
+# commit message alone:
+#
+#   TAG                    REGEX   BASE       FULL GATE
+#   v0.0.0-alpha-1         MATCH   0.0.0      ACCEPT
+#   v0.0.0                 MATCH   0.0.0      ACCEPT
+#   v1.2.3-beta-12         MATCH   1.2.3      ACCEPT
+#   v0.0.0-rc-1            MATCH   0.0.0      ACCEPT
+#   v0.0.1-alpha.1         MATCH   0.0.1      ACCEPT (#212 scheme)
+#   v0.0.1-beta.1          MATCH   0.0.1      ACCEPT (#212 scheme)
+#   v0.2.0-rc.1            MATCH   0.2.0      ACCEPT (legacy alias)
+#   v0.0.0-alpha           NO      -          REJECT
+#   v0.0.0-alpha-          NO      -          REJECT
+#   v0.0.0-alpha-1-2       NO      -          REJECT
+#   v0.0.1-alpha           NO      -          REJECT
+#   v0.0.1-alpha.          NO      -          REJECT
+#   v0.0.0.1-alpha-1       NO      -          REJECT
+#   0.0.0-alpha-1          NO      -          REJECT
+#   v01.2.3                MATCH   01.2.3     REJECT (leading zero)
+#   v256.0.0               MATCH   256.0.0    REJECT (MSI bounds)
+env:
+  TAG_RE: '^v\d+\.\d+\.\d+(?:-(?:rc\.\d+|[A-Za-z][A-Za-z0-9]*[.-]\d+))?$'
+  TAG_SUFFIX_RE: '-(?:rc\.\d+|[A-Za-z][A-Za-z0-9]*[.-]\d+)$'
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable # pinned by rust-toolchain.toml — plan §Phase 2.2
+      - uses: Swatinem/rust-cache@v2
+      # Fail FAST on a malformed tag (N4): MSI ProductVersion bounds are
+      # 255.255.65535, no leading zeros — a bad tag must not burn the
+      # ~20-minute test gate before dying inside wix build. -label.N (#212,
+      # e.g. -alpha.1), -label-N (#129, e.g. -alpha-1) and legacy -rc.N are
+      # allowed; the BASE must pass the bounds.
+      - name: Validate tag version (MSI bounds)
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $t = $env:GITHUB_REF_NAME
+          if ($t -notmatch $env:TAG_RE) { throw "tag must be vX.Y.Z, vX.Y.Z-label.N, vX.Y.Z-label-N or legacy vX.Y.Z-rc.N (got $t)" }
+          $v = ($t -replace '^v', '') -replace $env:TAG_SUFFIX_RE, ''
+          $p = $v -split '\.'
+          if ($p | Where-Object { $_ -match '^0\d' }) { throw "no leading zeros allowed (got $v)" }
+          if ([int]$p[0] -gt 255 -or [int]$p[1] -gt 255 -or [int]$p[2] -gt 65535) { throw "version components exceed MSI limits 255.255.65535 (got $v)" }
+      - run: cargo test --workspace
+
+  msi:
+    needs: test
+    runs-on: windows-latest
+    strategy:
+      # One leg dying must not hide the other's result.
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # #205: arm64 cross-build. The image has the MSVC ARM64 tools; rustup
+      # needs the Rust target added to the pinned toolchain (rust-toolchain.toml).
+      - name: Add the aarch64 Rust target
+        if: matrix.arch == 'arm64'
+        run: rustup target add aarch64-pc-windows-msvc
+
+      # LM pack for the bundled MSI (full installer): sha256-pinned fetch —
+      # fails closed on any mismatch before the expensive cargo build.
+      - name: Fetch LM pack (pinned)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/fetch-lm-pack.ps1
+
+      # One resolver for both modes. Tag mode: version = the BASE X.Y.Z
+      # (MSI ProductVersion + PE stamp — a suffix cannot live in
+      # ProductVersion), asset_version = the full X.Y.Z(-label.N) (asset
+      # filename + release title). Dispatch mode: everything comes from
+      # [workspace.package].version; no tag, no prerelease.
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $t = $env:GITHUB_REF_NAME
+            if ($t -notmatch $env:TAG_RE) { throw "tag must be vX.Y.Z, vX.Y.Z-label.N, vX.Y.Z-label-N or legacy vX.Y.Z-rc.N (got $t)" }
+            $full = $t -replace '^v', ''
+            $base = $full -replace $env:TAG_SUFFIX_RE, ''
+            $prerelease = if ($full -ne $base) { 'true' } else { 'false' }
+            $tag = $t
+          } else {
+            $ws = [System.IO.File]::ReadAllText('Cargo.toml')
+            # Line-anchored `version` — an unanchored `version\s*=` would
+            # match inside a future `rust-version` key if it preceded the
+            # version key within [workspace.package].
+            $m = [regex]::Match($ws, '(?m)\[workspace\.package\][^\[]*?^\s*version\s*=\s*"([^"]+)"')
+            if (-not $m.Success) { throw 'cannot read [workspace.package].version from Cargo.toml' }
+            $base = $m.Groups[1].Value
+            $full = $base
+            $prerelease = 'false'
+            $tag = ''
+          }
+          "version=$base" >> $env:GITHUB_OUTPUT
+          "asset_version=$full" >> $env:GITHUB_OUTPUT
+          "prerelease=$prerelease" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      # PE stamping (tag builds only): the PEs carry no resource by default;
+      # build.rs embeds one from the workspace version, so rewriting that one
+      # line makes both PEs report the tag's BASE version (File/Product).
+      # .NET IO keeps the file UTF-8 without BOM (PS text pipelines
+      # double-encode — AGENTS.md). Fails closed when the regex matches
+      # nothing. Dispatch rehearsals build with the workspace version as-is.
+      - name: Stamp PE version from tag
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $v = '${{ steps.ver.outputs.version }}'
+          $text = [System.IO.File]::ReadAllText('Cargo.toml')
+          # Match-gated guard (NOT output equality): stamping to a version
+          # the manifest already carries is a legitimate no-op — tags are
+          # normally cut on the commit that bumped to the same X.Y.Z — and
+          # an output==input result there must not fail the run.
+          $m = [regex]::Match($text, '(?m)\[workspace\.package\][^\[]*?^\s*version\s*=\s*"[^"]*"')
+          if (-not $m.Success) { throw 'workspace version line not matched — PE stamping failed' }
+          $new = [regex]::Replace($text, '(?m)(\[workspace\.package\][^\[]*?^\s*version\s*=\s*)"[^"]*"', ('' + '$1' + '"' + $v + '"'))
+          [System.IO.File]::WriteAllText('Cargo.toml', $new, [System.Text.UTF8Encoding]::new($false))
+
+      - name: Build release PEs
+        run: cargo build --release ${{ matrix.arch == 'arm64' && '--target aarch64-pc-windows-msvc' || '' }} -p avro-keyboard -p avro-keyboard-host
+
+      # #134: the config app is the third shipped PE. Publish it with the
+      # SAME stamped version the two cargo PEs carry, then harvest its file
+      # list into the MSI fragment (the local path is tools\build-msi.ps1).
+      - name: Publish config app
+        id: config-app
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = '${{ steps.ver.outputs.version }}'
+          $publishDir = Join-Path (Get-Location).Path 'crates\config-winui\publish-slim'
+          $dotnet = "$env:LOCALAPPDATA\Microsoft\dotnet\dotnet.exe"
+          if (-not (Test-Path $dotnet)) { $dotnet = 'dotnet' }
+          # arm64 cross-publish needs the platform target on top of the RID
+          # (same switches as tools/build-msi.ps1 -Arch arm64).
+          [string[]]$plat = @()
+          if ('${{ matrix.arch }}' -eq 'arm64') { $plat += '-p:PlatformTarget=ARM64' }
+          & $dotnet publish (Join-Path (Get-Location).Path 'crates\config-winui\AvroKeyboardConfig.csproj') `
+              -c Release -r "win-${{ matrix.arch }}" -o $publishDir `
+              -p:SelfContained=false -p:WindowsAppSDKSelfContained=false `
+              -p:AvroVersion=$v @plat
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools\harvest-config.ps1 `
+              -PublishDir $publishDir -OutFile crates\installer\wix\ConfigApp.wxs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "publish_dir=$publishDir" >> $env:GITHUB_OUTPUT
+
+      - name: Install WiX
+        run: |
+          # WiX v7 requires accepting the OSMF EULA (WIX7015) — a legal
+          # acceptance, not a build flag, so the MSI job must not depend on
+          # it: it broke the whole msi job on 2026-11-06 (the v0.2.0 tag
+          # run) and on the 2026-11-11 rehearsal, both BEFORE an MSI was
+          # ever built. Pin v6, which reads the same v4-schema wxs and
+          # needs no acceptance. The UI extension must carry the SAME
+          # version — `wix extension add` otherwise fetches the newest
+          # (v7) one, which the v6 CLI cannot load (WIX6101).
+          dotnet tool install --global wix --version 6.0.2
+          wix extension add -g WixToolset.UI.wixext/6.0.2
+
+      # Fail loudly if the pin ever silently resolves to a different tool
+      # (e.g. v7 with its OSMF EULA acceptance) — same assert the local
+      # build path enforces in tools/build-msi.ps1.
+      - name: Assert WiX pin
+        run: |
+          # `wix --version` carries a build suffix (6.0.2+b8977d6) — compare
+          # the base.
+          $v = ((wix --version | Out-String).Trim() -split '\+')[0]
+          if ($v -ne '6.0.2') { throw "WiX pinned to 6.0.2, found '$v'" }
+
+      # Version comes from the resolver via the preprocessor var — the wxs
+      # is never rewritten in place.
+      # EULA RTF is regenerated from LICENSE.md on every build — it must not
+      # drift from the license doc.
+      - name: Build MSI
+        working-directory: crates/installer/wix
+        shell: pwsh
+        run: |
+          $v = '${{ steps.ver.outputs.version }}'
+          $publishDir = '${{ steps.config-app.outputs.publish_dir }}'
+          $suffix = if ('${{ matrix.arch }}' -eq 'arm64') { '-arm64' } else { '' }
+          # arm64 cargo output lives under the triple dir; BinDir must follow
+          # (main.wxs's default is the plain target\release).
+          $bindir = if ('${{ matrix.arch }}' -eq 'arm64') { '..\..\..\target\aarch64-pc-windows-msvc\release' } else { '..\..\..\target\release' }
+          powershell -NoProfile -ExecutionPolicy Bypass -File ..\..\..\tools\gen-license-rtf.ps1
+          wix build main.wxs ConfigApp.wxs -d "Version=$v" -d "ConfigPublishDir=$publishDir" -d "BinDir=$bindir" -o "..\..\..\target\release\AvroKeyboard-$v$suffix.msi" -arch ${{ matrix.arch }} -ext WixToolset.UI.wixext -pdbtype none
+
+      # A wrong-arch payload fails SILENTLY on ARM64 (the TIP DLL never loads
+      # into native apps), so read the PE machine field of every shipped PE —
+      # the same assert tools/build-msi.ps1 enforces locally (Assert-PeArch).
+      - name: Assert PE machine fields
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $arch = '${{ matrix.arch }}'
+          $machine = if ($arch -eq 'arm64') { 0xAA64 } else { 0x8664 }
+          $bindir = if ($arch -eq 'arm64') { 'target\aarch64-pc-windows-msvc\release' } else { 'target\release' }
+          foreach ($pe in @((Join-Path $bindir 'AvroKeyboard.dll'), (Join-Path $bindir 'AvroKeyboardHost.exe'), 'crates\config-winui\publish-slim\AvroKeyboardConfig.exe')) {
+            # PE header: e_lfanew at 0x3c, Machine 4 bytes into the signature.
+            $fs = [IO.File]::OpenRead($pe)
+            try {
+              $br = New-Object IO.BinaryReader($fs)
+              $fs.Position = 0x3c
+              $off = $br.ReadInt32()
+              $fs.Position = $off + 4
+              $got = $br.ReadUInt16()
+            } finally { $fs.Dispose() }
+            if ($got -ne $machine) { throw ("wrong architecture (PE machine 0x{0:X4}, expected 0x{1:X4} for $arch): $pe" -f $got, $machine) }
+            Write-Host ("machine 0x{0:X4} OK ($arch): $pe" -f $got)
+          }
+
+      # Store hard requirement (plan §1.2): initiating install must not show
+      # UI (/qn); UAC is allowed. Proves the deferred CAs + regsvr32 run
+      # unattended. Start-Process -Wait is mandatory (concurrent-msiexec
+      # gotcha, AGENTS.md). X64 ONLY: an arm64 MSI cannot install on an x64
+      # runner — the arm64 leg's gate is the PE machine assert above, and
+      # the real install legs await ARM64 hardware (#205).
+      - name: Silent install round-trip
+        if: matrix.arch == 'x64'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = '${{ steps.ver.outputs.version }}'
+          $msi = "target\release\AvroKeyboard-$v.msi"
+          # Both language registrations the DLL writes (mirrors the
+          # VerifyTsfDll CAs in main.wxs): bn-IN legacy + bn-BD default.
+          $tips = @(
+            'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{48E0917F-240B-4786-B6DF-9C20736E73E8}\LanguageProfile\0x00000445\{9A808248-44DC-43D6-B384-0005C5626714}',
+            'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{48E0917F-240B-4786-B6DF-9C20736E73E8}\LanguageProfile\0x00000845\{9A808248-44DC-43D6-B384-0005C5626714}'
+          )
+          Start-Process msiexec -Wait -ArgumentList '/i', $msi, '/qn', '/norestart'
+          foreach ($tip in $tips) {
+            if (-not (Test-Path $tip)) { throw "TIP profile key absent after silent install: $tip" }
+          }
+          # The bundled LM pack must land in the installed data dir.
+          $lmdir = Join-Path ${env:ProgramFiles} 'Avro Keyboard\data\lm'
+          $lmfiles = 'unigram.fst','succ.fst','bigram.fst','manifest.txt','ATTRIBUTION.txt'
+          foreach ($f in $lmfiles) {
+            if (-not (Test-Path (Join-Path $lmdir $f))) { throw "LM pack file absent after silent install: $f" }
+          }
+          # Issue #64 (license census): every distributed file must have an
+          # adjacent/documented license — assert the license docs install
+          # beside the DLLs.
+          #
+          # Issue #77: the font LICENSE TEXTS do NOT belong in %WINDIR%\Fonts
+          # (that folder is for font binaries only) — they install into the
+          # payload tree (INSTALLFOLDER\data\fonts\). The two .ttf files stay
+          # in the Windows Fonts folder, paired with the TrueType
+          # registrations + RegisterFonts (a past regression installed the
+          # fonts under data\fonts\ inside Program Files instead of
+          # registering them with the system — the font assert pins that
+          # contract).
+          $pf = Join-Path ${env:ProgramFiles} 'Avro Keyboard'
+          # #134: version transparency round-trip - all THREE shipped PEs
+          # must report the resolved (workspace/tag) version via VersionInfo.
+          # The string table, not FileVersionRaw, carries the full SemVer
+          # (e.g. 0.0.1-alpha.1) - same source VersionInfo.FileVersion reads.
+          $expected = '${{ steps.ver.outputs.version }}'
+          $pes = @(
+            (Join-Path $pf 'AvroKeyboard.dll'),
+            (Join-Path $pf 'AvroKeyboardHost.exe'),
+            (Join-Path $pf 'config\AvroKeyboardConfig.exe')
+          )
+          foreach ($pe in $pes) {
+            $got = (Get-Item $pe).VersionInfo.FileVersion
+            if ($got -ne $expected) { throw "PE FileVersion mismatch: $pe reports '$got' (expected '$expected')" }
+          }
+          Write-Host "PE FileVersion round-trip OK ($expected, 3 PEs)"
+          $docs = 'LICENSE.md','THIRD-PARTY-NOTICES.md'
+          foreach ($f in $docs) {
+            if (-not (Test-Path (Join-Path $pf $f))) { throw "license file absent after silent install: $f" }
+          }
+          $fontsdir = Join-Path $env:WINDIR 'Fonts'
+          foreach ($f in 'kalpurush.ttf','Siyamrupali.ttf') {
+            if (-not (Test-Path (Join-Path $fontsdir $f))) { throw "font file absent after silent install: $f" }
+          }
+          $fontlicdir = Join-Path $pf 'data\fonts'
+          foreach ($f in 'Kalpurush-OFL.txt','SiyamRupali-gpl.txt') {
+            if (-not (Test-Path (Join-Path $fontlicdir $f))) { throw "font license file absent after silent install: $f" }
+            if (Test-Path (Join-Path $fontsdir $f)) { throw "font license file must not be in the Windows Fonts folder: $f" }
+          }
+          # #97: file PRESENCE is not registration — the TrueType='yes'
+          # components pair with the RegisterFonts action, which must have
+          # written the per-font values under CurrentVersion\Fonts. Assert
+          # the registry entries exist with the right file data.
+          $fontreg = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts'
+          $fontregs = @(@('Kalpurush (TrueType)','kalpurush.ttf'), @('Siyam Rupali (TrueType)','Siyamrupali.ttf'))
+          foreach ($pair in $fontregs) {
+            $v = (Get-ItemProperty $fontreg -Name $pair[0] -ErrorAction SilentlyContinue).($pair[0])
+            if (-not $v) { throw "font REGISTRATION absent after install: registry value '$($pair[0])' missing under CurrentVersion\Fonts" }
+            if ($v -notlike "*$($pair[1])*") { throw "font registration data mismatch: '$($pair[0])' = $v (expected to reference $($pair[1]))" }
+          }
+          Write-Host 'font REGISTRATION asserted (CurrentVersion\Fonts entries)'
+          # #130: the en-US (0x0409) fallback profile is INTENTIONAL — it is
+          # the IME's own Latin mode (crates/tsf/src/registration.rs registers
+          # it deliberately). Pin its presence, and pin the Bangla profile
+          # Description via CODEPOINTS: reg.exe's OEM codepage renders Bangla
+          # as '?' — a display artifact, not corruption (#130).
+          $enProfile = Join-Path 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{48E0917F-240B-4786-B6DF-9C20736E73E8}\LanguageProfile\0x00000409' '{5F7B3C1D-9E42-4A81-8C0D-6A2B4E5F7C90}'
+          if (-not (Test-Path $enProfile)) { throw 'en-US fallback profile key absent after install (intentional Latin-mode profile, #130)' }
+          $desc = (Get-ItemProperty ('HKLM:\SOFTWARE\Microsoft\CTF\TIP\{48E0917F-240B-4786-B6DF-9C20736E73E8}\LanguageProfile\0x00000845\{9A808248-44DC-43D6-B384-0005C5626714}')).Description
+          $cp = ($desc.ToCharArray() | ForEach-Object { 'U+{0:X4}' -f [int]$_ }) -join ' '
+          if ($cp -notlike '*U+0985*') { throw "profile Description is not Bangla (codepoints: $cp) — value corrupted (#130)" }
+          Write-Host "profile Description Bangla asserted (codepoints $cp)"
+          # #132: the WinUI settings app ships under config\ — assert the
+          # exe installed, and RUN its selftest (exercises registry +
+          # user.dict backends on the real installed copy).
+          $cfgexe = Join-Path $pf 'config\AvroKeyboardConfig.exe'
+          if (-not (Test-Path $cfgexe)) { throw 'config app exe absent after install (#132)' }
+          # presence-only here: the app needs the Windows App SDK runtime and
+          # its selftest needs it too - that runtime-level selftest runs
+          # in the Burn bundle acceptance test, not this bare-MSI round-trip.
+          Start-Process msiexec -Wait -ArgumentList '/x', $msi, '/qn', '/norestart'
+          foreach ($tip in $tips) {
+            if (Test-Path $tip) { throw "TIP profile key still present after silent uninstall: $tip" }
+          }
+          foreach ($f in $lmfiles) {
+            if (Test-Path (Join-Path $lmdir $f)) { throw "LM pack file still present after silent uninstall: $f" }
+          }
+          foreach ($f in $docs) {
+            if (Test-Path (Join-Path $pf $f)) { throw "license file still present after silent uninstall: $f" }
+          }
+          foreach ($f in 'Kalpurush-OFL.txt','SiyamRupali-gpl.txt') {
+            if (Test-Path (Join-Path $fontlicdir $f)) { throw "font license file still present after silent uninstall: $f" }
+          }
+          # The #74 contract's other half: the font BINARIES (installed by the
+          # MSI with TrueType registration + RegisterFonts) must be gone too.
+          foreach ($f in 'kalpurush.ttf','Siyamrupali.ttf') {
+            if (Test-Path (Join-Path $fontsdir $f)) { throw "font file still present after silent uninstall: $f" }
+          }
+          # #97 counterpart: the registration entries must be gone too.
+          foreach ($pair in $fontregs) {
+            if (Get-ItemProperty $fontreg -Name $pair[0] -ErrorAction SilentlyContinue) { throw "font REGISTRATION still present after silent uninstall: '$($pair[0])'" }
+          }
+          # #130 counterpart: the intentional en-US fallback profile unregisters cleanly too.
+          if (Test-Path $enProfile) { throw 'en-US fallback profile key still present after silent uninstall (#130)' }
+          if (Test-Path (Join-Path $pf 'config\AvroKeyboardConfig.exe')) { throw 'config app exe still present after silent uninstall (#132)' }
+          Write-Host 'silent round-trip OK'
+
+      - name: SHA256 + asset naming
+        shell: pwsh
+        run: |
+          $v = '${{ steps.ver.outputs.version }}'
+          $av = '${{ steps.ver.outputs.asset_version }}'
+          $suffix = if ('${{ matrix.arch }}' -eq 'arm64') { '-arm64' } else { '' }
+          $msi = "target\release\AvroKeyboard-$v$suffix.msi"
+          # An RC's ProductVersion is the base, but the asset carries the
+          # full tag version so side-loaded files are unambiguous. MOVE (not
+          # copy) so exactly one .msi/.sha256 pair exists for the upload.
+          $asset = "target\release\AvroKeyboard-$av$suffix.msi"
+          if ($asset -ne $msi) { Move-Item $msi $asset }
+          $h = (Get-FileHash $asset -Algorithm SHA256).Hash.ToLower()
+          # LF-only line ending (Out-File on Windows emits CRLF, and
+          # sha256sum -c on a CRLF file reads the name as "file\r" and
+          # fails the lookup — the git-bash verify path on Windows).
+          [System.IO.File]::WriteAllText("$asset.sha256", "$h  AvroKeyboard-$av$suffix.msi" + "`n", [System.Text.Encoding]::ASCII)
+          Get-Content "$asset.sha256"
+
+      # Tag builds only: an attestation is a PUBLIC ledger entry — a
+      # dispatch rehearsal must not mint provenance for an unreleased build.
+      # Best-effort (continue-on-error) while this repo is private: artifact
+      # attestations on private repos require GitHub Enterprise Cloud (#225).
+      - name: Build provenance (SLSA)
+        id: attest
+        if: github.ref_type == 'tag'
+        continue-on-error: true
+        uses: actions/attest-build-provenance@v2
+        with:
+          # MSI + both PEs: each subject gets its own attestation, so the
+          # DLL/exe inside the installer is attributable too, not just the
+          # container (plan R4 cheap row).
+          subject-path: |
+            target/release/AvroKeyboard-${{ steps.ver.outputs.asset_version }}${{ matrix.arch == 'arm64' && '-arm64' || '' }}.msi
+            ${{ matrix.arch == 'arm64' && 'target/aarch64-pc-windows-msvc/release' || 'target/release' }}/AvroKeyboard.dll
+            ${{ matrix.arch == 'arm64' && 'target/aarch64-pc-windows-msvc/release' || 'target/release' }}/AvroKeyboardHost.exe
+
+      # v0.0.1-alpha.1's tag run: this echo died under the pwsh runner wrapper
+      # ("string is missing the terminator") on a line that parses cleanly in
+      # Windows PowerShell 5.1 — pwsh 7 tokenizes the single-line run block
+      # differently. Single-quoted Write-Host in an explicit pwsh multiline
+      # block cannot trip either parser (#225).
+      - name: Announce a provenance gap on the draft
+        if: github.ref_type == 'tag' && steps.attest.outcome == 'failure'
+        shell: pwsh
+        run: |
+          Write-Host '::warning::SLSA provenance could not be minted - the draft ships WITHOUT attestations (private repositories need GitHub Enterprise Cloud for attestations; #225)'
+
+      # Both modes: the rehearsal downloads these; a tag run keeps them for
+      # post-mortem next to the release. Per-arch names: upload-artifact v4
+      # rejects duplicate names across matrix legs.
+      - name: Upload artifacts
+        # always(): a leg that dies AFTER producing the .msi (e.g. in the
+        # sha step) must still leave its artifact for the post-mortem.
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets-${{ matrix.arch }}
+          path: |
+            target/release/AvroKeyboard-*.msi
+            target/release/AvroKeyboard-*.msi.sha256
+          if-no-files-found: error
+
+  # Assembles the draft after the msi legs, DECOUPLED from the arm64 leg
+  # (review 2026-11-29 finding 1): `needs` on a matrix job gates on BOTH
+  # legs, which would let an arm64-only failure suppress the release — the
+  # arm64 leg is precisely the unproven one (its runner tools have never
+  # run under Actions, #115). So the job runs even on leg failure, and the
+  # split verifies decide: a missing X64 pair still aborts assembly (the
+  # release is x64-based), an arm64-only failure downgrades to an x64-only
+  # draft with a workflow warning. Total failure (no artifacts at all)
+  # fails the download step.
+  release:
+    needs: msi
+    if: ${{ !cancelled() && needs.msi.result != 'skipped' }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Same resolver as the msi job (duplicated until a composite action
+      # earns its keep — a second consumer is exactly what this is).
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $t = $env:GITHUB_REF_NAME
+            if ($t -notmatch $env:TAG_RE) { throw "tag must be vX.Y.Z, vX.Y.Z-label.N, vX.Y.Z-label-N or legacy vX.Y.Z-rc.N (got $t)" }
+            $full = $t -replace '^v', ''
+            $base = $full -replace $env:TAG_SUFFIX_RE, ''
+            $prerelease = if ($full -ne $base) { 'true' } else { 'false' }
+            $tag = $t
+          } else {
+            $ws = [System.IO.File]::ReadAllText('Cargo.toml')
+            $m = [regex]::Match($ws, '(?m)\[workspace\.package\][^\[]*?^\s*version\s*=\s*"([^"]+)"')
+            if (-not $m.Success) { throw 'cannot read [workspace.package].version from Cargo.toml' }
+            $base = $m.Groups[1].Value
+            $full = $base
+            $prerelease = 'false'
+            $tag = ''
+          }
+          "asset_version=$full" >> $env:GITHUB_OUTPUT
+          "prerelease=$prerelease" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - name: Download built assets (both arches)
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-assets-*
+          merge-multiple: true
+          path: target/release
+
+      # Required half: the draft release is x64-based, so a missing or
+      # corrupt x64 pair must abort assembly.
+      - name: Verify the x64 pair against its sidecar
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $av = '${{ steps.ver.outputs.asset_version }}'
+          $msi = Join-Path 'target\release' "AvroKeyboard-$av.msi"
+          $sidecar = Join-Path 'target\release' "AvroKeyboard-$av.msi.sha256"
+          if (-not (Test-Path $msi)) { throw "built x64 MSI missing (did the x64 leg fail?): $msi" }
+          if (-not (Test-Path $sidecar)) { throw "sha256 sidecar missing: $sidecar" }
+          $want = ((Get-Content $sidecar -Raw) -split ' ')[0].Trim()
+          $got = (Get-FileHash $msi -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $want) { throw "sha256 mismatch for the x64 MSI (sidecar says $want, file hashes $got)" }
+          Write-Host 'x64 pair verified against its sidecar'
+
+      # Warn-only half: the arm64 pair is artifact-only (#205 discipline),
+      # so its absence or transit corruption must not block the draft.
+      - name: Verify the arm64 pair against its sidecar
+        shell: pwsh
+        run: |
+          $av = '${{ steps.ver.outputs.asset_version }}'
+          $msi = Join-Path 'target\release' "AvroKeyboard-$av-arm64.msi"
+          $sidecar = Join-Path 'target\release' "AvroKeyboard-$av-arm64.msi.sha256"
+          if (-not (Test-Path $msi) -or -not (Test-Path $sidecar)) {
+            Write-Host "::warning::arm64 MSI pair missing - the arm64 leg failed; this run assembles an x64-only release, and the arm64 leg needs fixing before a tag can attach arm64 (#205)"
+            exit 0
+          }
+          $want = ((Get-Content $sidecar -Raw) -split ' ')[0].Trim()
+          $got = (Get-FileHash $msi -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $want) {
+            Write-Host "::warning::arm64 sha256 mismatch after download (sidecar $want, file $got) - the artifact is corrupted in transit; it is not attached, so the draft is unaffected"
+          } else {
+            Write-Host 'arm64 pair verified (artifact-only)'
+          }
+
+      # DRAFT by default (plan R1): a draft is invisible to the public and
+      # never marked latest; publishing is the required manual checkpoint:
+      #   gh release edit <tag> --draft=false
+      # A prerelease tag additionally gets --prerelease so even a published RC
+      # never claims releases/latest. gh release create fails if the
+      # release/tag assets already exist — that failure IS the immutability
+      # guarantee (plan §Phase 2.11).
+      - name: Create draft release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $av = '${{ steps.ver.outputs.asset_version }}'
+          $tag = '${{ steps.ver.outputs.tag }}'
+          $pre = '${{ steps.ver.outputs.prerelease }}'
+          $msi = "target\release\AvroKeyboard-$av.msi"
+          $h = (Get-FileHash $msi -Algorithm SHA256).Hash.ToLower()
+          # Notes come from the committed template — ASCII-only per the
+          # PS 5.1 encoding rule; .NET IO writes UTF-8 without BOM.
+          # {{RC_NOTICE}} stays empty for stable tags.
+          $tpl = [System.IO.File]::ReadAllText('.github/release-notes-template.md')
+          $rc = ''
+          if ($pre -eq 'true') {
+            $rc = "**Release candidate $tag** - pre-release for testing; the" + [Environment]::NewLine +
+              "MSI ProductVersion is the base version. A stable release" + [Environment]::NewLine +
+              "supersedes it - do not distribute widely." + [Environment]::NewLine
+          }
+          $notes = $tpl.Replace('{{RC_NOTICE}}', $rc).Replace('{{VERSION}}', $av).Replace('{{SHA256}}', $h)
+          $notesPath = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          [System.IO.File]::WriteAllText($notesPath, $notes, [System.Text.UTF8Encoding]::new($false))
+          # #205 FLIP: when the ARM64 install legs pass on hardware, attach
+          # the arm64 pair here: + "target\release\AvroKeyboard-$av-arm64.msi",
+          # + "target\release\AvroKeyboard-$av-arm64.msi.sha256"
+          $ghArgs = @('release', 'create', $tag, '--verify-tag', '--draft', '--title', "Avro Keyboard $av", '--notes-file', $notesPath, $msi, "$msi.sha256")
+          if ($pre -eq 'true') { $ghArgs += '--prerelease' }
+          & gh @ghArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "DRAFT created (x64 assets) - arm64 pair rides in the release-assets-arm64 artifact until the #205 install legs pass."
+          Write-Host "Verify assets + notes at https://github.com/$env:GITHUB_REPOSITORY/releases then publish:"
+          Write-Host "  gh release edit $tag --repo $env:GITHUB_REPOSITORY --draft=false"

@@ -1,0 +1,139 @@
+<local:SettingsPage
+    x:Class="AvroKeyboardConfig.Pages.DictionaryPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:local="using:AvroKeyboardConfig.Pages"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xmlns:settings="using:CommunityToolkit.WinUI.Controls"
+    mc:Ignorable="d"
+    NavigationCacheMode="Required">
+
+    <ScrollViewer x:Name="PageScroll">
+        <StackPanel x:Name="PageColumn" Padding="44,32,44,48" Spacing="4">
+
+            <Grid>
+                <TextBlock x:Name="PageTitle" Text="Dictionary" Style="{StaticResource TitleTextBlockStyle}" VerticalAlignment="Center" />
+                <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                    <Button x:Name="ImportBtn" Click="Import_Click" AutomationProperties.Name="Import dictionary" />
+                    <Button x:Name="ExportBtn" Click="Export_Click" AutomationProperties.Name="Export dictionary" />
+                </StackPanel>
+            </Grid>
+
+            <!-- Staged-changes banner: the native InfoBar pattern (severity
+                 warning, actions inline) — hidden until edits exist. -->
+            <InfoBar
+                x:Name="DirtyBar"
+                IsOpen="False"
+                Visibility="Collapsed"
+                Margin="0,12,0,0"
+                IsClosable="False"
+                Severity="Warning">
+                <InfoBar.Content>
+                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="0,0,12,0">
+                        <Button x:Name="DiscardBtn" Click="Discard_Click" AutomationProperties.Name="Discard staged edits" />
+                        <Button x:Name="SaveBtn" Style="{StaticResource AccentButtonStyle}" Click="Save_Click" AutomationProperties.Name="Save dictionary" />
+                    </StackPanel>
+                </InfoBar.Content>
+            </InfoBar>
+
+            <TextBlock x:Name="CountText" Style="{StaticResource CaptionTextBlockStyle}" Margin="2,12,0,8" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
+            <settings:SettingsCard x:Name="LearnCard">
+                <settings:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE734;" />
+                </settings:SettingsCard.HeaderIcon>
+                <ToggleSwitch x:Name="LearnToggle" OnContent="" OffContent="" Toggled="LearnToggle_Toggled" AutomationProperties.Name="Learn words as you type" />
+            </settings:SettingsCard>
+
+            <TextBlock x:Name="EntriesHeader" Style="{StaticResource SectionHeader}" />
+
+            <!-- Add-a-word row: opens the dialog (native Settings pattern for
+                 list additions; keeps the page free of always-visible inputs). -->
+            <settings:SettingsCard x:Name="AddCard">
+                <settings:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE710;" />
+                </settings:SettingsCard.HeaderIcon>
+                <Button x:Name="AddBtn" Style="{StaticResource AccentButtonStyle}" Click="Add_Click" AutomationProperties.Name="Add entry" />
+            </settings:SettingsCard>
+
+            <Border Style="{StaticResource Card}" Margin="0,12,0,0">
+                <Grid RowSpacing="12">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <AutoSuggestBox x:Name="FilterBox" QueryIcon="Find" TextChanged="FilterBox_TextChanged" AutomationProperties.Name="Filter entries" />
+
+                    <!-- Tabular pattern (winui-design): header Grid above a
+                         Grid-based ListView ItemTemplate — WinUI has no DataGrid. -->
+                    <Grid x:Name="HeaderRow" Grid.Row="1" ColumnSpacing="12" Padding="12,0,12,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="180" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="ColKey" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock x:Name="ColValue" Grid.Column="1" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </Grid>
+                    <!-- Virtualized rows: ItemsRepeater in the new ScrollView,
+                         with an AnnotatedScrollBar letter-jump rail (the WASDK
+                         1.4 pair, like Photos). Rows also get a right-click
+                         MenuFlyout (copy the word / delete the entry). -->
+                    <Grid Grid.Row="2" Height="420" ColumnSpacing="4">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <ScrollView x:Name="RowsScroll" VerticalScrollBarVisibility="Hidden">
+                            <ItemsRepeater x:Name="RowsList">
+                                <ItemsRepeater.Layout>
+                                    <StackLayout />
+                                </ItemsRepeater.Layout>
+                                <ItemsRepeater.ItemTemplate>
+                                    <DataTemplate x:DataType="local:DictRow">
+                                        <Grid MinHeight="40" ColumnSpacing="12" Padding="12,0,12,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="180" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="{x:Bind Key}" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Grid.Column="1" Text="{x:Bind Value}" FontFamily="Nirmala UI" FontSize="15" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                            <Button
+                                                Grid.Column="2"
+                                                Style="{StaticResource GhostIconButton}"
+                                                Click="Delete_Click"
+                                                Tag="{x:Bind Key}"
+                                                AutomationProperties.Name="{x:Bind Key}"
+                                                ToolTipService.ToolTip="Delete entry"
+                                                VerticalAlignment="Center">
+                                                <FontIcon Glyph="&#xE711;" FontSize="14" />
+                                            </Button>
+                                            <Grid.ContextFlyout>
+                                                <MenuFlyout>
+                                                    <MenuFlyoutItem Text="Copy word" Click="RowCopy_Click" />
+                                                    <MenuFlyoutItem Text="Delete entry" Click="RowDelete_Click" />
+                                                </MenuFlyout>
+                                            </Grid.ContextFlyout>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsRepeater.ItemTemplate>
+                            </ItemsRepeater>
+                        </ScrollView>
+                        <AnnotatedScrollBar
+                            x:Name="RowsRail"
+                            Grid.Column="1"
+                            Margin="2,0,0,0"
+                            DetailLabelRequested="RowsRail_DetailLabel" />
+                    </Grid>
+                    <StackPanel x:Name="EmptyHint" Grid.Row="3" Visibility="Collapsed" HorizontalAlignment="Center" Spacing="4" Margin="0,24,0,24">
+                        <TextBlock x:Name="EmptyTitle" HorizontalAlignment="Center" Style="{StaticResource BodyStrongTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock x:Name="EmptySub" HorizontalAlignment="Center" Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</local:SettingsPage>

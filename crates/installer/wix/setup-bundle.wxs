@@ -1,0 +1,88 @@
+<?xml version='1.0' encoding='utf-8'?>
+<!--
+  Burn setup bundle: ONE setup.exe that installs the settings app's single
+  machine-wide prerequisite (the Windows App SDK runtime) and then the Avro
+  Keyboard MSI (app + IME + data).
+
+  The settings app is NativeAOT (#157, option B1): a native exe that needs no
+  .NET runtime, so the bundle no longer chains the .NET Desktop Runtime.
+
+  Per Microsoft's deployment guidance the Windows App SDK runtime installer
+  runs UNCONDITIONALLY and performs the "is it needed?" check itself:
+  "If an app attempts installation of the Windows App SDK when all the MSIX
+  package dependencies are already installed on the machine, then the
+  installation is not performed" (deployment guide, Deployment scenarios).
+  There is no Burn search for a pre-check: MSIX packages leave no
+  ARP/registry marker, and Microsoft's own detection code queries several
+  per-architecture packages through PackageManager. Known cost: the runtime
+  payload is downloaded before that check runs, also on PCs that already
+  have it.
+
+  Two bundles come out of this one source (tools\build-setup.ps1 -Arch):
+  x64 (default) and arm64. They differ ONLY in the runtime installer and
+  the MSI they chain; the script passes both as defines. Both share the
+  UpgradeCode, so on an ARM64 PC the arm64 bundle replaces an earlier x64
+  install instead of sitting beside it.
+
+  The runtime payload is remote: downloaded on demand from the official URL,
+  nothing embedded, so this setup.exe stays small. It is authored from the
+  pinned local copy (data\runtime-installers, verified against
+  data\runtime-installers.pin by tools\fetch-runtime-installers.ps1 before
+  this build) and the binder derives Burn's SHA-512 from those bytes - there
+  is no hand-copied hash to drift.
+-->
+<!-- Filled in by tools\build-setup.ps1 per -Arch (the defaults below are the
+     x64 bundle, so a bare `wix build` still produces it). The runtime name is
+     cross-checked against data\runtime-installers.pin by the script. -->
+<?ifndef WinAppSdkRuntime ?>
+<?define WinAppSdkRuntime = "windowsappruntimeinstall-x64.exe" ?>
+<?endif?>
+<?ifndef MsiPath ?>
+<?define MsiPath = "../../../target/release/AvroKeyboard-$(var.Version).msi" ?>
+<?endif?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util"
+     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
+  <Bundle
+      Name="Avro Keyboard"
+      Version="$(var.Version)"
+      Manufacturer="OmicronLab"
+      UpgradeCode="{2F5A9C31-8B44-4E0D-9A7B-6C15D2E4F8A0}">
+    <!-- WiX v4+ schema: the bootstrapper application is a
+         BootstrapperApplication element whose child names the standard BA,
+         and the standard BA requires an explicit Theme. (The v3 form,
+         BootstrapperApplicationRef with that child, is WIX0005; a missing
+         Theme is WIX0010 - the bundle never compiled either way.) -->
+    <BootstrapperApplication>
+      <bal:WixStandardBootstrapperApplication Theme="rtfLicense" LicenseFile="License.rtf"/>
+    </BootstrapperApplication>
+
+    <Chain DisableRollback="no">
+      <!-- Windows App SDK runtime 1.8: shared, machine-wide, idempotent.
+           Remote: downloaded on demand from the official aka.ms link.
+           Silent flag verified against the pinned build's help output
+           (1.8.260921): the accepted silent flag is "-q" (long form: two
+           dashes + quiet); this installer has NO norestart option at all, so
+           the "/quiet /norestart" spelling seen in community posts is
+           rejected. Reboot is not part of its documented flow.
+           No DetectCondition on purpose (WIX1161 is the compiler's standing
+           nudge to add one): MSIX packages leave nothing to detect, and the
+           installer's own "already installed -> not performed" rule covers
+           the case. -->
+      <ExePackage
+          Id="WinAppSDKRuntime"
+          DisplayName="Windows App SDK Runtime 1.8"
+          InstallArguments="--quiet"
+          Permanent="yes">
+        <ExePackagePayload
+            SourceFile="../../../data/runtime-installers/$(var.WinAppSdkRuntime)"
+            Name="$(var.WinAppSdkRuntime)"
+            DownloadUrl="https://aka.ms/windowsappsdk/1.8/1.8.260921001/$(var.WinAppSdkRuntime)"
+            Compressed="no"/>
+      </ExePackage>
+      <MsiPackage
+          Id="AvroKeyboardMsi"
+          SourceFile="$(var.MsiPath)"/>
+    </Chain>
+  </Bundle>
+</Wix>

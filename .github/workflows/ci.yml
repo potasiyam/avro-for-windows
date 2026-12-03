@@ -1,0 +1,93 @@
+# Tier 0 of #115 and the ONLY PR-triggered tier since the 2026-11-27 trigger
+# policy (maintainer directive: Actions NEVER run per-commit; minimal on PR;
+# maximal on release): cheap, cross-platform gates on PRs only. Ubuntu only
+# (1x minute rate) - no Windows, no MSI, no rehearsal. The Windows-only work
+# (workspace tests, TIP cdylib link, WinUI build/test, notices drift) moved to
+# ON-DEMAND (workflow_dispatch) in ci-windows.yml (Tier 1); the MSI round-trip
+# stays tag-only in release.yml (Tier 2). Plain pushes to main run NOTHING -
+# the local gates are the merge gate.
+#
+# docs-only changes skip these code jobs via paths-ignore; docs-guard.yml (fast,
+# ubuntu) still runs on every PR and covers AGENTS size, doc links + directives.
+# Database.db3 is committed in-repo, so the DB-golden tests run on every clone;
+# `require_real_db!` (Reference-Comment-Policy-2026-10-31 §placeholder-db) stays
+# as the loud guard if it vanishes.
+name: CI
+
+on:
+  pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'data/README.md'
+  workflow_dispatch:
+
+# A newer run on the same ref supersedes in-flight ones (saves Actions minutes
+# when several commits land in quick succession). Per-ref, cancel-in-progress.
+# Distinct group name from ci-windows.yml so the two tiers never cancel EACH
+# OTHER - only their own superseded runs.
+concurrency:
+  group: ci-tier0-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # fmt is ENFORCED (the workspace is rustfmt-clean); clippy stays REPORT-ONLY
+  # until the #108 cleanup (111 warnings + 2 not_unsafe_ptr_arg_deref in
+  # parser-capi). Mirrors tools/quality-gates.ps1 verbatim: clippy output is
+  # always shown and a non-zero exit is announced loudly (on ubuntu it can be
+  # a windows-* crate compile failure, not lints) but never silently swallowed.
+  lint:
+    name: fmt + clippy (ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy,rustfmt
+      - uses: Swatinem/rust-cache@v2
+      # The dtolnay call above installs its components into the `stable`
+      # toolchain, but rust-toolchain.toml overrides every cargo invocation to
+      # the pinned channel — auto-installed WITHOUT components once stable
+      # moved past 1.97.1 (first real run after the #115 blackout caught it:
+      # "'cargo-fmt' is not installed for the toolchain
+      # '1.97.1-x86_64-unknown-linux-gnu'"). Install the components onto the
+      # PINNED toolchain explicitly, reading the channel from the pin file so
+      # a bump carries this fix along.
+      - name: rustfmt + clippy on the pinned toolchain
+        run: |
+          VER=$(awk -F'"' '/^channel = /{print $2}' rust-toolchain.toml)
+          rustup toolchain install "$VER" --profile minimal
+          rustup component add rustfmt clippy
+      - name: fmt (enforced)
+        run: cargo fmt --all -- --check
+      - name: clippy (report-only until #108)
+        shell: bash
+        run: |
+          set +e
+          cargo clippy --workspace --all-targets
+          code=$?
+          if [ "$code" -ne 0 ]; then
+            echo "::notice::clippy exited $code (report-only until #108; on ubuntu a non-zero exit can be a windows-* crate compile failure, not lints)"
+          fi
+          exit 0
+
+  # Release gate #66 criterion 1: zero typed-content logging. Every
+  # alog!/probe( format string must be in tools/log-allowlist.txt (hand-
+  # audited: counts, HRESULTs, timings, paths, flags only), and no
+  # println!/eprintln!/print!/dbg! may appear in production source.
+  log-gate:
+    name: log gate (zero user content)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: pwsh -File tools/log-gate.ps1
+
+  parser:
+    name: parser (ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p avro-keyboard-parser

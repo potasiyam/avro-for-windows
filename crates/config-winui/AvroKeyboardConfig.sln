@@ -1,0 +1,34 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AvroKeyboardConfig", "AvroKeyboardConfig.csproj", "{A89E1F26-601D-4E5A-B991-B08B90A33477}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AvroKeyboardConfig.Core", "Core\AvroKeyboardConfig.Core.csproj", "{0529ECA0-C6A2-40C1-81CF-9218C280753D}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AvroKeyboardConfig.Core.Tests", "Tests\AvroKeyboardConfig.Core.Tests.csproj", "{334607F9-949F-4855-9D81-D86B6304C101}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{A89E1F26-601D-4E5A-B991-B08B90A33477}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A89E1F26-601D-4E5A-B991-B08B90A33477}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A89E1F26-601D-4E5A-B991-B08B90A33477}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A89E1F26-601D-4E5A-B991-B08B90A33477}.Release|Any CPU.Build.0 = Release|Any CPU
+		{0529ECA0-C6A2-40C1-81CF-9218C280753D}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{0529ECA0-C6A2-40C1-81CF-9218C280753D}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{0529ECA0-C6A2-40C1-81CF-9218C280753D}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{0529ECA0-C6A2-40C1-81CF-9218C280753D}.Release|Any CPU.Build.0 = Release|Any CPU
+		{334607F9-949F-4855-9D81-D86B6304C101}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{334607F9-949F-4855-9D81-D86B6304C101}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{334607F9-949F-4855-9D81-D86B6304C101}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{334607F9-949F-4855-9D81-D86B6304C101}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+EndGlobal

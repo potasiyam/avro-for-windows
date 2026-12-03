@@ -1,0 +1,25 @@
+[package]
+name = "avro-keyboard-config"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "AvroKeyboard settings backend library — registry/file/TSF probes and mutations. Consumed by the always-on host (crates/host); the settings UI is the WinUI app (crates/config-winui). The egui and GPUI windows were removed 2026-10-26."
+
+[lib]
+name = "avro_keyboard_config"
+path = "src/lib.rs"
+
+[dependencies]
+avro-keyboard-parser = { path = "../parser" }
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_TextServices",
+] }
+windows-registry = "0.6.1"

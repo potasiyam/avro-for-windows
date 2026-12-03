@@ -1,0 +1,244 @@
+//! Named-kernel-object guards for the host and the WinUI config app
+//! (#65). TWO disjoint pairs — the `Local\AvroKeyboardConfig.*` pair is
+//! held and consumed ONLY by the host process (the "Config" in those
+//! names is a historical misnomer: `acquire` is called from the host's
+//! `main`, never from either config exe), while the
+//! `Local\AvroKeyboard.Config.*` pair is held and consumed ONLY by the
+//! WinUI config app (`crates/config-winui`): the host probes its mutex
+//! and signals its event, but never holds either. Each event follows the
+//! named-kernel-object holder rule — the consumer holds the handle or the
+//! signal dies with the object; each event therefore has exactly ONE
+//! consumer, so a manual-reset event's reset can never swallow another
+//! consumer's observation.
+
+#![allow(unsafe_code)]
+
+use std::sync::OnceLock;
+
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, WAIT_OBJECT_0,
+};
+use windows::Win32::System::Threading::{
+    CreateEventW, CreateMutexW, OpenMutexW, ResetEvent, SetEvent, WaitForSingleObject,
+    SYNCHRONIZATION_SYNCHRONIZE,
+};
+
+/// HOST's single-instance mutex (second host launch loses, signals the
+/// show event below, exits). Name says "Config"; owner is the host —
+/// kept unchanged so installed hosts and this one never coexist.
+pub const MUTEX_NAME: &str = "Local\\AvroKeyboardConfig.SingleInstance";
+/// Event a second HOST launch signals to ask the running host to reveal
+/// the settings window. Held + awaited + reset by the host only.
+pub const SHOW_EVENT_NAME: &str = "Local\\AvroKeyboardConfig.ShowSettings";
+
+/// WinUI config app's single-instance mutex (AvroKeyboardConfig.exe holds
+/// it for its lifetime; `config_app_running` probes it). Distinct namespace
+/// from the host pair above — the host holds the `AvroKeyboardConfig.*`
+/// mutex itself, so the app reusing that name would see the HOST and exit
+/// at every launch (#65).
+pub const CONFIG_MUTEX_NAME: &str = "Local\\AvroKeyboard.Config.SingleInstance";
+/// Event the WinUI config app holds; the host (and the app's own second
+/// instance) signal it to restore/focus the existing settings window
+/// instead of spawning a duplicate (#65). Held + consumed by the app only.
+pub const CONFIG_SHOW_EVENT_NAME: &str = "Local\\AvroKeyboard.Config.ShowSettings";
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+// SAFETY: OpenMutexW/CreateMutexW with a NUL-terminated wide name owned for the call; handle semantics only, no pointer aliasing.
+/// Does a named mutex exist right now (i.e. is its holder process alive)?
+fn mutex_exists(name: &str) -> bool {
+    let name = wide(name);
+    unsafe {
+        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(name.as_ptr())) {
+            // The probe handle must NOT outlive the check: windows-rs HANDLE
+            // has no Drop, so a leaked handle would keep the mutex object
+            // alive after its owner dies — every later probe would then see
+            // a phantom "running" app and the spawn fallback would never
+            // fire again (caught live in #65 verification).
+            Ok(h) => {
+                let _ = CloseHandle(h);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+fn acquire_named(name: &str) -> bool {
+    // Fast probe: an existing mutex means another instance won.
+    if mutex_exists(name) {
+        return false;
+    }
+    let name = wide(name);
+    unsafe {
+        // Held for the process lifetime; the kernel drops it at exit.
+        // CreateMutexW also *opens* an existing name and windows-rs reports
+        // both outcomes as `Ok` — disambiguate with ERROR_ALREADY_EXISTS.
+        let Ok(_h) = CreateMutexW(None, false, PCWSTR(name.as_ptr())) else {
+            return true; // fail open
+        };
+        GetLastError().0 != ERROR_ALREADY_EXISTS.0
+    }
+}
+
+/// Try to become the only instance; `false` = another instance is running
+/// (caller should reveal its window and exit). Idempotent within a process;
+/// unexpected API failures fail OPEN — a broken guard degenerates to
+/// multi-instance behavior, better than refusing to start.
+pub fn acquire() -> bool {
+    static FIRST: OnceLock<bool> = OnceLock::new();
+    *FIRST.get_or_init(|| acquire_named(MUTEX_NAME))
+}
+
+/// The first instance's held handle to the show event (created on first
+/// use, never closed — one handle per process, reclaimed at exit).
+pub fn held_show_event() -> Option<HANDLE> {
+    static HELD: OnceLock<isize> = OnceLock::new();
+    let raw = *HELD.get_or_init(|| {
+        let name = wide(SHOW_EVENT_NAME);
+        // SAFETY: kernel handle owned locally (or name-based creation that is fail-open by design); no pointer aliasing across the boundary.
+        unsafe {
+            CreateEventW(None, true, false, PCWSTR(name.as_ptr())) // manual-reset
+                .map(|h| h.0 as isize)
+                .unwrap_or(0)
+        }
+    });
+    (raw != 0).then(|| HANDLE(raw as *mut _))
+}
+
+/// Create-and-hold the show event (first instance, once per process).
+/// The held handle is what keeps a second instance's signal alive.
+pub fn hold_show_event() {
+    let _ = held_show_event();
+}
+
+/// Signal the running instance to show its settings window (second
+/// instance, best-effort). Only durable because that instance called
+/// [`hold_show_event`]; otherwise this create→set→close destroys the
+/// signaled state with the object.
+pub fn signal_show() {
+    signal_named(SHOW_EVENT_NAME);
+}
+
+/// Is the WinUI config app running (holding its single-instance mutex)?
+/// The host asks this before spawning a settings process (#65): if the
+/// app holds the mutex, the host signals [`CONFIG_SHOW_EVENT_NAME`] and
+/// the existing window reveals itself — no duplicate.
+pub fn config_app_running() -> bool {
+    mutex_exists(CONFIG_MUTEX_NAME)
+}
+
+/// Signal the running WinUI config app to restore/focus its window
+/// (host→app reveal path, #65; also used by the app's own second
+/// instance). Durable only while that app holds its show event — which it
+/// does for its whole lifetime; with no app running the create→set→close
+/// destroys the signaled state with the object (a quiet no-op).
+pub fn signal_config_show() {
+    signal_named(CONFIG_SHOW_EVENT_NAME);
+}
+
+/// Set a named manual-reset event, best-effort. The object stays alive
+/// only if a consumer currently holds a handle to it (holder rule).
+fn signal_named(name: &str) {
+    let name = wide(name);
+    // SAFETY: create→set→close with a NUL-terminated wide name owned for
+    // the call; the handle never outlives this block, no pointer aliasing.
+    unsafe {
+        if let Ok(event) = CreateEventW(None, true, false, PCWSTR(name.as_ptr())) {
+            let _ = SetEvent(event);
+            let _ = CloseHandle(event);
+        }
+    }
+}
+
+/// Non-consuming peek at the held show event (first instance).
+pub fn show_signaled() -> bool {
+    held_show_event()
+        // SAFETY: kernel handle owned locally (or name-based creation that is fail-open by design); no pointer aliasing across the boundary.
+        .map(|h| unsafe { WaitForSingleObject(h, 0) == WAIT_OBJECT_0 })
+        .unwrap_or(false)
+}
+
+/// Consume the show signal (first instance, after acting on it).
+pub fn reset_show_event() {
+    if let Some(h) = held_show_event() {
+        // SAFETY: ResetEvent on the process-lifetime handle held by hold_show_event (holder rule).
+        unsafe {
+            let _ = ResetEvent(h);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn second_acquire_with_same_name_loses() {
+        // Hermetic: unique per-run name, so a real running config exe can
+        // never flake this test.
+        let name = format!("Local\\AvroKeyboardConfig.Test.{}", std::process::id());
+        assert!(acquire_named(&name), "first acquire must win");
+        assert!(!acquire_named(&name), "second acquire must see the mutex");
+    }
+
+    #[test]
+    fn show_signal_survives_signaler_close() {
+        // Production sequence on the production name: first instance holds
+        // the event, a second instance signals and exits (closing its
+        // handle), the holder must still observe the signal. In-process
+        // this is hermetic; a REAL running first instance could race its
+        // 50 ms poll against our reset, but only in the microseconds this
+        // test runs — accepted.
+        hold_show_event();
+        assert!(!show_signaled(), "fresh event must be unsignaled");
+        signal_show();
+        assert!(show_signaled(), "signal must survive the signaler's close");
+        reset_show_event();
+        assert!(!show_signaled(), "reset must clear the signal");
+    }
+
+    #[test]
+    fn config_app_probe_sees_held_mutex_and_nothing_else() {
+        // Hermetic: unique per-run names, so a real running config app can
+        // never flake this test.
+        let held = format!("Local\\AvroKeyboardConfig.TestProbe.{}", std::process::id());
+        assert!(acquire_named(&held), "fixture mutex must be acquired");
+        assert!(mutex_exists(&held), "probe must see the held mutex");
+        assert!(
+            !mutex_exists(&format!(
+                "Local\\AvroKeyboardConfig.TestProbe.absent.{}",
+                std::process::id()
+            )),
+            "probe of an unheld name must report not-running"
+        );
+    }
+
+    #[test]
+    fn config_show_signal_reaches_the_holder() {
+        // Host→app reveal path (#65): the app holds its show event for its
+        // lifetime, the host's signal_named must land on it, and the host's
+        // own (host-named) event must stay untouched — the two pairs are
+        // disjoint by name.
+        let name = format!("Local\\AvroKeyboardConfig.TestShow.{}", std::process::id());
+        let held = unsafe { CreateEventW(None, true, false, PCWSTR(wide(&name).as_ptr())) }
+            .expect("fixture event");
+        signal_named(&name);
+        assert_eq!(
+            unsafe { WaitForSingleObject(held, 0) }.0,
+            WAIT_OBJECT_0.0,
+            "signal_named must set the held event"
+        );
+        assert!(
+            !show_signaled(),
+            "host's own show event must stay unsignaled"
+        );
+        unsafe {
+            let _ = ResetEvent(held);
+            let _ = CloseHandle(held);
+        }
+    }
+}

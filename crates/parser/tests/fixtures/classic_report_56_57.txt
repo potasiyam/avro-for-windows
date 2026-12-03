@@ -1,0 +1,194 @@
+Avro Phonetic 5.6 vs 5.7 logic comparison
+(dictionary = repo assets\Database.db3; collation = this machine's Windows locale)
+(autodict    = C:\ProgramData\Avro Keyboard\autodict.dct)
+5.6-style        = prefix cache populated (suffix items fire), no English row
+5.7              = same engine + English row appended (commit eca1761)
+5.7-cache-cleared= PhoneticCache wiped before last keystroke (ResetDeadKey)
+==============================================================================
+
+WORD: bhalo
+  char parse (Temp2)        : ভাল
+  dict matches ( 5)          : বহাল | ভএল | ভয়াল | ভাল | ভালো
+  suffix candidates         : o=>ও (prefix cache 4 items)
+  suffix expansions         : বহালও | ভএলও | ভয়ালও | ভালও
+  5.6-style list            : ভাল | ভয়াল | ভালো | ভালও | ভএল | বহাল | ভএলও | ভয়ালও | বহালও
+  5.7 list                  : ভাল | ভয়াল | ভালো | ভালও | ভএল | বহাল | ভএলও | ভয়ালও | বহালও | bhalo   [DIFFERS from 5.6-style: + English row]
+  5.7-cache-cleared list    : ভাল | ভালো | ভয়াল | ভএল | বহাল | bhalo
+  -> cache-clearing drops   : ভালও | ভএলও | ভয়ালও | বহালও
+
+WORD: valo
+  char parse (Temp2)        : ভাল
+  dict matches ( 4)          : ভএল | ভয়াল | ভাল | ভালো
+  suffix candidates         : o=>ও (prefix cache 3 items)
+  suffix expansions         : ভএলও | ভয়ালও | ভালও
+  5.6-style list            : ভাল | ভালও | ভয়াল | ভএল | ভালো | ভএলও | ভয়ালও
+  5.7 list                  : ভাল | ভালও | ভয়াল | ভএল | ভালো | ভএলও | ভয়ালও | valo   [DIFFERS from 5.6-style: + English row]
+  5.7-cache-cleared list    : ভাল | ভালো | ভএল | ভয়াল | valo
+  -> cache-clearing drops   : ভালও | ভএলও | ভয়ালও
+
+WORD: koro
+  char parse (Temp2)        : কর
+  dict matches ( 8)          : কড় | কর | করো | কর্ম | কর্য | কোঁড় | কোড়য় | কোর
+  suffix candidates         : ro=>রও (prefix cache 5 items), o=>ও (prefix cache 4 items)
+  suffix expansions         : করও | কওরও | কয়রও | কোরও | কোঁরও | কড়ও | করও | কোঁড়ও | কোরও
+  5.6-style list            : কর | করও | কোর | করো | কড় | কোরও | কর্য | কর্ম | কড়ও | কওরও | কয়রও | কোড়য় | কোঁড় | কোঁরও | কোঁড়ও
+  5.7 list                  : কর | করও | কোর | করো | কড় | কোরও | কর্য | কর্ম | কড়ও | কওরও | কয়রও | কোড়য় | কোঁড় | কোঁরও | কোঁড়ও | koro   [DIFFERS from 5.6-style: + English row]
+  5.7-cache-cleared list    : কর | কোর | করো | কড় | কর্য | কর্ম | কোড়য় | কোঁড় | koro
+  -> cache-clearing drops   : করও | কোরও | কড়ও | কওরও | কয়রও | কোঁরও | কোঁড়ও
+
+WORD: kore
+  char parse (Temp2)        : করে
+  dict matches ( 2)          : কড়ে | করে
+  suffix candidates         : re=>রে (prefix cache 5 items), e=>ে (prefix cache 4 items)
+  suffix expansions         : করে | কওরে | কয়রে | কোরে | কোঁরে | কড়ে | করে | কোঁড়ে | কোরে
+  5.6-style list            : করে | কওরে | কোরে | কড়ে | কয়রে | কোঁরে | কোঁড়ে
+  5.7 list                  : করে | কওরে | কোরে | কড়ে | কয়রে | কোঁরে | কোঁড়ে | kore   [DIFFERS from 5.6-style: + English row]
+  5.7-cache-cleared list    : করে | কড়ে | kore
+  -> cache-clearing drops   : কওরে | কোরে | কয়রে | কোঁরে | কোঁড়ে
+
+WORD: amar
+  char parse (Temp2)        : আমার
+  dict matches ( 2)          : অ্যাম্বার | আমার
+  suffix candidates         : r=>র (prefix cache 2 items)
+  suffix expansions         : আমার | আম্মার
+  5.6-style list            : আমার | আম্মার | অ্যাম্বার
+  5.7 list                  : আমার | আম্মার | অ্যাম্বার | amar   [DIFFERS from 5.6-style: + English row]
+  5.7-cache-cleared list    : আমার | অ্যাম্বার | amar
+  -> cache-clearing drops   : আম্মার
+
+WORD: ami
+  char parse (Temp2)        : আমি
+  dict matches ( 1)          : আমি
+  suffix candidates         : i=>ই (prefix cache 2 items)
+  suffix expansions         : আমই | এমই
+  5.6-style list            : আমি | আমই | এমই
+  5.7 list                  : আমি | আমই | এমই | ami   [DIFFERS from 5.6-style: + English row]
+  5.7-cache-cleared list    : আমি | ami
+  -> cache-clearing drops   : আমই | এমই
+
+WORD: jani
+  char parse (Temp2)        : জানি
+  dict matches ( 1)          : জানি
+  suffix candidates         : i=>ই (prefix cache 5 items)
+  suffix expansions         : জাঙই | জাঙই | জানই | যাঙই | যানই
+  5.6-style list            : জানি | জানই | যানই | জাঙই | যাঙই
+  5.7 list                  : জানি | জানই | যানই | জাঙই | যাঙই | jani   [DIFFERS from 5.6-style: + English row]
+  5.7-cache-cleared list    : জানি | jani
+  -> cache-clearing drops   : জানই | যানই | জাঙই | যাঙই
+
+WORD: boi
+  char parse (Temp2)        : বই
+  dict matches ( 4)          : বই | বি | বৈ | ব্যয়ী
+  suffix candidates         : i=>ই (prefix cache 8 items)
+  suffix expansions         : বই | বওই | বয়ই | বয়োই | বোই | বোঁই | ব্যই | ব্যয়ই
+  5.6-style list            : বই | বি | বৈ | বোই | বওই | বয়ই | ব্যই | বয়োই | বোঁই | ব্যয়ই | ব্যয়ী
+  5.7 list                  : বই | বি | বৈ | বোই | বওই | বয়ই | ব্যই | বয়োই | বোঁই | ব্যয়ই | ব্যয়ী | boi   [DIFFERS from 5.6-style: + English row]
+  5.7-cache-cleared list    : বই | বৈ | বি | ব্যয়ী | boi
+  -> cache-clearing drops   : বোই | বওই | বয়ই | ব্যই | বয়োই | বোঁই | ব্যয়ই
+
+WORD: kotha
+  char parse (Temp2)        : কথা
+  dict matches ( 4)          : কথা | কোঁথা | কোঠা | কোথা
+  suffix candidates         : (none)
+  5.6-style list            : কথা | কোথা | কোঠা | কোঁথা
+  5.7 list                  : কথা | কোথা | কোঠা | কোঁথা | kotha   [DIFFERS from 5.6-style: + English row]
+  5.7-cache-cleared list    : কথা | কোথা | কোঠা | কোঁথা | kotha
+
+WORD: tumi
+  char parse (Temp2)        : তুমি
+  dict matches ( 3)          : তুমি | তুম্বি | তুম্বী
+  suffix candidates         : i=>ই (prefix cache 1 items)
+  suffix expansions         : তুমই
+  5.6-style list            : তুমি | তুমই | তুম্বি | তুম্বী
+  5.7 list                  : তুমি | তুমই | তুম্বি | তুম্বী | tumi   [DIFFERS from 5.6-style: + English row]
+  5.7-cache-cleared list    : তুমি | তুম্বি | তুম্বী | tumi
+  -> cache-clearing drops   : তুমই
+
+WORD: shobar
+  char parse (Temp2)        : শবার
+  dict matches ( 2)          : শোবার | সবার
+  suffix candidates         : r=>র (prefix cache 1 items)
+  suffix expansions         : শোবার
+  5.6-style list            : শবার | সবার | শোবার
+  5.7 list                  : শবার | সবার | শোবার | shobar   [DIFFERS from 5.6-style: + English row]
+  5.7-cache-cleared list    : শবার | সবার | শোবার | shobar
+
+WORD: bangla
+  char parse (Temp2)        : বাংলা
+  dict matches ( 2)          : বাংলা | বাঙলা
+  suffix candidates         : (none)
+  5.6-style list            : বাংলা | বাঙলা
+  5.7 list                  : বাংলা | বাঙলা | bangla   [DIFFERS from 5.6-style: + English row]
+  5.7-cache-cleared list    : বাংলা | বাঙলা | bangla
+
+WORD: dhonnobad
+  char parse (Temp2)        : ধন্নবাদ
+  dict matches ( 1)          : ধন্যবাদ
+  suffix candidates         : (none)
+  5.6-style list            : ধন্নবাদ | ধন্যবাদ
+  5.7 list                  : ধন্নবাদ | ধন্যবাদ | dhonnobad   [DIFFERS from 5.6-style: + English row]
+  5.7-cache-cleared list    : ধন্নবাদ | ধন্যবাদ | dhonnobad
+
+WORD: onek
+  char parse (Temp2)        : অনেক
+  dict matches ( 1)          : অনেক
+  suffix candidates         : (none)
+  5.6-style list            : অনেক
+  5.7 list                  : অনেক | onek   [DIFFERS from 5.6-style: + English row]
+  5.7-cache-cleared list    : অনেক | onek
+
+WORD: bhalobashi
+  char parse (Temp2)        : ভালবাশি
+  dict matches ( 2)          : ভালবাসি | ভালোবাসি
+  suffix candidates         : i=>ই (prefix cache 0 items)
+  5.6-style list            : ভালবাশি | ভালবাসি | ভালোবাসি
+  5.7 list                  : ভালবাশি | ভালবাসি | ভালোবাসি | bhalobashi   [DIFFERS from 5.6-style: + English row]
+  5.7-cache-cleared list    : ভালবাশি | ভালবাসি | ভালোবাসি | bhalobashi
+
+WORD: abong
+  char parse (Temp2)        : আবং  [autocorrect ON gives different parse]
+  autocorrect parse (Temp1) : এবং
+  dict matches ( 1)          : এবং
+  suffix candidates         : (none)
+  5.6-style list            : এবং | আবং
+  5.7 list                  : এবং | আবং | abong   [DIFFERS from 5.6-style: + English row]
+  5.7-cache-cleared list    : এবং | আবং | abong
+
+WORD: abdar
+  char parse (Temp2)        : আব্দার  [autocorrect ON gives different parse]
+  autocorrect parse (Temp1) : আবদার
+  dict matches ( 1)          : আবদার
+  suffix candidates         : r=>র (prefix cache 0 items)
+  5.6-style list            : আবদার | আব্দার
+  5.7 list                  : আবদার | আব্দার | abdar   [DIFFERS from 5.6-style: + English row]
+  5.7-cache-cleared list    : আবদার | আব্দার | abdar
+
+WORD: academy
+  char parse (Temp2)        : আচাদেম্য  [autocorrect ON gives different parse]
+  autocorrect parse (Temp1) : অ্যাকাডেমি
+  dict matches ( 0)          : 
+  suffix candidates         : y=>য় (prefix cache 0 items)
+  5.6-style list            : অ্যাকাডেমি | আচাদেম্য
+  5.7 list                  : অ্যাকাডেমি | আচাদেম্য | academy   [DIFFERS from 5.6-style: + English row]
+  5.7-cache-cleared list    : অ্যাকাডেমি | আচাদেম্য | academy
+
+==============================================================================
+SUMMARY
+  bhalo          5.6-style= 9 items | 5.7=10 items | 5.7-cache-cleared= 6 items
+  valo           5.6-style= 7 items | 5.7= 8 items | 5.7-cache-cleared= 5 items
+  koro           5.6-style=15 items | 5.7=16 items | 5.7-cache-cleared= 9 items
+  kore           5.6-style= 7 items | 5.7= 8 items | 5.7-cache-cleared= 3 items
+  amar           5.6-style= 3 items | 5.7= 4 items | 5.7-cache-cleared= 3 items
+  ami            5.6-style= 3 items | 5.7= 4 items | 5.7-cache-cleared= 2 items
+  jani           5.6-style= 5 items | 5.7= 6 items | 5.7-cache-cleared= 2 items
+  boi            5.6-style=11 items | 5.7=12 items | 5.7-cache-cleared= 5 items
+  kotha          5.6-style= 4 items | 5.7= 5 items | 5.7-cache-cleared= 5 items
+  tumi           5.6-style= 4 items | 5.7= 5 items | 5.7-cache-cleared= 4 items
+  shobar         5.6-style= 3 items | 5.7= 4 items | 5.7-cache-cleared= 4 items
+  bangla         5.6-style= 2 items | 5.7= 3 items | 5.7-cache-cleared= 3 items
+  dhonnobad      5.6-style= 2 items | 5.7= 3 items | 5.7-cache-cleared= 3 items
+  onek           5.6-style= 1 items | 5.7= 2 items | 5.7-cache-cleared= 2 items
+  bhalobashi     5.6-style= 3 items | 5.7= 4 items | 5.7-cache-cleared= 4 items
+  abong          5.6-style= 2 items | 5.7= 3 items | 5.7-cache-cleared= 3 items
+  abdar          5.6-style= 2 items | 5.7= 3 items | 5.7-cache-cleared= 3 items
+  academy        5.6-style= 2 items | 5.7= 3 items | 5.7-cache-cleared= 3 items

@@ -1,0 +1,38 @@
+[package]
+name = "avro-keyboard-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "AvroKeyboard always-on host — tray + mode-switch hotkey (plain Win32, no GUI framework)."
+
+[[bin]]
+name = "AvroKeyboardHost"
+path = "src/main.rs"
+
+[build-dependencies]
+# VERSIONINFO embed (build.rs) — the shipped PE carries the workspace version.
+winresource = "0.1"
+
+[dependencies]
+avro-keyboard-config = { path = "../config" }
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Networking_WinHttp",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Threading",
+    "Win32_Storage_FileSystem",
+    "Win32_System_SystemInformation",
+    "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_TextServices",
+    "Win32_UI_WindowsAndMessaging",
+] }
+# The #[implement] macro expands to `windows_core::…` paths — needs the
+# direct dependency (same reason the tsf crate carries it).
+windows-core = "0.62.2"

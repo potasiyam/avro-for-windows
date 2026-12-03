@@ -1,0 +1,80 @@
+Classic ParseAndSend battery — EDGE-CASE extension
+(generated 2026-11-14 by avro-bhalo-analysis/engine56_57.py — the
+ source-parsing Delphi replica, sha256-prefix ab81c0720d49f23f,
+ command: python engine56_57.py driven per compare_56_57.py; byte-verified against
+ classic_report_56_57.txt on the 18 baseline words. NOT part of the
+ original verified report; provenance = replica, see #120.)
+(dictionary = repo assets\Database.db3; autodict = bundled autodict.dct)
+5.6-style        = prefix cache populated (suffix items fire), no English row
+5.7              = same engine + English row appended (commit eca1761)
+5.7-cache-cleared= PhoneticCache wiped before last keystroke (ResetDeadKey)
+==============================================================================
+
+WORD: bhoel
+  (independent vowel edge: bh + FULL e (ভএল spelling))
+  char parse (Temp2)        : ভএল
+  dict matches ( 2)          : ভএল | ভেল
+  5.6-style list            : ভএল | ভেল
+  5.7 list                  : ভএল | ভেল | bhoel   [DIFFERS from 5.6-style]
+  5.7-cache-cleared list    : ভএল | ভেল | bhoel
+
+WORD: bhol
+  (independent vowel edge: bh + FULL o (ভওল spelling))
+  char parse (Temp2)        : ভল
+  dict matches ( 4)          : বহল | ভঅল | ভল | ভোল
+  5.6-style list            : ভল | ভোল | ভঅল | বহল
+  5.7 list                  : ভল | ভোল | ভঅল | বহল | bhol   [DIFFERS from 5.6-style]
+  5.7-cache-cleared list    : ভল | ভোল | ভঅল | বহল | bhol
+
+WORD: koi
+  (OI diphthong)
+  char parse (Temp2)        : কই
+  dict matches ( 4)          : কই | কি | কৈ | কোই
+  suffix candidates         : i=>...
+  5.6-style list            : কই | কৈ | কোই | কি | কওই | কয়ই | কোঁই
+  5.7 list                  : কই | কৈ | কোই | কি | কওই | কয়ই | কোঁই | koi   [DIFFERS from 5.6-style]
+  5.7-cache-cleared list    : কই | কোই | কৈ | কি | koi
+
+WORD: kou
+  (OU diphthong)
+  char parse (Temp2)        : কউ
+  dict matches ( 3)          : কু | কৌ | ক্যু
+  5.6-style list            : কউ | কৌ | কু | ক্যু
+  5.7 list                  : কউ | কৌ | কু | ক্যু | kou   [DIFFERS from 5.6-style]
+  5.7-cache-cleared list    : কউ | কৌ | কু | ক্যু | kou
+
+WORD: boro
+  (rr path: ব vs বড়)
+  char parse (Temp2)        : বর
+  dict matches ( 8)          : বর | বর্ব | বর্ম | বর্য | বোর | বোরো | বড় | বড়ো
+  suffix candidates         : ro=>..., o=>...
+  5.6-style list            : বর | বোর | বরও | বড় | বোরো | বর্ম | বোরও | বর্য | বর্ব | বড়ো | বড়ও | বওরও | বয়রও | ব্যরও | বয়োরও | বোঁরও | ব্যয়রও
+  5.7 list                  : বর | বোর | বরও | বড় | বোরো | বর্ম | বোরও | বর্য | বর্ব | বড়ো | বড়ও | বওরও | বয়রও | ব্যরও | বয়োরও | বোঁরও | ব্যয়রও | boro   [DIFFERS from 5.6-style]
+  5.7-cache-cleared list    : বর | বোর | বড় | বর্য | বোরো | বড়ো | বর্ব | বর্ম | boro
+
+WORD: biye
+  (y-glide + e (বিয়ে))
+  char parse (Temp2)        : বিয়ে
+  dict matches ( 2)          : বইয়ে | বিয়ে
+  suffix candidates         : ye=>..., e=>...
+  5.6-style list            : বিয়ে | বইয়ে | ব্যয়ীয়ে
+  5.7 list                  : বিয়ে | বইয়ে | ব্যয়ীয়ে | biye   [DIFFERS from 5.6-style]
+  5.7-cache-cleared list    : বিয়ে | বইয়ে | biye
+
+WORD: BHALO
+  (ALL-CAPS input (classic passthrough behavior))
+  char parse (Temp2)        : ভালো
+  dict matches ( 5)          : বহাল | ভএল | ভাল | ভালো | ভয়াল
+  suffix candidates         : o=>...
+  5.6-style list            : ভালো | ভাল | ভালও | ভয়ালও | ভয়াল | ভএল | ভএলও | বহাল | বহালও
+  5.7 list                  : ভালো | ভাল | ভালও | ভয়ালও | ভয়াল | ভএল | ভএলও | বহাল | বহালও | BHALO   [DIFFERS from 5.6-style]
+  5.7-cache-cleared list    : ভালো | ভাল | ভয়াল | ভএল | বহাল | BHALO
+
+WORD: jyo
+  (y-conjunct edge (জ্যো))
+  char parse (Temp2)        : জ্য
+  dict matches ( 1)          : জয়
+  suffix candidates         : yo=>..., o=>...
+  5.6-style list            : জ্য | জয়ও | জয় | যয়ও
+  5.7 list                  : জ্য | জয়ও | জয় | যয়ও | jyo   [DIFFERS from 5.6-style]
+  5.7-cache-cleared list    : জ্য | জয় | jyo

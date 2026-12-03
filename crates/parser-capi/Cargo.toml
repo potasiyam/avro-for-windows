@@ -1,0 +1,22 @@
+[package]
+name = "parser-capi"
+version.workspace = true
+edition = "2021"
+license.workspace = true
+publish = false
+
+# C ABI shim over the phonetic engine for the C# WinUI prototype:
+# avro_parse(json) -> json (output + candidates), avro_free(ptr) to release.
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+avro-keyboard-parser = { path = "../parser" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+# Test-only: build a tiny in-temp FST LM pack mirroring tools/build_lm so the
+# C API lane's LM wiring can be asserted without the MSI-only blobs.
+fst = "0.4"

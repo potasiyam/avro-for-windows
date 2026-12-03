@@ -1,0 +1,352 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32;
+
+namespace AvroKeyboardConfig.Core;
+
+/// 1:1 mirror of crates/config/src/persist.rs — same key names, same REG_SZ
+/// "YES"/"NO" dialect, same Avro uRegistrySettings.pas defaults, so a value
+/// saved here is read identically by the DLL's twin reader (tsf/settings.rs).
+public static class Persist
+{
+    /// Settings hive (per-user). Must equal crates/tsf/settings.rs.
+    public const string AppKey = @"Software\OmicronLab\AvroKeyboard";
+
+    public const string KeyLatinPreedit = "LatinPreedit";
+    public const string KeyTouchModePill = "TouchModePill";
+    public const string KeyTouchKeyboardAware = "TouchKeyboardAware";
+    public const string KeyModeSwitchVk = "ModeSwitchVk";
+    public const string KeyModeSwitchMods = "ModeSwitchMods";
+    public const string DefaultModeSwitchVk = "0x7B";   // F12
+    public const string DefaultModeSwitchMods = "2";    // Ctrl (TF_MOD/MOD share bit values)
+    public const string KeyUiLang = "UiLang";
+    public const string KeyLocaleTag = "LocaleTag";
+
+    // ---- primitives -------------------------------------------------------
+
+    static string? GetString(string name)
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(AppKey);
+        return key?.GetValue(name) as string;
+    }
+
+    static bool WriteString(string name, string value)
+    {
+        using var key = Registry.CurrentUser.CreateSubKey(AppKey);
+        if (key is null) return false;
+        key.SetValue(name, value, RegistryValueKind.String);
+        return true;
+    }
+
+    static bool YesParse(Func<string, string?> get, string name, bool def) =>
+        get(name)?.Trim().ToUpperInvariant() switch
+        {
+            "YES" or "TRUE" or "1" => true,
+            "NO" or "FALSE" or "0" => false,
+            _ => def, // absent/malformed -> Avro resets to default
+        };
+
+    static string Yes(bool v) => v ? "YES" : "NO";
+
+    // ---- EngineOptions ----------------------------------------------------
+
+    /// Parse options from any name→value source (the registry getter in
+    /// production). Internal: the dialect tests drive this with in-memory
+    /// dictionaries instead of the live hive.
+    internal static EngineOptions OptionsFromGetter(Func<string, string?> get) => new()
+    {
+        EnableJoNukta = YesParse(get, "EnableJoNukta", false),
+        PipeToDot = YesParse(get, "PipeToDot", true),
+        Autocorrect = YesParse(get, "PhoneticAutoCorrect", true),
+        PhoneticMode = GetString0(get, "PhoneticMode") switch
+        {
+            "DICT" => PhoneticMode.Dict,
+            "CHAR" => PhoneticMode.Char,
+            "ONLYCHAR" => PhoneticMode.OnlyChar,
+            _ => PhoneticMode.Dict, // OUR default (classic reg default is CHAR)
+        },
+        OldStyleReph = YesParse(get, "OldStyleReph", true),
+        VowelFormating = YesParse(get, "VowelFormating", true),
+        AutomaticallyFixChandra = YesParse(get, "AutomaticallyFixChandra", true),
+        NumpadBangla = YesParse(get, "NumPadBangla", true),
+        FullOldStyleTyping = YesParse(get, "FullOldStyleTyping", false),
+        ShowPrevWindow = YesParse(get, "ShowPrevWindow", true),
+        TabBrowsing = YesParse(get, "TabBrowsing", true),
+        FollowCaret = YesParse(get, "FollowCaretByDefault", true),
+        SaveCandidate = YesParse(get, "SaveCandidate", true),
+        SmartRank = YesParse(get, "SmartRank", true),
+        // MERGED TOGGLE: absent/malformed -> inherits SaveCandidate.
+        RestoreSavedCandidate = GetString0(get, "RestoreSavedCandidate") switch
+        {
+            "YES" or "TRUE" or "1" => true,
+            "NO" or "FALSE" or "0" => false,
+            _ => YesParse(get, "SaveCandidate", true),
+        },
+        Predict = YesParse(get, "Predict", true),
+        FuzzyMatch = YesParse(get, "FuzzyMatch", false),
+        WordCompletion = YesParse(get, "WordCompletion", true),
+    };
+
+    static string? GetString0(Func<string, string?> get, string name) =>
+        get(name)?.Trim().ToUpperInvariant() is { Length: > 0 } v ? v : null;
+
+    public static EngineOptions LoadOptions() => OptionsFromGetter(GetString);
+
+    /// Write every EngineOptions value (REG_SZ YES/NO or the mode string).
+    /// The caller bumps SettingsVersion afterwards (mirror of Rust: save and
+    /// bump are separate; the UI calls both).
+    public static bool Save(EngineOptions o)
+    {
+        using var key = Registry.CurrentUser.CreateSubKey(AppKey);
+        if (key is null) return false;
+        key.SetValue("EnableJoNukta", Yes(o.EnableJoNukta), RegistryValueKind.String);
+        key.SetValue("PipeToDot", Yes(o.PipeToDot), RegistryValueKind.String);
+        key.SetValue("PhoneticAutoCorrect", Yes(o.Autocorrect), RegistryValueKind.String);
+        key.SetValue("OldStyleReph", Yes(o.OldStyleReph), RegistryValueKind.String);
+        key.SetValue("VowelFormating", Yes(o.VowelFormating), RegistryValueKind.String);
+        key.SetValue("AutomaticallyFixChandra", Yes(o.AutomaticallyFixChandra), RegistryValueKind.String);
+        key.SetValue("NumPadBangla", Yes(o.NumpadBangla), RegistryValueKind.String);
+        key.SetValue("FullOldStyleTyping", Yes(o.FullOldStyleTyping), RegistryValueKind.String);
+        key.SetValue("ShowPrevWindow", Yes(o.ShowPrevWindow), RegistryValueKind.String);
+        key.SetValue("TabBrowsing", Yes(o.TabBrowsing), RegistryValueKind.String);
+        key.SetValue("FollowCaretByDefault", Yes(o.FollowCaret), RegistryValueKind.String);
+        key.SetValue("SaveCandidate", Yes(o.SaveCandidate), RegistryValueKind.String);
+        key.SetValue("SmartRank", Yes(o.SmartRank), RegistryValueKind.String);
+        // MERGED TOGGLE: one GUI switch (bound to SaveCandidate) writes BOTH keys.
+        key.SetValue("RestoreSavedCandidate", Yes(o.SaveCandidate), RegistryValueKind.String);
+        key.SetValue("Predict", Yes(o.Predict), RegistryValueKind.String);
+        key.SetValue("FuzzyMatch", Yes(o.FuzzyMatch), RegistryValueKind.String);
+        key.SetValue("WordCompletion", Yes(o.WordCompletion), RegistryValueKind.String);
+        key.SetValue("PhoneticMode", o.PhoneticMode switch
+        {
+            PhoneticMode.Dict => "DICT",
+            PhoneticMode.Char => "CHAR",
+            _ => "ONLYCHAR",
+        }, RegistryValueKind.String);
+        return true;
+    }
+
+    // ---- UI language / theme / locale --------------------------------------
+
+    public static Lang LoadUiLang() =>
+        GetString(KeyUiLang) is { } tag ? LangExtensions.FromTag(tag) : Lang.En;
+
+    public static bool SaveUiLang(Lang lang) => WriteString(KeyUiLang, lang.Tag());
+
+    /// OS app-theme (system apps); absent = light. Read-only.
+    public static bool AppsUseLightTheme()
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(
+            @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+        return ParseAppsUseLightTheme(key?.GetValue("AppsUseLightTheme"));
+    }
+
+    /// REG_DWORD 1/0; absent or non-numeric → light (the system default).
+    /// Internal: pure, unit-tested.
+    internal static bool ParseAppsUseLightTheme(object? raw) => raw is int v ? v != 0 : true;
+
+    public static string LoadLocaleTag() =>
+        GetString(KeyLocaleTag)?.Trim().Equals("bn-IN", StringComparison.OrdinalIgnoreCase) == true
+            ? "bn-IN" : "bn-BD";
+
+    public static bool SaveLocaleTag(string tag) => WriteString(KeyLocaleTag, tag);
+
+    /// Tray-mode mirror: DLL-published OPENCLOSE state (1 = Bangla). null = never published.
+    public static bool? ModeOpen()
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(AppKey);
+        return ParseModeOpen(key?.GetValue("ModeOpen"));
+    }
+
+    /// REG_DWORD 1/0; absent or non-numeric → null (the DLL has never
+    /// published). Internal: pure, unit-tested.
+    internal static bool? ParseModeOpen(object? raw) => raw is int v ? v != 0 : null;
+
+    // ---- Latin preedit / hotkey / touch pill --------------------------------
+
+    public static bool LoadLatinPreedit() => YesParse(GetString, KeyLatinPreedit, false);
+
+    public static bool SaveLatinPreedit(bool latin) => WriteString(KeyLatinPreedit, Yes(latin));
+
+    /// #133 Ruling C: the floating touch mode pill near the candidate strip —
+    /// default ON per the ruling; TouchModePill is the opt-out. The DLL
+    /// polls SettingsVersion per keystroke, so a flip applies live.
+    public static bool LoadTouchModePill() => TouchPillFromGetter(GetString);
+
+    /// Internal getter-based twin of tsf/settings.rs touch_pill_from_getter
+    /// (tested pure, never against the live hive).
+    internal static bool TouchPillFromGetter(Func<string, string?> get) =>
+        YesParse(get, KeyTouchModePill, true);
+
+    public static bool SaveTouchModePill(bool on) => WriteString(KeyTouchModePill, Yes(on));
+
+    /// #188: show the touch-keyboard state as a tray-menu checkmark.
+    /// Default off; the host re-reads it every time the menu opens.
+    public static bool LoadTouchKeyboardAware() => TouchKeyboardAwareFromGetter(GetString(KeyTouchKeyboardAware));
+
+    /// Internal pure twin of persist.rs::touch_keyboard_aware_from_getter
+    /// (absent/garbage → false; YES/TRUE/1 → true). Tested pure, never
+    /// against the live hive.
+    internal static bool TouchKeyboardAwareFromGetter(string? raw) =>
+        raw?.Trim().ToUpperInvariant() switch
+        {
+            "YES" or "TRUE" or "1" => true,
+            _ => false,
+        };
+
+    /// NO version bump, NO host signal — the host re-reads on every menu
+    /// open (SaveModeSwitchKey precedent).
+    public static bool SaveTouchKeyboardAware(bool on) => WriteString(KeyTouchKeyboardAware, Yes(on));
+
+    /// (vk_hex, mods_decimal); falls back to Ctrl+F12 when absent/empty.
+    public static (string Vk, string Mods) LoadModeSwitchKey() =>
+        NormalizeModeSwitchKey(GetString(KeyModeSwitchVk), GetString(KeyModeSwitchMods));
+
+    /// Fallback rule for the hotkey pair: absent/empty → Ctrl+F12 default
+    /// (uRegistrySettings.pas). Internal: pure, unit-tested.
+    internal static (string Vk, string Mods) NormalizeModeSwitchKey(string? vk, string? mods)
+    {
+        var v = vk?.Trim();
+        var m = mods?.Trim();
+        return (
+            string.IsNullOrEmpty(v) ? DefaultModeSwitchVk : v!,
+            string.IsNullOrEmpty(m) ? DefaultModeSwitchMods : m!);
+    }
+
+    /// Persist the hotkey. NO version bump, NO host signal — mirrors
+    /// persist.rs::save_mode_switch_key exactly (the host re-reads on its own).
+    public static bool SaveModeSwitchKey(string vk, string mods) =>
+        WriteString(KeyModeSwitchVk, vk) && WriteString(KeyModeSwitchMods, mods);
+
+    // ---- reset --------------------------------------------------------------
+
+    /// Armed Reset: delete the subtree, rewrite defaults, keep SettingsVersion
+    /// monotonic (the tree delete wipes it — restore prev+1; the caller's later
+    /// bump then writes prev+2).
+    public static bool ResetAll()
+    {
+        uint prevVersion = Reload.SettingsVersion();
+        using (var parent = Registry.CurrentUser.CreateSubKey(@"Software\OmicronLab"))
+        {
+            if (parent is null) return false;
+            if (parent.OpenSubKey("AvroKeyboard") is not null)
+                parent.DeleteSubKeyTree("AvroKeyboard", throwOnMissingSubKey: false);
+        }
+        if (!Save(new EngineOptions())) return false;
+        using var key = Registry.CurrentUser.CreateSubKey(AppKey);
+        if (key is null) return false;
+        key.SetValue(Reload.SettingsVersionValue, unchecked(prevVersion + 1), RegistryValueKind.DWord);
+        return true;
+    }
+
+    // ---- Start with Windows (HKCU Run) --------------------------------------
+
+    const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    const string RunValue = "AvroKeyboardConfig";
+
+    public static bool StartsWithWindows()
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(RunKey);
+        if (key?.GetValue(RunValue) is string v)
+        {
+            var exe = Environment.ProcessPath;
+            if (exe is not null)
+                return v.TrimEnd('\0').Equals(exe, StringComparison.OrdinalIgnoreCase);
+        }
+        return false;
+    }
+
+    public static bool SetStartsWithWindows(bool on)
+    {
+        using var key = Registry.CurrentUser.CreateSubKey(RunKey);
+        if (key is null) return false;
+        if (on)
+        {
+            var exe = Environment.ProcessPath;
+            if (exe is null) return false;
+            key.SetValue(RunValue, exe, RegistryValueKind.String);
+            return true;
+        }
+        try { key.DeleteValue(RunValue, throwOnMissingValue: false); return true; }
+        catch { return !StartsWithWindows(); }
+    }
+
+    // ---- per-app input (the OS switch, not Avro state) -----------------------
+
+    const string PerAppMaskKey = @"Control Panel\Desktop";
+    const string PerAppMaskValue = "UserPreferencesMask";
+    const int PerAppByte = 4;
+    const byte PerAppBit = 0x80;
+
+    public static bool? PerAppInput()
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(PerAppMaskKey);
+        return ParsePerAppInput(key?.GetValue(PerAppMaskValue) as byte[]);
+    }
+
+    /// UserPreferencesMask byte 4, bit 0x80 — "let each app window use a
+    /// different input method". Absent or short mask → null (unreadable).
+    /// Internal: pure, unit-tested.
+    internal static bool? ParsePerAppInput(byte[]? mask) =>
+        mask is null || mask.Length <= PerAppByte ? null : (mask[PerAppByte] & PerAppBit) != 0;
+
+    /// Primary path: the OS-canonical cmdlet (moves persisted bit AND live
+    /// session together). Fallback: read-modify-write of the single bit plus a
+    /// WM_SETTINGCHANGE broadcast nudge.
+    public static bool SetPerAppInput(bool on)
+    {
+        if (PushPerAppViaCmdlet(on))
+            return true;
+        using var key = Registry.CurrentUser.CreateSubKey(PerAppMaskKey);
+        if (key?.GetValue(PerAppMaskValue) is not byte[] current || current.Length <= PerAppByte)
+            return false;
+        var mask = (byte[])current.Clone();
+        byte before = mask[PerAppByte];
+        if (on) mask[PerAppByte] |= PerAppBit;
+        else mask[PerAppByte] &= unchecked((byte)~PerAppBit);
+        if (mask[PerAppByte] == before)
+            return true; // already in the desired state — no write
+        key.SetValue(PerAppMaskValue, mask, RegistryValueKind.Binary);
+        NativeMethods.BroadcastSettingChange();
+        return true;
+    }
+
+    static bool PushPerAppViaCmdlet(bool on)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo("powershell.exe",
+                $"-NoProfile -NonInteractive -WindowStyle Hidden -Command \"Set-WinLanguageBarOption -UseLegacySwitchMode{(on ? "" : ":$false")}\"")
+            {
+                CreateNoWindow = true,
+                UseShellExecute = false,
+            };
+            using var p = Process.Start(psi);
+            return p is not null && p.WaitForExit(15000) && p.ExitCode == 0;
+        }
+        catch { return false; }
+    }
+}
+
+internal static partial class NativeMethods
+{
+    // Reload.cs owns the event P/Invokes; the broadcast lives here (persist's
+    // fallback write path). SendMessageTimeoutW: a hung top-level window must
+    // not hang the settings app.
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern IntPtr SendMessageTimeoutW(
+        IntPtr hwnd, uint msg, UIntPtr wParam, IntPtr lParam,
+        uint flags, uint timeout, out IntPtr result);
+
+    const uint WM_SETTINGCHANGE = 0x001A;
+    const uint SMTO_ABORTIFHUNG = 0x0002;
+    static readonly IntPtr HwndBroadcast = unchecked((IntPtr)0xFFFF);
+
+    public static void BroadcastSettingChange()
+    {
+        _ = SendMessageTimeoutW(HwndBroadcast, WM_SETTINGCHANGE, UIntPtr.Zero, IntPtr.Zero,
+            SMTO_ABORTIFHUNG, 2000, out _);
+    }
+}
