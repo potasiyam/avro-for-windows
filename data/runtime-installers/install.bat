@@ -1,5 +1,5 @@
 @echo off
-rem Avro Keyboard 0.0.1-alpha.1 setup - run this file AS ADMINISTRATOR.
+rem Avro Keyboard 0.0.1-alpha.2 setup - run this file AS ADMINISTRATOR.
 rem Installs the Windows App SDK runtime, then the app MSI (all silent). The
 rem settings app is NativeAOT - no .NET runtime is needed.
 
@@ -13,8 +13,8 @@ if %errorlevel% neq 0 (
 echo [1/2] Windows App SDK runtime...
 windowsappruntimeinstall-x64.exe /quiet /norestart
 
-echo [2/2] Avro Keyboard 0.0.1-alpha.1...
-msiexec /i AvroKeyboard-0.0.1-alpha.1.msi /qn /norestart
+echo [2/2] Avro Keyboard 0.0.1-alpha.2...
+msiexec /i AvroKeyboard-0.0.1-alpha.2.msi /qn /norestart
 if errorlevel 1 (
   echo   MSI install FAILED - see the README.
 ) else (

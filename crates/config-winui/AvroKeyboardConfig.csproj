@@ -16,7 +16,7 @@
          PEs. Mirrors [workspace.package].version in the root Cargo.toml; both
          release.yml and tools/build-msi.ps1 override AvroVersion when a tag
          stamps the workspace. VersionInfo.FileVersion reads this value. -->
-    <AvroVersion>0.0.1-alpha.1</AvroVersion>
+    <AvroVersion>0.0.1-alpha.2</AvroVersion>
     <Version>$(AvroVersion)</Version>
     <FileVersion>$(AvroVersion)</FileVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>

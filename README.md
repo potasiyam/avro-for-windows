@@ -104,7 +104,7 @@ The individual steps, for when you only need one of them:
 ```powershell
 cargo build --release    # AvroKeyboard.dll (text service) + AvroKeyboardHost.exe (tray host)
 tools\build-winui.ps1    # the settings app
-tools\build-msi.ps1      # AvroKeyboard-0.0.1-alpha.1.msi; fetches the LM pack if data\lm is missing
+tools\build-msi.ps1      # AvroKeyboard-0.0.1-alpha.2.msi; fetches the LM pack if data\lm is missing
 tools\build-setup.ps1    # AvroKeyboardSetup-<version>.exe: the MSI preceded by the Windows App SDK runtime installer
 tools\test-all.ps1       # unit tests: parser, settings backend, text service, settings-app core
 tools\quality-gates.ps1  # rustfmt, clippy, the tests, and checks on README claims and doc links

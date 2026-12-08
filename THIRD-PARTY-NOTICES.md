@@ -2164,7 +2164,7 @@ SOFTWARE.
 
 ## Mozilla Public License 2.0
 
-Used by: `avro-keyboard-config` 0.0.1-alpha.1; `avro-keyboard-host` 0.0.1-alpha.1; `avro-keyboard-installer` 0.0.1-alpha.1; `avro-keyboard-parser` 0.0.1-alpha.1; `parser-capi` 0.0.1-alpha.1; `avro-keyboard` 0.0.1-alpha.1; `avro-build-lm` 0.0.1-alpha.1; `avro-junk-nominator` 0.0.1-alpha.1;
+Used by: `avro-keyboard-config` 0.0.1-alpha.2; `avro-keyboard-host` 0.0.1-alpha.2; `avro-keyboard-installer` 0.0.1-alpha.2; `avro-keyboard-parser` 0.0.1-alpha.2; `parser-capi` 0.0.1-alpha.2; `avro-keyboard` 0.0.1-alpha.2; `avro-build-lm` 0.0.1-alpha.2; `avro-junk-nominator` 0.0.1-alpha.2;
 
     Mozilla Public License Version 2.0
 ==================================
