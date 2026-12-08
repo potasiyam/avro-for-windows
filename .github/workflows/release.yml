@@ -111,7 +111,7 @@ jobs:
   test:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable # pinned by rust-toolchain.toml — plan §Phase 2.2
       - uses: Swatinem/rust-cache@v2
       # Fail FAST on a malformed tag (N4): MSI ProductVersion bounds are
@@ -140,7 +140,7 @@ jobs:
       matrix:
         arch: [x64, arm64]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # #205: arm64 cross-build. The image has the MSVC ARM64 tools; rustup
@@ -451,15 +451,19 @@ jobs:
           [System.IO.File]::WriteAllText("$asset.sha256", "$h  AvroKeyboard-$av$suffix.msi" + "`n", [System.Text.Encoding]::ASCII)
           Get-Content "$asset.sha256"
 
-      # Tag builds only: an attestation is a PUBLIC ledger entry — a
-      # dispatch rehearsal must not mint provenance for an unreleased build.
-      # Best-effort (continue-on-error) while this repo is private: artifact
-      # attestations on private repos require GitHub Enterprise Cloud (#225).
+      # Tag builds on PUBLIC repositories only: an attestation is a PUBLIC
+      # ledger entry — a dispatch rehearsal must not mint provenance for an
+      # unreleased build — and GitHub refuses attestations on a user-owned
+      # private repository ("Feature not available"), so there the step is
+      # SKIPPED, not failed, and the next step announces the gap (#225).
+      # The gate follows the repository's visibility, so nothing needs
+      # flipping when this repo goes public. Still best-effort
+      # (continue-on-error) where it does run.
       - name: Build provenance (SLSA)
         id: attest
-        if: github.ref_type == 'tag'
+        if: github.ref_type == 'tag' && github.event.repository.private == false
         continue-on-error: true
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           # MSI + both PEs: each subject gets its own attestation, so the
           # DLL/exe inside the installer is attributable too, not just the
@@ -474,20 +478,28 @@ jobs:
       # Windows PowerShell 5.1 — pwsh 7 tokenizes the single-line run block
       # differently. Single-quoted Write-Host in an explicit pwsh multiline
       # block cannot trip either parser (#225).
+      # outcome is the result BEFORE continue-on-error, so this runs when the
+      # attest step was skipped (private repository) or failed — anything but
+      # a minted attestation: a release never ships without provenance
+      # silently.
       - name: Announce a provenance gap on the draft
-        if: github.ref_type == 'tag' && steps.attest.outcome == 'failure'
+        if: github.ref_type == 'tag' && steps.attest.outcome != 'success'
         shell: pwsh
         run: |
-          Write-Host '::warning::SLSA provenance could not be minted - the draft ships WITHOUT attestations (private repositories need GitHub Enterprise Cloud for attestations; #225)'
+          if ('${{ steps.attest.outcome }}' -eq 'skipped') {
+            Write-Host '::warning::SLSA provenance was NOT attempted - this repository is private (GitHub refuses attestations there), so the release ships WITHOUT attestations (#225)'
+          } else {
+            Write-Host '::warning::SLSA provenance could not be minted - the release ships WITHOUT attestations (see the attestation step log; #225)'
+          }
 
       # Both modes: the rehearsal downloads these; a tag run keeps them for
-      # post-mortem next to the release. Per-arch names: upload-artifact v4
-      # rejects duplicate names across matrix legs.
+      # post-mortem next to the release. Per-arch names: upload-artifact (v4
+      # and later) rejects duplicate names across matrix legs.
       - name: Upload artifacts
         # always(): a leg that dies AFTER producing the .msi (e.g. in the
         # sha step) must still leave its artifact for the post-mortem.
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-assets-${{ matrix.arch }}
           path: |
@@ -509,7 +521,7 @@ jobs:
     if: ${{ !cancelled() && needs.msi.result != 'skipped' }}
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Same resolver as the msi job (duplicated until a composite action
       # earns its keep — a second consumer is exactly what this is).
@@ -538,7 +550,7 @@ jobs:
           "tag=$tag" >> $env:GITHUB_OUTPUT
 
       - name: Download built assets (both arches)
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: release-assets-*
           merge-multiple: true
