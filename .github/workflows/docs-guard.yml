@@ -12,7 +12,7 @@ jobs:
   agents-size:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: AGENTS.md fits the repo chain cap
         shell: pwsh
         run: ./tools/check-agents-size.ps1
@@ -20,7 +20,7 @@ jobs:
   doc-links:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Markdown links resolve in-repo or name a manifest avro-docs path
         shell: pwsh
         run: ./tools/check-doc-links.ps1
@@ -28,7 +28,7 @@ jobs:
   directives:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Directive atoms survive the AGENTS.md rewrite (#128)
         shell: pwsh
         run: ./tools/check-directives.ps1
