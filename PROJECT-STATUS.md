@@ -121,10 +121,11 @@ rules for working on the code are in [AGENTS.md](AGENTS.md).
   tests, builds the MSI for x64 and ARM64, and on the x64 runner performs a
   silent install and uninstall, asserting the registration, installed files,
   font registration and version stamps. It then writes a SHA-256 sidecar,
-  attaches a SLSA build-provenance attestation when the repository is public
-  (best effort; GitHub refuses attestations on a private repository such as
-  this one, so there the run posts a warning instead), and creates a draft
-  release with the x64 MSI attached. Publishing is a manual step.
+  attaches a SLSA build-provenance attestation on a tag build from a public
+  repository (best effort; GitHub refuses attestations on a private
+  repository such as this one, so there the run posts a warning instead),
+  and creates a draft release with the x64 MSI attached. Publishing is a
+  manual step.
 - **ARM64** is built by `build-msi.ps1 -Arch arm64` and `build-setup.ps1 -Arch
   arm64`, cross-compiled on x64. It has never been install-tested on ARM64
   hardware, so its MSI is uploaded as a workflow artifact and is not attached
