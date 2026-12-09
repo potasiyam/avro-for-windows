@@ -450,6 +450,10 @@ jobs:
           # copy) so exactly one .msi/.sha256 pair exists for the upload.
           $asset = "target\release\AvroKeyboard-$av$suffix.msi"
           if ($asset -ne $msi) { Move-Item $msi $asset }
+          # Arch stamp sidecar: build-setup.ps1 asserts the chained MSI's platform
+          # against this file. build-msi.ps1 writes it locally, but this job builds
+          # the MSI inline with wix, so it must be written here for the bundle step.
+          Set-Content "target\release\AvroKeyboard-$av$suffix.msi.arch" '${{ matrix.arch }}' -Encoding Ascii
           $h = (Get-FileHash $asset -Algorithm SHA256).Hash.ToLower()
           # LF-only line ending (Out-File on Windows emits CRLF, and
           # sha256sum -c on a CRLF file reads the name as "file\r" and
