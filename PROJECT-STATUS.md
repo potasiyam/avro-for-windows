@@ -127,9 +127,12 @@ rules for working on the code are in [AGENTS.md](AGENTS.md).
   and creates a draft release with the x64 MSI attached. Publishing is a
   manual step.
 - **ARM64** is built by `build-msi.ps1 -Arch arm64` and `build-setup.ps1 -Arch
-  arm64`, cross-compiled on x64. It has never been install-tested on ARM64
-  hardware, so its MSI is uploaded as a workflow artifact and is not attached
-  to releases.
+  arm64`, cross-compiled on x64, and install-tested by the release pipeline
+  itself on a GitHub-hosted ARM64 Windows runner: the same silent
+  install/uninstall round-trip the x64 build gets, with the installed
+  binaries' architecture asserted after install. When that leg passes, the
+  arm64 MSI is attached to the release; typing in a native ARM64 app has
+  not been tested by a human.
 - **Local release draft**: `tools\release.ps1` builds the MSI, checksums it and
   creates a draft GitHub release through `gh`.
 

@@ -30,17 +30,23 @@ name: release
 # ARM64 build tools (Microsoft.VisualStudio.Component.VC.Tools.ARM64 in the
 # runner-images readme; rustup only needs the Rust target) — and asserts
 # every shipped PE's machine field, because a wrong-arch TIP DLL fails
-# SILENTLY on ARM64 (it never loads into native apps). The x64 leg keeps the
-# silent install round-trip: an arm64 MSI cannot install on an x64 runner,
-# so that leg's install gate stays the x64 one until real ARM64 hardware
-# runs the #157/#205 install legs. Consequence (the build-setup.ps1
-# discipline): the arm64 pair is uploaded as the release-assets-arm64
-# ARTIFACT but is NOT attached to the draft release. Flip when the hardware
-# legs pass: add the arm64 .msi + .sha256 pair in the release job's ghArgs.
-# Failure coupling: the release job runs even when the arm64 leg fails
-# (`if: !cancelled()`, split per-arch verifies) — an x64 failure still
-# aborts assembly, and an arm64-only failure yields an x64-only draft plus
-# a workflow warning, never a silently missing release.
+# SILENTLY on ARM64 (it never loads into native apps).
+#
+# INSTALL BOTH ARCHES (#205, #6): the arm64-install job runs the same
+# silent install round-trip the x64 leg runs — on a REAL windows-11-arm
+# runner (available in private repositories since 2026-01-29: arm64
+# standard runners changelog; standard 4-vCPU size, free-tier eligible) —
+# and asserts the INSTALLED PEs carry machine 0xAA64. When it passes, the
+# release job attaches the arm64 pair to the draft (the old "flip when
+# hardware legs pass" spot — CI is that hardware now). What CI still
+# cannot prove: a human typing in a native ARM64 app; the release notes
+# carry that caveat for the first arm64-shipping release.
+# Failure coupling: the release job runs even when the arm64 BUILD or
+# INSTALL leg fails (its `if` keys on the msi job only) — an x64 failure
+# still aborts assembly; an arm64-only failure yields an x64-only draft
+# plus a workflow warning, never a silently missing release. The release
+# job reads arm64-install's result through `needs` WITHOUT being gated
+# by it.
 # Both arches still build the bare MSI only (the Burn setup bundle stays a
 # local/script artifact — its acceptance test runs elsewhere).
 # NOT in this workflow yet: SignPath signing (2026-11-09 plan Phase R2 —
@@ -507,17 +513,201 @@ jobs:
             target/release/AvroKeyboard-*.msi.sha256
           if-no-files-found: error
 
-  # Assembles the draft after the msi legs, DECOUPLED from the arm64 leg
-  # (review 2026-11-29 finding 1): `needs` on a matrix job gates on BOTH
-  # legs, which would let an arm64-only failure suppress the release — the
-  # arm64 leg is precisely the unproven one (its runner tools have never
-  # run under Actions, #115). So the job runs even on leg failure, and the
-  # split verifies decide: a missing X64 pair still aborts assembly (the
-  # release is x64-based), an arm64-only failure downgrades to an x64-only
-  # draft with a workflow warning. Total failure (no artifacts at all)
-  # fails the download step.
-  release:
+  # Installs the ARM64 MSI on a REAL windows-11-arm runner — the leg the
+  # x64 runner could never run (#205, #6). Same round-trip as the x64 leg,
+  # plus a post-install PE machine-field assert: the DLL that comes OUT of
+  # the MSI must be 0xAA64. Runs on dispatch rehearsals too, so the leg is
+  # exercised on branches before any tag. A failed or skipped run here is
+  # NEVER a release blocker — the release job only reads the result.
+  arm64-install:
     needs: msi
+    if: ${{ !cancelled() && needs.msi.result != 'skipped' }}
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v7
+
+      # Same resolver as the msi and release jobs (third consumer — still
+      # duplicated by design until a composite action earns its keep).
+      # Both version forms are needed: the artifact carries the FULL
+      # version in its filename, the PEs inside carry the BASE.
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $t = $env:GITHUB_REF_NAME
+            if ($t -notmatch $env:TAG_RE) { throw "tag must be vX.Y.Z, vX.Y.Z-label.N, vX.Y.Z-label-N or legacy vX.Y.Z-rc.N (got $t)" }
+            $full = $t -replace '^v', ''
+            $base = $full -replace $env:TAG_SUFFIX_RE, ''
+            $prerelease = if ($full -ne $base) { 'true' } else { 'false' }
+            $tag = $t
+          } else {
+            $ws = [System.IO.File]::ReadAllText('Cargo.toml')
+            $m = [regex]::Match($ws, '(?m)\[workspace\.package\][^\[]*?^\s*version\s*=\s*"([^"]+)"')
+            if (-not $m.Success) { throw 'cannot read [workspace.package].version from Cargo.toml' }
+            $base = $m.Groups[1].Value
+            $full = $base
+            $prerelease = 'false'
+            $tag = ''
+          }
+          "version=$base" >> $env:GITHUB_OUTPUT
+          "asset_version=$full" >> $env:GITHUB_OUTPUT
+          "prerelease=$prerelease" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      # Single artifact: files land directly in the path (merge-multiple is
+      # only meaningful for multiple matched artifacts).
+      - name: Download the arm64 artifact
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-assets-arm64
+          path: target/release
+
+      # Fail the job loudly when there is nothing to test (arm64 build leg
+      # died) or the wrong runner showed up — never a silent green.
+      - name: Verify runner arch and the arm64 pair against its sidecar
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:PROCESSOR_ARCHITECTURE -ne 'ARM64') { throw "runner is not ARM64 (PROCESSOR_ARCHITECTURE=$($env:PROCESSOR_ARCHITECTURE)) - refusing to install-test on the wrong arch" }
+          Write-Host "runner arch OK: $env:PROCESSOR_ARCHITECTURE"
+          $av = '${{ steps.ver.outputs.asset_version }}'
+          $msi = Join-Path 'target\release' "AvroKeyboard-$av-arm64.msi"
+          $sidecar = Join-Path 'target\release' "AvroKeyboard-$av-arm64.msi.sha256"
+          if (-not (Test-Path $msi)) { throw "built arm64 MSI missing (did the arm64 build leg fail?): $msi" }
+          if (-not (Test-Path $sidecar)) { throw "sha256 sidecar missing: $sidecar" }
+          $want = ((Get-Content $sidecar -Raw) -split ' ')[0].Trim()
+          $got = (Get-FileHash $msi -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $want) { throw "sha256 mismatch for the arm64 MSI (sidecar $want, file $got)" }
+          Write-Host 'arm64 pair verified against its sidecar'
+
+      # The x64 leg's round-trip, adapted: the artifact file carries the
+      # FULL version in its name; the installed PEs report the BASE via
+      # VersionInfo and must read machine 0xAA64 after install — the
+      # payload INSIDE the MSI is what this whole gate exists for (#205).
+      - name: Silent install round-trip (ARM64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $av = '${{ steps.ver.outputs.asset_version }}'
+          $v = '${{ steps.ver.outputs.version }}'
+          $msi = "target\release\AvroKeyboard-$av-arm64.msi"
+          # Both language registrations the DLL writes (mirrors the
+          # VerifyTsfDll CAs in main.wxs): bn-IN legacy + bn-BD default.
+          $tips = @(
+            'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{48E0917F-240B-4786-B6DF-9C20736E73E8}\LanguageProfile\0x00000445\{9A808248-44DC-43D6-B384-0005C5626714}',
+            'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{48E0917F-240B-4786-B6DF-9C20736E73E8}\LanguageProfile\0x00000845\{9A808248-44DC-43D6-B384-0005C5626714}'
+          )
+          Start-Process msiexec -Wait -ArgumentList '/i', $msi, '/qn', '/norestart'
+          foreach ($tip in $tips) {
+            if (-not (Test-Path $tip)) { throw "TIP profile key absent after silent install: $tip" }
+          }
+          # The bundled LM pack must land in the installed data dir.
+          $lmdir = Join-Path ${env:ProgramFiles} 'Avro Keyboard\data\lm'
+          $lmfiles = 'unigram.fst','succ.fst','bigram.fst','manifest.txt','ATTRIBUTION.txt'
+          foreach ($f in $lmfiles) {
+            if (-not (Test-Path (Join-Path $lmdir $f))) { throw "LM pack file absent after silent install: $f" }
+          }
+          # The decisive #205 assert: the INSTALLED PEs must be ARM64
+          # (machine 0xAA64). A wrong-arch payload fails silently in real
+          # use — this is the check that must never quietly pass.
+          $pf = Join-Path ${env:ProgramFiles} 'Avro Keyboard'
+          $pes = @(
+            (Join-Path $pf 'AvroKeyboard.dll'),
+            (Join-Path $pf 'AvroKeyboardHost.exe'),
+            (Join-Path $pf 'config\AvroKeyboardConfig.exe')
+          )
+          foreach ($pe in $pes) {
+            $fs = [IO.File]::OpenRead($pe)
+            try {
+              $br = New-Object IO.BinaryReader($fs)
+              $fs.Position = 0x3c
+              $off = $br.ReadInt32()
+              $fs.Position = $off + 4
+              $got = $br.ReadUInt16()
+            } finally { $fs.Dispose() }
+            if ($got -ne 0xAA64) { throw ("installed PE is not ARM64 (machine 0x{0:X4}): $pe" -f $got) }
+          }
+          Write-Host 'installed PE machine fields 0xAA64 OK (3 PEs)'
+          # Version transparency round-trip: all THREE installed PEs report
+          # the BASE version (the string table, not FileVersionRaw, carries
+          # the full SemVer in tag builds - same source VersionInfo reads).
+          foreach ($pe in $pes) {
+            $gotv = (Get-Item $pe).VersionInfo.FileVersion
+            if ($gotv -ne $v) { throw "PE FileVersion mismatch: $pe reports '$gotv' (expected '$v')" }
+          }
+          Write-Host "PE FileVersion round-trip OK ($v, 3 PEs)"
+          # Issue #64 (license census): the license docs install beside the
+          # DLLs; fonts go to %WINDIR%\Fonts with their license TEXTS kept
+          # out of it (#77) and registered under CurrentVersion\Fonts (#97).
+          $docs = 'LICENSE.md','THIRD-PARTY-NOTICES.md'
+          foreach ($f in $docs) {
+            if (-not (Test-Path (Join-Path $pf $f))) { throw "license file absent after silent install: $f" }
+          }
+          $fontsdir = Join-Path $env:WINDIR 'Fonts'
+          foreach ($f in 'kalpurush.ttf','Siyamrupali.ttf') {
+            if (-not (Test-Path (Join-Path $fontsdir $f))) { throw "font file absent after silent install: $f" }
+          }
+          $fontlicdir = Join-Path $pf 'data\fonts'
+          foreach ($f in 'Kalpurush-OFL.txt','SiyamRupali-gpl.txt') {
+            if (-not (Test-Path (Join-Path $fontlicdir $f))) { throw "font license file absent after silent install: $f" }
+            if (Test-Path (Join-Path $fontsdir $f)) { throw "font license file must not be in the Windows Fonts folder: $f" }
+          }
+          $fontreg = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts'
+          $fontregs = @(@('Kalpurush (TrueType)','kalpurush.ttf'), @('Siyam Rupali (TrueType)','Siyamrupali.ttf'))
+          foreach ($pair in $fontregs) {
+            $fv = (Get-ItemProperty $fontreg -Name $pair[0] -ErrorAction SilentlyContinue).($pair[0])
+            if (-not $fv) { throw "font REGISTRATION absent after install: registry value '$($pair[0])' missing under CurrentVersion\Fonts" }
+            if ($fv -notlike "*$($pair[1])*") { throw "font registration data mismatch: '$($pair[0])' = $fv (expected to reference $($pair[1]))" }
+          }
+          Write-Host 'font REGISTRATION asserted (CurrentVersion\Fonts entries)'
+          # #130: the en-US (0x0409) fallback profile is INTENTIONAL (the
+          # IME's own Latin mode); pin the Bangla profile Description via
+          # codepoints (reg.exe OEM rendering is a display artifact).
+          $enProfile = Join-Path 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{48E0917F-240B-4786-B6DF-9C20736E73E8}\LanguageProfile\0x00000409' '{5F7B3C1D-9E42-4A81-8C0D-6A2B4E5F7C90}'
+          if (-not (Test-Path $enProfile)) { throw 'en-US fallback profile key absent after install (intentional Latin-mode profile, #130)' }
+          $desc = (Get-ItemProperty ('HKLM:\SOFTWARE\Microsoft\CTF\TIP\{48E0917F-240B-4786-B6DF-9C20736E73E8}\LanguageProfile\0x00000845\{9A808248-44DC-43D6-B384-0005C5626714}')).Description
+          $cp = ($desc.ToCharArray() | ForEach-Object { 'U+{0:X4}' -f [int]$_ }) -join ' '
+          if ($cp -notlike '*U+0985*') { throw "profile Description is not Bangla (codepoints: $cp) — value corrupted (#130)" }
+          Write-Host "profile Description Bangla asserted (codepoints $cp)"
+          # #132: the WinUI settings app ships under config\ — presence-only
+          # here (the runtime-level selftest runs in the Burn acceptance
+          # leg, not this bare-MSI round-trip).
+          if (-not (Test-Path (Join-Path $pf 'config\AvroKeyboardConfig.exe'))) { throw 'config app exe absent after install (#132)' }
+          Start-Process msiexec -Wait -ArgumentList '/x', $msi, '/qn', '/norestart'
+          foreach ($tip in $tips) {
+            if (Test-Path $tip) { throw "TIP profile key still present after silent uninstall: $tip" }
+          }
+          foreach ($f in $lmfiles) {
+            if (Test-Path (Join-Path $lmdir $f)) { throw "LM pack file still present after silent uninstall: $f" }
+          }
+          foreach ($f in $docs) {
+            if (Test-Path (Join-Path $pf $f)) { throw "license file still present after silent uninstall: $f" }
+          }
+          foreach ($f in 'Kalpurush-OFL.txt','SiyamRupali-gpl.txt') {
+            if (Test-Path (Join-Path $fontlicdir $f)) { throw "font license file still present after silent uninstall: $f" }
+          }
+          foreach ($f in 'kalpurush.ttf','Siyamrupali.ttf') {
+            if (Test-Path (Join-Path $fontsdir $f)) { throw "font file still present after silent uninstall: $f" }
+          }
+          foreach ($pair in $fontregs) {
+            if (Get-ItemProperty $fontreg -Name $pair[0] -ErrorAction SilentlyContinue) { throw "font REGISTRATION still present after silent uninstall: '$($pair[0])'" }
+          }
+          if (Test-Path $enProfile) { throw 'en-US fallback profile key still present after silent uninstall (#130)' }
+          if (Test-Path (Join-Path $pf 'config\AvroKeyboardConfig.exe')) { throw 'config app exe still present after silent uninstall (#132)' }
+          Write-Host 'silent round-trip OK (ARM64)'
+
+  # Assembles the draft after the msi legs, DECOUPLED from both arm64 legs
+  # (build decoupling: review 2026-11-29 finding 1; install decoupling:
+  # #6). `needs` on a matrix job gates on BOTH legs, which would let an
+  # arm64-only failure suppress the release — the arm64 track is precisely
+  # the less-proven one. So the job's `if` keys on the msi job only, and
+  # arm64-install's result is READ (not obeyed): a missing X64 pair still
+  # aborts assembly (the release is x64-based); an arm64 build or install
+  # failure downgrades to an x64-only draft with a workflow warning. Total
+  # failure (no artifacts at all) fails the download step.
+  release:
+    needs: [msi, arm64-install]
     if: ${{ !cancelled() && needs.msi.result != 'skipped' }}
     runs-on: windows-latest
     steps:
@@ -624,13 +814,19 @@ jobs:
           $notes = $tpl.Replace('{{RC_NOTICE}}', $rc).Replace('{{VERSION}}', $av).Replace('{{SHA256}}', $h)
           $notesPath = Join-Path $env:RUNNER_TEMP 'release-notes.md'
           [System.IO.File]::WriteAllText($notesPath, $notes, [System.Text.UTF8Encoding]::new($false))
-          # #205 FLIP: when the ARM64 install legs pass on hardware, attach
-          # the arm64 pair here: + "target\release\AvroKeyboard-$av-arm64.msi",
-          # + "target\release\AvroKeyboard-$av-arm64.msi.sha256"
+          # #205/#6 FLIP (automatic): the arm64 pair is attached only when
+          # the arm64-install job actually passed on the windows-11-arm
+          # runner; otherwise x64-only + a loud warning, never silence.
           $ghArgs = @('release', 'create', $tag, '--verify-tag', '--draft', '--title', "Avro Keyboard $av", '--notes-file', $notesPath, $msi, "$msi.sha256")
           if ($pre -eq 'true') { $ghArgs += '--prerelease' }
+          if ('${{ needs.arm64-install.result }}' -eq 'success') {
+            $ghArgs += @("target\release\AvroKeyboard-$av-arm64.msi", "target\release\AvroKeyboard-$av-arm64.msi.sha256")
+            Write-Host 'arm64 pair attached (install round-trip passed on the windows-11-arm runner)'
+          } else {
+            Write-Host "::warning::arm64 pair NOT attached - arm64-install result: '${{ needs.arm64-install.result }}' (needs the windows-11-arm install round-trip green; #205/#6)"
+          }
           & gh @ghArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Write-Host "DRAFT created (x64 assets) - arm64 pair rides in the release-assets-arm64 artifact until the #205 install legs pass."
+          Write-Host "DRAFT created (x64 assets; arm64 attached only when arm64-install passed)"
           Write-Host "Verify assets + notes at https://github.com/$env:GITHUB_REPOSITORY/releases then publish:"
           Write-Host "  gh release edit $tag --repo $env:GITHUB_REPOSITORY --draft=false"
