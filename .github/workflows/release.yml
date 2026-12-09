@@ -511,6 +511,7 @@ jobs:
           path: |
             target/release/AvroKeyboard-*.msi
             target/release/AvroKeyboard-*.msi.sha256
+            target/release/AvroKeyboard-*.msi.arch
           if-no-files-found: error
 
   # Installs the ARM64 MSI on a REAL windows-11-arm runner — the leg the
@@ -762,6 +763,23 @@ jobs:
           if ($got -ne $want) { throw "sha256 mismatch for the x64 MSI (sidecar says $want, file hashes $got)" }
           Write-Host 'x64 pair verified against its sidecar'
 
+      # The setup bundle is the PRIMARY download: it chains the sha256-pinned
+      # Windows App SDK 1.8 runtime installer before the MSI, so the settings
+      # app works on machines that never had the runtime. Tag runs only (the
+      # bundle is a user-facing artifact, like the release itself).
+      - name: Build the setup bundle (x64)
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $av = '${{ steps.ver.outputs.asset_version }}'
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/build-setup.ps1 -Version $av -Arch x64
+          if ($LASTEXITCODE -ne 0) { throw "build-setup.ps1 failed with exit code $LASTEXITCODE" }
+          $setup = "target\release\AvroKeyboardSetup-$av.exe"
+          if (-not (Test-Path $setup)) { throw "setup bundle missing after build: $setup" }
+          $h = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
+          "$h  AvroKeyboardSetup-$av.exe" | Set-Content "$setup.sha256" -Encoding Ascii
+          Write-Host "setup bundle ready: $setup ($((Get-Item $setup).Length) bytes)"
+
       # Warn-only half: the arm64 pair is artifact-only (#205 discipline),
       # so its absence or transit corruption must not block the draft.
       - name: Verify the arm64 pair against its sidecar
@@ -818,6 +836,15 @@ jobs:
           # the arm64-install job actually passed on the windows-11-arm
           # runner; otherwise x64-only + a loud warning, never silence.
           $ghArgs = @('release', 'create', $tag, '--verify-tag', '--draft', '--title', "Avro Keyboard $av", '--notes-file', $notesPath, $msi, "$msi.sha256")
+          # Setup bundle (tag runs build it above): primary download, carries
+          # the pinned WinAppSDK runtime chain. Attached when present.
+          $setup = "target\release\AvroKeyboardSetup-$av.exe"
+          if (Test-Path $setup) {
+            $ghArgs += @($setup, "$setup.sha256")
+            Write-Host 'setup bundle attached (chains the Windows App SDK runtime)'
+          } else {
+            Write-Host '::warning::setup bundle not built - the MSI-only release leaves the settings app without its runtime'
+          }
           if ($pre -eq 'true') { $ghArgs += '--prerelease' }
           if ('${{ needs.arm64-install.result }}' -eq 'success') {
             $ghArgs += @("target\release\AvroKeyboard-$av-arm64.msi", "target\release\AvroKeyboard-$av-arm64.msi.sha256")

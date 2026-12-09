@@ -39,3 +39,4 @@ __pycache__/
 # generated packaging artifacts
 crates/config-winui/publish-slim/
 crates/installer/wix/ConfigApp.wxs
+.sandbox/
