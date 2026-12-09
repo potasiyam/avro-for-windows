@@ -18,7 +18,7 @@
      (parsed from the root Cargo.toml) — this fallback exists only for bare
      `wix build` runs and must be bumped with the workspace. -->
 <?ifndef Version ?>
-<?define Version = "0.0.1-alpha.1" ?>
+<?define Version = "0.0.1-alpha.3" ?>
 <?endif?>
 <!-- Data payload dir (relative to this wxs). Override with
      -d DataDir=<absolute staged copy> for LOCAL builds only: every TSF host
