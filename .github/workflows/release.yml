@@ -218,7 +218,7 @@ jobs:
           [System.IO.File]::WriteAllText('Cargo.toml', $new, [System.Text.UTF8Encoding]::new($false))
 
       - name: Build release PEs
-        run: cargo build --release ${{ matrix.arch == 'arm64' && '--target aarch64-pc-windows-msvc' || '' }} -p avro-keyboard -p avro-keyboard-host
+        run: cargo build --release ${{ matrix.arch == 'arm64' && '--target aarch64-pc-windows-msvc' || '' }} -p avro-keyboard -p avro-keyboard-host -p parser-capi
 
       # #134: the config app is the third shipped PE. Publish it with the
       # SAME stamped version the two cargo PEs carry, then harvest its file
@@ -228,7 +228,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $v = '${{ steps.ver.outputs.version }}'
+          $av = '${{ steps.ver.outputs.asset_version }}'
           $publishDir = Join-Path (Get-Location).Path 'crates\config-winui\publish-slim'
           $dotnet = "$env:LOCALAPPDATA\Microsoft\dotnet\dotnet.exe"
           if (-not (Test-Path $dotnet)) { $dotnet = 'dotnet' }
@@ -236,11 +236,21 @@ jobs:
           # (same switches as tools/build-msi.ps1 -Arch arm64).
           [string[]]$plat = @()
           if ('${{ matrix.arch }}' -eq 'arm64') { $plat += '-p:PlatformTarget=ARM64' }
+          # AvroVersion is the FULL tag version (asset_version), not the MSI
+          # base: the About screen shows VersionInfo.FileVersion, and a
+          # prerelease suffix cannot live in the MSI ProductVersion - so the
+          # PE carries 0.0.1-alpha.4 while wix still gets -d Version=0.0.1.
           & $dotnet publish (Join-Path (Get-Location).Path 'crates\config-winui\AvroKeyboardConfig.csproj') `
               -c Release -r "win-${{ matrix.arch }}" -o $publishDir `
               -p:SelfContained=false -p:WindowsAppSDKSelfContained=false `
-              -p:AvroVersion=$v @plat
+              -p:AvroVersion=$av @plat
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The app P/Invokes parser_capi.dll from beside its exe; the MSI ships
+          # only what is in this dir. Same arch layout as the MSI's BinDir.
+          $bindir = if ('${{ matrix.arch }}' -eq 'arm64') { 'target\aarch64-pc-windows-msvc\release' } else { 'target\release' }
+          $shim = Join-Path $bindir 'parser_capi.dll'
+          if (-not (Test-Path $shim)) { throw "parser_capi.dll missing from $bindir - the parser-capi cdylib was not built" }
+          Copy-Item $shim (Join-Path $publishDir 'parser_capi.dll') -Force
           powershell -NoProfile -ExecutionPolicy Bypass -File tools\harvest-config.ps1 `
               -PublishDir $publishDir -OutFile crates\installer\wix\ConfigApp.wxs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -356,17 +366,21 @@ jobs:
           # must report the resolved (workspace/tag) version via VersionInfo.
           # The string table, not FileVersionRaw, carries the full SemVer
           # (e.g. 0.0.1-alpha.1) - same source VersionInfo.FileVersion reads.
+          # The config app is published with the FULL asset version (so the
+          # About screen can show 0.0.1-alpha.4); the MSI ProductVersion and
+          # the two Rust PEs stay on the base version.
           $expected = '${{ steps.ver.outputs.version }}'
+          $expectedCfg = '${{ steps.ver.outputs.asset_version }}'
           $pes = @(
-            (Join-Path $pf 'AvroKeyboard.dll'),
-            (Join-Path $pf 'AvroKeyboardHost.exe'),
-            (Join-Path $pf 'config\AvroKeyboardConfig.exe')
+            @((Join-Path $pf 'AvroKeyboard.dll'), $expected),
+            @((Join-Path $pf 'AvroKeyboardHost.exe'), $expected),
+            @((Join-Path $pf 'config\AvroKeyboardConfig.exe'), $expectedCfg)
           )
           foreach ($pe in $pes) {
-            $got = (Get-Item $pe).VersionInfo.FileVersion
-            if ($got -ne $expected) { throw "PE FileVersion mismatch: $pe reports '$got' (expected '$expected')" }
+            $got = (Get-Item $pe[0]).VersionInfo.FileVersion
+            if ($got -ne $pe[1]) { throw "PE FileVersion mismatch: $($pe[0]) reports '$got' (expected '$($pe[1])')" }
           }
-          Write-Host "PE FileVersion round-trip OK ($expected, 3 PEs)"
+          Write-Host "PE FileVersion round-trip OK (base $expected, config app $expectedCfg)"
           $docs = 'LICENSE.md','THIRD-PARTY-NOTICES.md'
           foreach ($f in $docs) {
             if (-not (Test-Path (Join-Path $pf $f))) { throw "license file absent after silent install: $f" }
@@ -636,12 +650,18 @@ jobs:
           Write-Host 'installed PE machine fields 0xAA64 OK (3 PEs)'
           # Version transparency round-trip: all THREE installed PEs report
           # the BASE version (the string table, not FileVersionRaw, carries
-          # the full SemVer in tag builds - same source VersionInfo reads).
+          # the full SemVer in tag builds - same source VersionInfo reads),
+          # except the config app, published with the FULL asset version.
+          $pes = @(
+            @((Join-Path $pf 'AvroKeyboard.dll'), $v),
+            @((Join-Path $pf 'AvroKeyboardHost.exe'), $v),
+            @((Join-Path $pf 'config\AvroKeyboardConfig.exe'), $av)
+          )
           foreach ($pe in $pes) {
-            $gotv = (Get-Item $pe).VersionInfo.FileVersion
-            if ($gotv -ne $v) { throw "PE FileVersion mismatch: $pe reports '$gotv' (expected '$v')" }
+            $gotv = (Get-Item $pe[0]).VersionInfo.FileVersion
+            if ($gotv -ne $pe[1]) { throw "PE FileVersion mismatch: $($pe[0]) reports '$gotv' (expected '$($pe[1])')" }
           }
-          Write-Host "PE FileVersion round-trip OK ($v, 3 PEs)"
+          Write-Host "PE FileVersion round-trip OK (base $v, config app $av)"
           # Issue #64 (license census): the license docs install beside the
           # DLLs; fonts go to %WINDIR%\Fonts with their license TEXTS kept
           # out of it (#77) and registered under CurrentVersion\Fonts (#97).

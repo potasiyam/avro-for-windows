@@ -119,7 +119,7 @@ Get-Process AvroKeyboardHost -ErrorAction SilentlyContinue | ForEach-Object {
     Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
   }
 }
-& $cargo build --release @cargoTarget -p avro-keyboard -p avro-keyboard-host
+& $cargo build --release @cargoTarget -p avro-keyboard -p avro-keyboard-host -p parser-capi
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 # A wrong-architecture payload fails SILENTLY on ARM64 (the TIP DLL just
 # never loads into native apps) - so read the PE machine field, not the exit code.
@@ -161,6 +161,18 @@ if (Test-Path $publishDir) { Remove-Item $publishDir -Recurse -Force }
     -p:WindowsAppSDKSelfContained=false -p:AvroVersion=$Version @dotnetArch
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Assert-PeArch (Join-Path $publishDir 'AvroKeyboardConfig.exe') $machine 'published AvroKeyboardConfig.exe'
+# The settings app P/Invokes parser_capi.dll from beside its exe
+# (Core/ParserEngine.cs CandidatePaths) but the MSI only ships what is in the
+# publish dir - so copy the Rust cdylib in. Fail loudly: a publish without the
+# shim installs an app whose live phonetic conversion degrades to "engine
+# offline" with no build error.
+$shim = Join-Path $binDir 'parser_capi.dll'
+if (-not (Test-Path $shim)) {
+  Write-Error "parser_capi.dll missing from $binDir - the parser-capi cdylib was not built"
+  exit 1
+}
+Copy-Item $shim (Join-Path $publishDir 'parser_capi.dll') -Force
+Write-Host "shipped parser-capi shim: $shim -> $publishDir"
 # NativeAOT proof, not an assumption: a managed app would ship
 # AvroKeyboardConfig.dll + .deps.json and then need the .NET runtime the
 # bundle no longer installs. A silent fallback to a managed publish would

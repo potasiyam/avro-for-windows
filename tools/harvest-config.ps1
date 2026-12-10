@@ -18,6 +18,11 @@ $files = Get-ChildItem $PublishDir -Recurse -File | Where-Object { $_.Extension 
 if (-not ($files | Where-Object { $_.Name -eq 'AvroKeyboardConfig.exe' })) {
   Write-Error 'AvroKeyboardConfig.exe missing from publish output'; exit 1
 }
+# The app P/Invokes this shim from beside its exe; harvesting a publish dir
+# without it would ship a settings app with no live phonetic engine.
+if (-not ($files | Where-Object { $_.Name -eq 'parser_capi.dll' })) {
+  Write-Error 'parser_capi.dll missing from publish output - copy the parser-capi cdylib in before harvesting'; exit 1
+}
 $publishFull = (Get-Item $PublishDir).FullName
 
 function WixId([string]$rel) {
