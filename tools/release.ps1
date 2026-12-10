@@ -58,7 +58,7 @@ Write-Host "SHA256: $hash"
 if (-not $NotesFile) {
   $NotesFile = Join-Path $env:TEMP "avro-release-notes-$Version.md"
   @"
-Avro Keyboard (Bangla phonetic IME) - Windows installer.
+Avro Keyboard for Windows (Bangla phonetic IME) - Windows installer.
 
 **Install:** run the MSI (per-machine, needs admin). Windows 10 1809+ / Windows 11.
 Select "Avro Phonetic" in Win+Space, or press Ctrl+F12 to toggle. Close any other
@@ -100,7 +100,7 @@ if ($viewRc -eq 0) {
 
 $ghArgs = @('release', 'create', $Tag,
   '--repo', $Repo,
-  '--title', "Avro Keyboard $Version",
+  '--title', "Avro Keyboard for Windows $Version",
   '--notes-file', $NotesFile)
 if (-not $Publish) { $ghArgs += '--draft' }
 $ghArgs += @($msi, $shaFile)

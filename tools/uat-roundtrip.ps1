@@ -103,7 +103,7 @@ Write-Host 'fonts + licenses asserted'
 # product from the Add/Remove Programs key (ProductName "Avro Keyboard").
 $uninstKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Uninstall\*'
 $installed = Get-ItemProperty $uninstKey -ErrorAction SilentlyContinue |
-  Where-Object { $_.DisplayName -eq 'Avro Keyboard' } |
+  Where-Object { $_.DisplayName -like 'Avro Keyboard*' } |
   Select-Object -First 1
 if (-not $installed -or -not $installed.PSChildName) {
   throw 'cannot resolve installed Avro Keyboard ProductCode from HKLM Uninstall'

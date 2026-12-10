@@ -172,6 +172,9 @@ if (-not (Test-Path $shim)) {
   exit 1
 }
 Copy-Item $shim (Join-Path $publishDir 'parser_capi.dll') -Force
+# The shim is P/Invoked by the settings app: a wrong-arch copy fails silently
+# at runtime ("engine offline"), so assert it like the other shipped PEs.
+Assert-PeArch (Join-Path $publishDir 'parser_capi.dll') $machine 'shipped parser_capi.dll'
 Write-Host "shipped parser-capi shim: $shim -> $publishDir"
 # NativeAOT proof, not an assumption: a managed app would ship
 # AvroKeyboardConfig.dll + .deps.json and then need the .NET runtime the

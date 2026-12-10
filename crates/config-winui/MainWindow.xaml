@@ -19,7 +19,7 @@
         <TitleBar
             x:Name="AppTitleBar"
             Grid.Row="0"
-            Title="Avro Keyboard"
+            Title="Avro Keyboard for Windows"
             Subtitle="Settings">
             <TitleBar.IconSource>
                 <BitmapIconSource UriSource="ms-appx:///Assets/avro-titlebar-48.png" ShowAsMonochrome="False" />

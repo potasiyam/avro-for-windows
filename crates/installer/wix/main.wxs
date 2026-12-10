@@ -55,7 +55,7 @@
            UpgradeCode="15C15F08-0128-4527-87EB-6BBD27BB758F"
            Scope="perMachine">
 
-    <MajorUpgrade DowngradeErrorMessage="A newer version of Avro Keyboard is already installed."/>
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Avro Keyboard for Windows is already installed."/>
 
     <MediaTemplate EmbedCab="yes" CompressionLevel="high"/>
 
@@ -232,7 +232,7 @@
          The stock ExitDialog renders the checkbox when
          WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT is set and runs WixShellExec on
          Finish when checked. -->
-    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Start Avro Keyboard (system tray)"/>
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Start Avro Keyboard for Windows (system tray)"/>
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1"/>
     <Property Id="WixShellExecTarget" Value="[#HostExeFile]"/>
 

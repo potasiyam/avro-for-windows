@@ -22,7 +22,7 @@ public static class Strings
 
     internal static readonly System.Collections.Generic.Dictionary<string, string> En = new()
     {
-        { "window_title", "Avro Keyboard for Windows Settings" },
+        { "window_title", "Avro Keyboard for Windows - Settings" },
         { "nav_home", "Home" },
         { "nav_typing", "Typing" },
         { "nav_dictionary", "Dictionary" },
@@ -201,7 +201,7 @@ public static class Strings
 
     internal static readonly System.Collections.Generic.Dictionary<string, string> Bn = new()
     {
-        { "window_title", "Avro Keyboard for Windows সেটিংস" },
+        { "window_title", "Avro Keyboard for Windows - সেটিংস" },
         { "nav_home", "হোম" },
         { "nav_typing", "টাইপিং" },
         { "nav_dictionary", "অভিধান" },
