@@ -31,7 +31,7 @@ Manual: `cargo build -p avro-keyboard` / `--release`; `cargo test -p avro-keyboa
 ## Quality gates & conventions (#108)
 
 - **Quality gates**: `tools\quality-gates.ps1` — fmt + clippy + fast-tier tests + doc gates; fmt (`cargo fmt --all -- --check`) + `tools\test-all.ps1` enforced; clippy report-only until #108 cleanup.
-- **md allowlist (docs gate):** the repo keeps only the md files the allowlist in `tools\check-doc-links.ps1` names (root + 5 crate/worktree AGENTS.md, README, PROJECT-STATUS, LICENSE, the two THIRD-PARTY-NOTICES, `data/README.md`, `.github/release-notes-template.md`). Any other md — or a `docs/` directory — FAILS the gate. Plans/research/audits go to the avro-docs repo.
+- **md allowlist (docs gate):** the repo keeps only the md files the allowlist in `tools\check-doc-links.ps1` names (root + 5 crate/worktree AGENTS.md, README, PROJECT-STATUS, LICENSE, the two THIRD-PARTY-NOTICES, `data/README.md`, `.github/release-notes-template.md`, `CODE_SIGNING_POLICY.md`, `SIGNPATH-APPLICATION.md`). Any other md — or a `docs/` directory — FAILS the gate. Plans/research/audits go to the avro-docs repo.
 - **AGENTS.md size cap:** `tools\check-agents-size.ps1` asserts the COMBINED root→working-dir chain + per-file budgets. A capped reader silently loses overflow — never grow past a budget; shrink instead.
 - **Toolchain/MSRV**: `rust-toolchain.toml` channel `1.97.1` — one exact compiler for dev/ci/release; rustup override resolves every cargo call (auto-installs). NEVER bump silently.
 - **Commit convention**: `type(#issue): summary`, type ∈ {fix, feat, docs, chore, ci, test, revert}.

@@ -363,13 +363,10 @@ jobs:
           # registering them with the system — the font assert pins that
           # contract).
           $pf = Join-Path ${env:ProgramFiles} 'Avro Keyboard'
-          # #134: version transparency round-trip - all THREE shipped PEs
-          # must report the resolved (workspace/tag) version via VersionInfo.
-          # The string table, not FileVersionRaw, carries the full SemVer
-          # (e.g. 0.0.1-alpha.1) - same source VersionInfo.FileVersion reads.
-          # The config app is published with the FULL asset version (so the
-          # About screen can show 0.0.1-alpha.4); the MSI ProductVersion and
-          # the two Rust PEs stay on the base version.
+          # #134: version transparency round-trip. The two Rust PEs report the
+          # base version; the config app reports the FULL asset version (the
+          # About screen shows it). The string table, not FileVersionRaw,
+          # carries the full SemVer - same source VersionInfo.FileVersion reads.
           $expected = '${{ steps.ver.outputs.version }}'
           $expectedCfg = '${{ steps.ver.outputs.asset_version }}'
           $pes = @(
@@ -654,10 +651,10 @@ jobs:
             if ($got -ne 0xAA64) { throw ("installed PE is not ARM64 (machine 0x{0:X4}): $pe" -f $got) }
           }
           Write-Host 'installed PE machine fields 0xAA64 OK (4 PEs)'
-          # Version transparency round-trip: all THREE installed PEs report
-          # the BASE version (the string table, not FileVersionRaw, carries
-          # the full SemVer in tag builds - same source VersionInfo reads),
-          # except the config app, published with the FULL asset version.
+          # Version transparency round-trip: the two Rust PEs report the BASE
+          # version; the config app reports the FULL asset version. The string
+          # table, not FileVersionRaw, carries the full SemVer - same source
+          # VersionInfo reads.
           $pes = @(
             @((Join-Path $pf 'AvroKeyboard.dll'), $v),
             @((Join-Path $pf 'AvroKeyboardHost.exe'), $v),

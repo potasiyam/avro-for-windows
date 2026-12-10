@@ -111,12 +111,19 @@ rules for working on the code are in [AGENTS.md](AGENTS.md).
 - **Uninstall** takes the keyboard out of the uninstalling user's language
   list, so no dead entry is left in Win+Space. A Bangla language that has other
   keyboards keeps them.
-- **Setup bundle**, built locally by `build-setup.ps1`:
+- **Setup bundle**, built by `build-setup.ps1` and attached to every tag
+  release by the release workflow:
   `AvroKeyboardSetup-<version>.exe` is a WiX Burn bootstrapper that installs
-  the Windows App SDK runtime and then the MSI. It is the only packaged way to
-  get the settings app working on a PC that lacks the runtime, and the release
-  workflow neither builds nor publishes it. A clean Windows Sandbox machine
-  confirmed the full path: install, settings window, tray, uninstall.
+  the Windows App SDK runtime and then the MSI. It is the recommended
+  download and the only packaged way to get the settings app working on a PC
+  that lacks the runtime. A clean Windows Sandbox machine confirmed the full
+  path: install, settings window, tray, uninstall.
+- **Code signing: not yet.** The binaries are unsigned, so SmartScreen warns
+  on first download. The SignPath Foundation OSS application was declined in
+  December 2026 for lack of public visibility (reapply once the project has
+  more adoption); the paid alternatives are a Certum OSS certificate (~EUR 49)
+  or Azure Artifact Signing (individuals: US/Canada only). The policy that
+  will govern signed releases is CODE_SIGNING_POLICY.md.
 - **Release workflow** (`release.yml`), triggered by a `v*` tag. It runs the
   tests, builds the MSI for x64 and ARM64, and on the x64 runner performs a
   silent install and uninstall, asserting the registration, installed files,

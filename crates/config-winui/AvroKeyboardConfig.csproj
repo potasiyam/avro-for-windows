@@ -12,11 +12,12 @@
     <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
     <RootNamespace>AvroKeyboardConfig</RootNamespace>
     <AssemblyName>AvroKeyboardConfig</AssemblyName>
-    <!-- #134: the third PE must carry the SAME version as the two cargo-built
-         PEs. Mirrors [workspace.package].version in the root Cargo.toml; both
-         release.yml and tools/build-msi.ps1 override AvroVersion when a tag
-         stamps the workspace. VersionInfo.FileVersion reads this value. -->
-    <AvroVersion>0.0.1-alpha.1</AvroVersion>
+    <!-- #134: the config app is the third shipped PE. It carries the FULL tag
+         version (About screen), while the two cargo-built PEs and the MSI
+         ProductVersion carry the base version. Mirrors [workspace.package].version
+         in the root Cargo.toml; release.yml and tools/build-msi.ps1 override
+         AvroVersion. VersionInfo.FileVersion reads this value. -->
+    <AvroVersion>0.0.1-alpha.4</AvroVersion>
     <Version>$(AvroVersion)</Version>
     <FileVersion>$(AvroVersion)</FileVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
