@@ -2,6 +2,7 @@ using AvroKeyboardConfig.Core;
 using AvroKeyboardConfig.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 
 namespace AvroKeyboardConfig.Pages;
 
@@ -13,6 +14,7 @@ public sealed partial class TypingPage : SettingsPage
         LoadFromState();
         ApplyStrings();
         WireShell(PageScroll, PageColumn);
+        PresetSelector.Loaded += (_, _) => BringSelectedPresetIntoView();
         AppState.OptionsChanged += HandleOptionsChanged;
     }
 
@@ -112,6 +114,31 @@ public sealed partial class TypingPage : SettingsPage
             (PresetTypewriter, Preset.Typewriter),
         })
             item.IsSelected = detected == preset;
+        BringSelectedPresetIntoView();
+    }
+
+    /// The SelectorBar shrinks and scrolls at the 420 px minimum window width,
+    /// so a programmatically selected preset can end up clipped off-screen.
+    /// Bring it back into view; defensive no-op when the internal scroller is
+    /// not available (template not applied yet, or changed upstream).
+    void BringSelectedPresetIntoView()
+    {
+        var selected = PresetSelector.Items.FirstOrDefault(i => i.IsSelected);
+        if (selected is null) return;
+        if (FindDescendant<ScrollViewer>(PresetSelector) is null) return;
+        selected.StartBringIntoView();
+    }
+
+    static T? FindDescendant<T>(DependencyObject root) where T : DependencyObject
+    {
+        int count = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match) return match;
+            if (FindDescendant<T>(child) is T nested) return nested;
+        }
+        return null;
     }
 
     /// Preview off ⇒ suggestion-dependent options dim to 45% and disable
