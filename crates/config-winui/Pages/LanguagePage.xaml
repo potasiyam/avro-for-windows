@@ -49,36 +49,42 @@
                 <settings:SettingsCard.HeaderIcon>
                     <SymbolIcon Symbol="Keyboard" />
                 </settings:SettingsCard.HeaderIcon>
-                <StackPanel Orientation="Horizontal" Spacing="12">
-                    <ItemsControl x:Name="HotkeyChips" ItemsSource="{x:Null}" VerticalAlignment="Center">
-                        <ItemsControl.ItemsPanel>
-                            <ItemsPanelTemplate>
-                                <StackPanel Orientation="Horizontal" Spacing="6" />
-                            </ItemsPanelTemplate>
-                        </ItemsControl.ItemsPanel>
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate x:DataType="x:String">
-                                <Border Style="{StaticResource KbdChip}">
-                                    <TextBlock Text="{x:Bind}" Style="{StaticResource CaptionTextBlockStyle}" />
-                                </Border>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                    <Button x:Name="ChangeHotkey" Click="ChangeHotkey_Click" AutomationProperties.Name="Change mode-switch hotkey" />
-                </StackPanel>
+                <Grid ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ScrollViewer
+                        VerticalAlignment="Center"
+                        HorizontalScrollBarVisibility="Hidden"
+                        HorizontalScrollMode="Enabled"
+                        VerticalScrollBarVisibility="Disabled"
+                        VerticalScrollMode="Disabled">
+                        <ItemsControl x:Name="HotkeyChips" ItemsSource="{x:Null}" HorizontalAlignment="Right" VerticalAlignment="Center">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <StackPanel Orientation="Horizontal" Spacing="6" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="x:String">
+                                    <Border Style="{StaticResource KbdChip}">
+                                        <TextBlock Text="{x:Bind}" Style="{StaticResource CaptionTextBlockStyle}" />
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                    <Button x:Name="ChangeHotkey" Grid.Column="1" Click="ChangeHotkey_Click" AutomationProperties.Name="Change mode-switch hotkey" />
+                </Grid>
             </settings:SettingsCard>
             <TextBox
                 x:Name="CaptureBox"
                 Visibility="Collapsed"
-                Margin="2,8,0,8"
+                Margin="0,8,0,8"
                 IsReadOnly="True"
                 KeyDown="CaptureBox_KeyDown"
                 AutomationProperties.Name="Hotkey capture" />
-            <TeachingTip
-                x:Name="HotkeyTip"
-                Target="{x:Bind ChangeHotkey}"
-                CloseButtonContent="Got it"
-                IsOpen="False" />
             <settings:SettingsCard x:Name="PillCard">
                 <settings:SettingsCard.HeaderIcon>
                     <SymbolIcon Symbol="TouchPointer" />
@@ -99,6 +105,15 @@
                 </settings:SettingsCard.HeaderIcon>
                 <ToggleSwitch x:Name="StartupToggle" OnContent="" OffContent="" Toggled="StartupToggle_Toggled" AutomationProperties.Name="Start with Windows" />
             </settings:SettingsCard>
+
+            <!-- A flyout-style tip, not flow content: keep it out of the
+                 section stack so it never reserves a spacing slot between the
+                 hotkey capture box and the cards below it. -->
+            <TeachingTip
+                x:Name="HotkeyTip"
+                Target="{x:Bind ChangeHotkey}"
+                CloseButtonContent="Got it"
+                IsOpen="False" />
         </StackPanel>
     </ScrollViewer>
 </local:SettingsPage>

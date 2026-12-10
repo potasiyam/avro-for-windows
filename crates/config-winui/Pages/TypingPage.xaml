@@ -16,7 +16,11 @@
 
             <Grid Margin="0,14,0,8" ColumnSpacing="10">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
+                    <!-- The selector takes the slack: it has an internal
+                         ScrollPresenter, so it can shrink and scroll its items
+                         instead of pushing the custom chip past the page edge
+                         (Auto+Auto overflowed at the 420 px minimum width). -->
+                    <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <!-- SelectorBar: the Windows 11 segmented control. -->
