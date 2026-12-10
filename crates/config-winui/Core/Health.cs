@@ -2,8 +2,10 @@ using Microsoft.Win32;
 
 namespace AvroKeyboardConfig.Core;
 
-/// Mirror of crates/config/src/health.rs — the install-layer probes shown on
-/// the Home page. Launch/on-demand snapshots only (never polled).
+/// Mirror of crates/config/src/health.rs for the install-layer probes shown
+/// on the Home page. Knowingly incomplete: the Rust side still carries the
+/// session row ("Active input") and its SwitchToBangla repair, which this UI
+/// no longer shows. Launch/on-demand snapshots only (never polled).
 public static class Health
 {
     public enum Status { Ok, Warn, Fail, Unknown }

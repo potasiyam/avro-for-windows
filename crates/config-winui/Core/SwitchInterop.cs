@@ -169,42 +169,6 @@ public static class SwitchInterop
         }
     }
 
-    /// Is Avro the active session input? Mirror of
-    /// input_list.rs::active_tip_is_avro — a snapshot read of the same
-    /// session default the switch writes. null = the read failed.
-    public static bool? ActiveTipIsAvro()
-    {
-        IntPtr mgr = IntPtr.Zero;
-        try
-        {
-            mgr = CreateMgr();
-            IntPtr vtbl = Marshal.ReadIntPtr(mgr);
-            IntPtr slot = Marshal.ReadIntPtr(vtbl, SlotGetActiveProfile * IntPtr.Size);
-            var fn = (GetActiveProfileFn)Marshal.GetDelegateForFunctionPointer(
-                slot, typeof(GetActiveProfileFn));
-            unsafe
-            {
-                Guid cat = CatidTipKeyboard;
-                TfInputProcessorProfile profile = default;
-                Guid* pCat = &cat;
-                TfInputProcessorProfile* pProfile = &profile;
-                int hr = fn(mgr, (IntPtr)pCat, (IntPtr)pProfile);
-                if (hr != 0)
-                    return null;
-                return profile.Clsid == ClsidAvro;
-            }
-        }
-        catch
-        {
-            return null;
-        }
-        finally
-        {
-            if (mgr != IntPtr.Zero)
-                Marshal.Release(mgr);
-        }
-    }
-
     /// Raw in-proc creation of the TSF profile manager. Returns the interface
     /// pointer; the CALLER releases it (try/finally) — mirrors the Rust
     /// twin's drop semantics where the old RCW relied on finalizers.

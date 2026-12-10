@@ -12,6 +12,11 @@
             IsOpen="False"
             IsClosable="True"
             CornerRadius="{StaticResource ControlCornerRadius}"
-            Margin="0" />
+            MaxWidth="480"
+            Margin="0">
+            <!-- Message lives in Content (not Message) so it can wrap: a long
+                 toast at the 420 px minimum window width must not clip. -->
+            <TextBlock x:Name="BarMessage" TextWrapping="Wrap" />
+        </InfoBar>
     </Grid>
 </UserControl>
