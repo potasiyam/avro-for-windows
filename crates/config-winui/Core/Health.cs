@@ -7,7 +7,7 @@ namespace AvroKeyboardConfig.Core;
 public static class Health
 {
     public enum Status { Ok, Warn, Fail, Unknown }
-    public enum Kind { Registration, InputList, ActiveInput, Dictionary, UserDict }
+    public enum Kind { Registration, InputList, Dictionary, UserDict }
 
     public sealed record Probe(Kind Kind, Status Status, string Title, string Detail);
 
@@ -28,7 +28,6 @@ public static class Health
         {
             ProbeRegistration(),
             ProbeInputList(localeTag),
-            ProbeActiveInput(),
             ProbeDictionary(),
             ProbeUserDict(),
         };
@@ -62,22 +61,6 @@ public static class Health
             enabled ? Status.Ok : Status.Fail,
             "Input list",
             enabled ? "Enabled for this user" : valueName);
-    }
-
-    /// Snapshot, deliberately NOT live: computed at probe time only — the
-    /// tray badge is the real-time active-input indicator. Shape of
-    /// health.rs::session_row.
-    static Probe ProbeActiveInput()
-    {
-        return SwitchInterop.ActiveTipIsAvro() switch
-        {
-            true => new Probe(Kind.ActiveInput, Status.Ok, "Active input",
-                "Avro is the active input."),
-            false => new Probe(Kind.ActiveInput, Status.Fail, "Active input",
-                "Another input is active."),
-            _ => new Probe(Kind.ActiveInput, Status.Unknown, "Active input",
-                "Cannot read session input."),
-        };
     }
 
     /// Walk up from <paramref name="startDir"/> looking for Database.db3 —

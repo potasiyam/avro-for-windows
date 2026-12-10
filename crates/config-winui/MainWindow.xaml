@@ -82,7 +82,7 @@
                     <NavigationViewItem.Icon>
                         <SymbolIcon Symbol="Play" />
                     </NavigationViewItem.Icon>
-                    <TextBlock x:Name="NavPlaygroundText" Text="Playground" VerticalAlignment="Center" />
+                    <TextBlock x:Name="NavPlaygroundText" Text="Typing test" VerticalAlignment="Center" />
                 </NavigationViewItem>
                 <NavigationViewItem x:Name="NavAbout" Tag="about">
                     <NavigationViewItem.Icon>

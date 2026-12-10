@@ -205,7 +205,6 @@ public sealed partial class HomePage : Page
     {
         Health.Kind.Registration when probe.Status == Health.Status.Fail => Strings.S("btn_copy_fix"),
         Health.Kind.InputList when probe.Status == Health.Status.Fail => Strings.S("btn_repair"),
-        Health.Kind.ActiveInput when probe.Status == Health.Status.Fail => Strings.S("btn_switch"),
         Health.Kind.Dictionary when probe.Status == Health.Status.Ok => "Open",
         _ => null,
     };
@@ -231,18 +230,6 @@ public sealed partial class HomePage : Page
                 else
                 {
                     App.Main?.Toast.ShowError(Strings.S("msg_repair_failed"));
-                }
-                break;
-            case Health.Kind.ActiveInput when probe.Status == Health.Status.Fail:
-                // health.rs Repair::SwitchToBangla twin.
-                if (SwitchInterop.SwitchToBangla())
-                {
-                    App.Main?.Toast.ShowOk(Strings.S("msg_bangla_active"));
-                    Reprobe();
-                }
-                else
-                {
-                    App.Main?.Toast.ShowError(Strings.S("msg_bangla_activate_failed"));
                 }
                 break;
             case Health.Kind.Dictionary when probe.Status == Health.Status.Ok:

@@ -26,17 +26,19 @@ public static class AppState
     }
 
     /// Instant-apply: mutate, persist, bump the live-reload counter, notify.
-    public static bool Apply(Action<EngineOptions> mutate, string okMessage = "Saved.")
+    /// The default outcome text comes from the catalog so a Bangla UI never
+    /// shows an English toast.
+    public static bool Apply(Action<EngineOptions> mutate, string? okMessage = null)
     {
         mutate(Options);
         if (!Persist.Save(Options))
         {
-            NotifyError?.Invoke("Could not write settings");
+            NotifyError?.Invoke(Strings.S("msg_setting_save_failed"));
             return false;
         }
         Reload.BumpSettingsVersion();
         OptionsChanged?.Invoke();
-        NotifyOk?.Invoke(okMessage);
+        NotifyOk?.Invoke(okMessage ?? Strings.S("saved_generic"));
         return true;
     }
 }
