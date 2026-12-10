@@ -767,6 +767,16 @@ jobs:
           if ($got -ne $want) { throw "sha256 mismatch for the x64 MSI (sidecar says $want, file hashes $got)" }
           Write-Host 'x64 pair verified against its sidecar'
 
+      # The bundle toolchain: wix 6.0.2 (v6, no OSMF EULA) plus the Burn and
+      # Util extensions. The msi job installs the UI extension for the MSI;
+      # this job only builds the bundle, so it needs these two instead.
+      - name: Install the WiX pin (bundle toolchain)
+        if: github.ref_type == 'tag'
+        run: |
+          dotnet tool install --global wix --version 6.0.2
+          wix extension add -g WixToolset.BootstrapperApplications.wixext/6.0.2
+          wix extension add -g WixToolset.Util.wixext/6.0.2
+
       # The setup bundle is the PRIMARY download: it chains the sha256-pinned
       # Windows App SDK 1.8 runtime installer before the MSI, so the settings
       # app works on machines that never had the runtime. Tag runs only (the
