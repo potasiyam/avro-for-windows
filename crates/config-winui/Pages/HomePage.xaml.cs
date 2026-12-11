@@ -109,6 +109,10 @@ public sealed partial class HomePage : Page
         ThemeLightItem.Content = Strings.S("theme_light");
 
         UpdateInputHero();
+        // The page is NavigationCacheMode=Required: after a live language
+        // flip the cached health hero and row action labels must re-render
+        // too, not only the input card.
+        Reprobe();
     }
 
     // ---- input hero --------------------------------------------------------
