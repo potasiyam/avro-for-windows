@@ -7,6 +7,7 @@
 
 pub mod badge;
 pub mod health;
+pub mod host_status;
 pub mod hotkey;
 pub mod input_list;
 pub mod lang;

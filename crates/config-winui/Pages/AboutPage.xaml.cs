@@ -17,6 +17,10 @@ public sealed partial class AboutPage : Page
     // Own assembly version — data, but the hero prefix beside it is localized,
     // so ApplyStrings re-renders HeroVersion on a language flip.
     string _ownVersion = "unknown";
+    // The host PE's X.Y.Z base (its VERSIONINFO deliberately drops the
+    // pre-release label); the row shows the running host's published full
+    // version instead when available, so it is re-rendered on a language flip.
+    string _hostBase = "unknown";
 
     public AboutPage()
     {
@@ -35,6 +39,7 @@ public sealed partial class AboutPage : Page
         AutoUpdatesSub.Text = Strings.S("about_auto_sub");
         AutomationProperties.SetName(CheckUpdatesToggle, Strings.S("about_auto_title"));
         HeroVersion.Text = Strings.S("about_version_prefix") + _ownVersion;
+        RenderHostVersion();
         RefreshLastCheck();
     }
 
@@ -56,12 +61,24 @@ public sealed partial class AboutPage : Page
         string tip = FileVersion(tipPath ?? Path.Combine(AppContext.BaseDirectory, "AvroKeyboard.dll"));
 
         _ownVersion = own;
+        _hostBase = host;
         AppVersionValue.Text = own;
-        HostVersionValue.Text = host;
+        RenderHostVersion();
         TipVersionValue.Text = tip;
         CheckUpdatesToggle.IsOn = UpdateState.CheckUpdatesEnabled();
         _loading = false;
     }
+
+    /// Host row (#6 follow-up): the running host's full build version
+    /// (published to the shared registry key) when the host is alive, else
+    /// the PE base labelled honestly. Re-probed on every render so a host
+    /// started/stopped while the page is open is not stale.
+    void RenderHostVersion() =>
+        HostVersionValue.Text = HostStatus.HostVersionText(
+            HostStatus.PublishedHostVersion(),
+            _hostBase,
+            HostStatus.HostRunning(),
+            Strings.S("about_version_base_suffix"));
 
     void RefreshLastCheck() => LastCheckValue.Text = Strings.S("about_last_check") + UpdateState.LastCheckText();
 

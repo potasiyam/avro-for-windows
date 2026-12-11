@@ -501,6 +501,7 @@ impl Host {
         // can't leave the DLL's badge announce silently dead until restart
         // (§badge-announce; the DLL reads the value per announce).
         avro_keyboard_config::badge::publish_badge_hwnd(self.hwnd.0 as usize);
+        avro_keyboard_config::host_status::publish_host_version();
         self.last_version = reload::settings_version();
     }
 
@@ -821,6 +822,7 @@ impl Host {
         // TIPs must not post at a stale (reusable) hwnd; a host killed
         // without Exit leaves the value until the next start re-publishes.
         avro_keyboard_config::badge::unpublish_badge_hwnd();
+        avro_keyboard_config::host_status::unpublish_host_version();
         probe("host exit: tray removed, posting quit");
         // SAFETY: Shell_NotifyIconW with our own NOTIFYICONDATA (written by this object at NIM_ADD); handle values only.
         unsafe {
@@ -863,6 +865,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             // Every wake proves this window is alive; self-heals a silently
             // failed startup publish.
             badge::publish_badge_hwnd(hwnd.0 as usize);
+            avro_keyboard_config::host_status::publish_host_version();
             // Wake sources ride WPARAM: 0 fg-hook, 1 act-sink, 2 lang-sink,
             // 3/4 tip-act/tip-deact with (pid, tid) packed in LPARAM.
             let src = match wparam.0 {
@@ -965,6 +968,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let event = wparam.0 as u32;
             if wts_event_needs_republish(event) {
                 badge::publish_badge_hwnd(hwnd.0 as usize);
+                avro_keyboard_config::host_status::publish_host_version();
                 probe(&format!(
                     "host: WTS session event {event} — republished badge hwnd"
                 ));
@@ -1412,6 +1416,7 @@ fn main() {
             probe("host update: message filter setup failed");
         }
         badge::publish_badge_hwnd(hwnd.0 as usize);
+        avro_keyboard_config::host_status::publish_host_version();
         // Session attach/unlock (RDP, fast user switching) re-publishes via
         // WM_WTSSESSION_CHANGE — registration is fail-open: a failure only
         // means the stale-hwnd self-heal never fires, never a crash.

@@ -29,7 +29,7 @@ public class CatalogTests
         {
             "english", "app_title", "app_subtitle", "nav_about",
             "about_auto_checks_header", "about_auto_title", "about_auto_sub",
-            "about_version_prefix", "about_last_check",
+            "about_version_prefix", "about_version_base_suffix", "about_last_check",
             "about_check_requested", "about_host_not_running", "about_update_save_failed",
         };
         Assert.All(keys, k => Assert.True(Strings.En.ContainsKey(k), k));
