@@ -197,6 +197,18 @@ public static class Strings
         { "pg_engine_offline_detail", "Live phonetic conversion needs the parser-capi shim next to the app exe." },
         { "picker_dict_type", "Avro dictionary" },
         { "picker_text_type", "Text" },
+        { "runtime_repair_title", "Windows App SDK runtime is required" },
+        { "runtime_repair_body", "The Avro settings app needs the Windows App SDK 1.8 runtime, which is not installed on this PC.\n\nInstall now downloads the official installer (about 30 MB), verifies it, installs it silently and restarts Avro.\n\nOffline? Copy the download link below and install it later." },
+        { "runtime_install_progress", "Downloading and installing the Windows App SDK runtime…" },
+        { "runtime_download_failed", "Could not download the runtime installer. Check your internet connection, then try again." },
+        { "runtime_hash_failed", "The downloaded installer did not match the pinned SHA-256. It was deleted and nothing was installed." },
+        { "runtime_install_failed", "The runtime installer did not finish successfully (exit code {0})." },
+        { "runtime_install_cancelled", "The runtime installation was cancelled." },
+        { "runtime_installed", "The Windows App SDK runtime is installed. Avro will restart." },
+        { "runtime_link_copied", "Download link copied to the clipboard." },
+        { "btn_install_now", "Install now" },
+        { "btn_copy_link", "Copy download link" },
+        { "btn_close", "Close" },
     };
 
     internal static readonly System.Collections.Generic.Dictionary<string, string> Bn = new()
@@ -376,6 +388,18 @@ public static class Strings
         { "pg_engine_offline_detail", "সরাসরি ফোনেটিক লেখার জন্য অ্যাপের পাশে parser-capi shim ফাইলটি লাগবে।" },
         { "picker_dict_type", "অভ্র অভিধান" },
         { "picker_text_type", "টেক্সট" },
+        { "runtime_repair_title", "Windows App SDK রানটাইম প্রয়োজন" },
+        { "runtime_repair_body", "Avro সেটিংস অ্যাপের জন্য Windows App SDK 1.8 রানটাইম দরকার, যা এই পিসিতে ইনস্টল করা নেই।\n\n“এখনই ইনস্টল করুন” অফিসিয়াল ইনস্টলারটি (প্রায় ৩০ MB) ডাউনলোড করে, যাচাই করে, নীরবে ইনস্টল করে এবং Avro পুনরায় চালু করে।\n\nইন্টারনেট নেই? নিচের ডাউনলোড লিংকটি কপি করে পরে ইনস্টল করুন।" },
+        { "runtime_install_progress", "Windows App SDK রানটাইম ডাউনলোড ও ইনস্টল হচ্ছে…" },
+        { "runtime_download_failed", "রানটাইম ইনস্টলার ডাউনলোড করা যায়নি। ইন্টারনেট সংযোগ দেখে আবার চেষ্টা করুন।" },
+        { "runtime_hash_failed", "ডাউনলোড করা ইনস্টলারটি পিন করা SHA-256-এর সাথে মেলেনি। ফাইলটি মুছে ফেলা হয়েছে, কিছু ইনস্টল হয়নি।" },
+        { "runtime_install_failed", "রানটাইম ইনস্টলার সফলভাবে শেষ হয়নি (এক্সিট কোড {0})।" },
+        { "runtime_install_cancelled", "রানটাইম ইনস্টলেশন বাতিল হয়েছে।" },
+        { "runtime_installed", "Windows App SDK রানটাইম ইনস্টল হয়েছে। Avro পুনরায় চালু হবে।" },
+        { "runtime_link_copied", "ডাউনলোড লিংক ক্লিপবোর্ডে কপি হয়েছে।" },
+        { "btn_install_now", "এখনই ইনস্টল করুন" },
+        { "btn_copy_link", "ডাউনলোড লিংক কপি করুন" },
+        { "btn_close", "বন্ধ করুন" },
     };
 
 }
