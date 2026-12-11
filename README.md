@@ -83,12 +83,14 @@ You need:
 - the .NET 8 SDK
 - the Windows SDK (`rc.exe`), which comes with Visual Studio's "Desktop
   development with C++" workload
-- WiX Toolset 6.0.2 with the matching UI extension:
+- WiX Toolset 6.0.2 with the matching UI, Util and BootstrapperApplications extensions:
 
 ```powershell
 rustup toolchain install 1.97.1
 dotnet tool install --global wix --version 6.0.2
 wix extension add -g WixToolset.UI.wixext/6.0.2
+wix extension add -g WixToolset.Util.wixext/6.0.2
+wix extension add -g WixToolset.BootstrapperApplications.wixext/6.0.2
 ```
 
 From the repo root, `tools\build-all.ps1` checks for the prerequisites and
