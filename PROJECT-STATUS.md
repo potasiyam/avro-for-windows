@@ -87,6 +87,15 @@ rules for working on the code are in [AGENTS.md](AGENTS.md).
 - A WinUI 3 app, compiled to a native executable (NativeAOT). It covers typing
   options and presets, theme, user-dictionary import and export, the toggle
   hotkey, and About with an update check.
+- **Runtime self-repair.** A custom entry point replaces the XAML-generated
+  `Main` and turns off the Windows App SDK's install prompt, so a missing
+  runtime gets a Win32 TaskDialog instead (WinUI cannot start yet): Install
+  now, Copy link or Close, with the pinned installer URL always visible and
+  copyable for offline users. Install now downloads the pinned installer,
+  verifies its SHA-256 through the same open file it executes, runs it
+  silently with elevation, and relaunches the app. The pin is
+  `data/runtime-installers.pin`, shared with the setup bundle, and a test
+  fails if the in-app copy drifts.
 - **Health card** on the home page: one probe per install layer, run at launch
   and on demand. Each has a repair where one can run unelevated; for repairs
   that need elevation it copies the exact command to the clipboard. One of the

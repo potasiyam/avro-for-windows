@@ -21,12 +21,19 @@ if ($avro) {
 $ws = Get-Content (Join-Path (Get-Location) 'Cargo.toml') -Raw
 $ver = ([regex]::Match($ws, '(?ms)\[workspace\.package\][^\[]*?version\s*=\s*"([^"]+)"')).Groups[1].Value
 if (-not $ver) { throw 'cannot read [workspace.package].version from Cargo.toml' }
+# A tag build stamps the Rust PEs with the X.Y.Z BASE (release.yml rewrites
+# Cargo.toml before cargo build) while the config app keeps the FULL tag
+# version (published with AvroVersion=asset_version) - assert each PE against
+# what it actually carries: tag builds stamp the host with the base, local
+# builds stamp it with the full workspace version, so accept exactly those two
+# and nothing else (a prefix match would also accept 0.0.10 for base 0.0.1).
+$baseVer = $ver -replace '-.*$', ''
 $msi = "target\release\AvroKeyboard-$ver.msi"
 if (-not (Test-Path $msi)) { Write-Error "MSI missing: $msi"; exit 1 }
 
 $av = (Get-Item 'target\release\AvroKeyboardHost.exe').VersionInfo.FileVersion
-if ($av -notlike "$ver*") { throw "host FileVersion is $av - expected $ver*" }
-Write-Host "PE VERSIONINFO: $av"
+if ($av -ne $baseVer -and $av -ne $ver) { throw "host FileVersion is $av - expected $baseVer (tag build) or $ver (local build)" }
+Write-Host "PE VERSIONINFO: host $av (base $baseVer, workspace $ver)"
 
 $tips = @(
   'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{48E0917F-240B-4786-B6DF-9C20736E73E8}\LanguageProfile\0x00000445\{9A808248-44DC-43D6-B384-0005C5626714}',
@@ -93,7 +100,9 @@ Write-Host "profile Description Bangla asserted (codepoints $cp)"
 # this bare-MSI round-trip.)
 $cfgexe = Join-Path $pf 'config\AvroKeyboardConfig.exe'
 if (-not (Test-Path $cfgexe)) { throw 'config app exe absent after install (#132)' }
-Write-Host 'config app folder asserted (runtime-dependent exe; selftest runs at bundle acceptance)'
+$cfgVer = (Get-Item $cfgexe).VersionInfo.FileVersion
+if ($cfgVer -ne $ver) { throw "config app FileVersion is $cfgVer - expected $ver (it carries the full version)" }
+Write-Host "config app FileVersion $cfgVer (full $ver); runtime-dependent exe, selftest runs at bundle acceptance"
 
 Write-Host 'fonts + licenses asserted'
 
