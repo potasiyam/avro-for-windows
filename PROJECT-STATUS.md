@@ -87,6 +87,15 @@ rules for working on the code are in [AGENTS.md](AGENTS.md).
 - A WinUI 3 app, compiled to a native executable (NativeAOT). It covers typing
   options and presets, theme, user-dictionary import and export, the toggle
   hotkey, and About with an update check.
+- **Runtime self-repair.** A custom entry point replaces the XAML-generated
+  `Main` and turns off the Windows App SDK's install prompt, so a missing
+  runtime gets a Win32 TaskDialog instead (WinUI cannot start yet): Install
+  now, Copy link or Close, with the pinned installer URL always visible and
+  copyable for offline users. Install now downloads the pinned installer,
+  verifies its SHA-256 through the same open file it executes, runs it
+  silently with elevation, and relaunches the app. The pin is
+  `data/runtime-installers.pin`, shared with the setup bundle, and a test
+  fails if the in-app copy drifts.
 - **Health card** on the home page: one probe per install layer, run at launch
   and on demand. Each has a repair where one can run unelevated; for repairs
   that need elevation it copies the exact command to the clipboard. One of the
@@ -115,9 +124,10 @@ rules for working on the code are in [AGENTS.md](AGENTS.md).
   release by the release workflow:
   `AvroKeyboardSetup-<version>.exe` is a WiX Burn bootstrapper that installs
   the Windows App SDK runtime and then the MSI. It is the recommended
-  download and the only packaged way to get the settings app working on a PC
-  that lacks the runtime. A clean Windows Sandbox machine confirmed the full
-  path: install, settings window, tray, uninstall.
+  download. On a PC that lacks the runtime, the settings app installed by the
+  bare MSI also offers Install now, which downloads the same pinned installer,
+  verifies it and installs it silently. A clean Windows Sandbox machine
+  confirmed the full setup path: install, settings window, tray, uninstall.
 - **Code signing: not yet.** The binaries are unsigned, so SmartScreen warns
   on first download. The SignPath Foundation OSS application was declined in
   December 2026 for lack of public visibility (reapply once the project has
