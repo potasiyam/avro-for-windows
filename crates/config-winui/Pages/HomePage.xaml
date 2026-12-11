@@ -13,7 +13,7 @@
     <ScrollViewer x:Name="PageScroll">
         <StackPanel x:Name="PageColumn" Padding="44,32,44,48" Spacing="4">
 
-            <TextBlock x:Name="PageTitle" Text="Home" Style="{StaticResource TitleTextBlockStyle}" />
+            <TextBlock x:Name="PageTitle" Style="{StaticResource TitleTextBlockStyle}" />
 
             <!-- Hero row (wide): live input state + health summary, Settings-home style. -->
             <Grid x:Name="WideHero" ColumnSpacing="12" Margin="0,12,0,0">
@@ -32,10 +32,9 @@
                             <SymbolIcon Symbol="Keyboard" Foreground="White" />
                         </Border>
                         <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                            <TextBlock x:Name="InputTitle" Text="Avro Bangla" Style="{StaticResource SubtitleTextBlockStyle}" />
+                            <TextBlock x:Name="InputTitle" Style="{StaticResource SubtitleTextBlockStyle}" />
                             <TextBlock
                                 x:Name="InputSub"
-                                Text="Phonetic Bangla typing is active for this session."
                                 Style="{StaticResource CaptionTextBlockStyle}"
                                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                 TextWrapping="Wrap" />
@@ -45,8 +44,7 @@
                             Grid.Column="2"
                             Style="{StaticResource AccentButtonStyle}"
                             Click="SwitchInput_Click"
-                            VerticalAlignment="Center"
-                            AutomationProperties.Name="Switch input" />
+                            VerticalAlignment="Center" />
                     </Grid>
                 </Border>
                 <Border Grid.Column="1" Style="{StaticResource Card}" Padding="18,16,18,16">
@@ -69,10 +67,9 @@
                             </Grid>
                         </Border>
                         <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                            <TextBlock x:Name="HealthTitle" Text="All checks passed" Style="{StaticResource SubtitleTextBlockStyle}" />
+                            <TextBlock x:Name="HealthTitle" Style="{StaticResource SubtitleTextBlockStyle}" />
                             <TextBlock
                                 x:Name="HealthSub"
-                                Text="Registration, input list and dictionaries look healthy."
                                 Style="{StaticResource CaptionTextBlockStyle}"
                                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                 TextWrapping="Wrap" />
@@ -81,8 +78,7 @@
                             Grid.Column="2"
                             x:Name="HeroReRun"
                             Click="RerunChecks_Click"
-                            VerticalAlignment="Center"
-                            AutomationProperties.Name="Re-run checks" />
+                            VerticalAlignment="Center" />
                     </Grid>
                 </Border>
             </Grid>
@@ -100,10 +96,9 @@
                             <SymbolIcon Symbol="Keyboard" Foreground="White" />
                         </Border>
                         <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                            <TextBlock x:Name="InputTitleN" Text="Avro Bangla" Style="{StaticResource SubtitleTextBlockStyle}" />
+                            <TextBlock x:Name="InputTitleN" Style="{StaticResource SubtitleTextBlockStyle}" />
                             <TextBlock
                                 x:Name="InputSubN"
-                                Text="Phonetic Bangla typing is active for this session."
                                 Style="{StaticResource CaptionTextBlockStyle}"
                                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                 TextWrapping="Wrap" />
@@ -113,8 +108,7 @@
                             Grid.Column="2"
                             Style="{StaticResource AccentButtonStyle}"
                             Click="SwitchInput_Click"
-                            VerticalAlignment="Center"
-                            AutomationProperties.Name="Switch input" />
+                            VerticalAlignment="Center" />
                     </Grid>
                 </Border>
                 <Border Style="{StaticResource Card}" Padding="16,12,16,12">
@@ -135,10 +129,9 @@
                             </Grid>
                         </Border>
                         <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                            <TextBlock x:Name="HealthTitleN" Text="All checks passed" Style="{StaticResource SubtitleTextBlockStyle}" />
+                            <TextBlock x:Name="HealthTitleN" Style="{StaticResource SubtitleTextBlockStyle}" />
                             <TextBlock
                                 x:Name="HealthSubN"
-                                Text="Registration, input list and dictionaries look healthy."
                                 Style="{StaticResource CaptionTextBlockStyle}"
                                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                 TextWrapping="Wrap" />
@@ -147,8 +140,7 @@
                             Grid.Column="2"
                             x:Name="HeroReRunN"
                             Click="RerunChecks_Click"
-                            VerticalAlignment="Center"
-                            AutomationProperties.Name="Re-run checks" />
+                            VerticalAlignment="Center" />
                     </Grid>
                 </Border>
             </StackPanel>
@@ -197,7 +189,7 @@
                 <settings:SettingsCard.HeaderIcon>
                     <FontIcon Glyph="&#xE790;" />
                 </settings:SettingsCard.HeaderIcon>
-                <ComboBox x:Name="ThemeCombo" MinWidth="170" SelectedIndex="0" SelectionChanged="ThemeCombo_SelectionChanged" AutomationProperties.Name="Theme">
+                <ComboBox x:Name="ThemeCombo" MinWidth="170" SelectedIndex="0" SelectionChanged="ThemeCombo_SelectionChanged">
                     <ComboBoxItem x:Name="ThemeSystemItem" />
                     <ComboBoxItem x:Name="ThemeDarkItem" />
                     <ComboBoxItem x:Name="ThemeLightItem" />
@@ -209,7 +201,7 @@
                 <settings:SettingsCard.HeaderIcon>
                     <SymbolIcon Symbol="Refresh" />
                 </settings:SettingsCard.HeaderIcon>
-                <Button x:Name="ResetBtn" Click="Reset_Click" AutomationProperties.Name="Reset all settings" />
+                <Button x:Name="ResetBtn" Click="Reset_Click" />
             </settings:SettingsCard>
         </StackPanel>
     </ScrollViewer>

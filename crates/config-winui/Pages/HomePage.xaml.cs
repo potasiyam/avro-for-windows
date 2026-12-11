@@ -1,6 +1,7 @@
 using AvroKeyboardConfig.Core;
 using AvroKeyboardConfig.Services;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
@@ -46,8 +47,8 @@ public sealed partial class HomePage : Page
         _rerunButtons = new[] { HeroReRun, HeroReRunN };
 
         _active = Persist.ModeOpen();
-        Reprobe();
-        UpdateInputHero();
+        // ApplyStrings() also refreshes the input hero and reprobes, so the
+        // initial render is a single pass.
         ApplyStrings();
         PageScroll.SizeChanged += (_, e) => Ui.PageSizing(PageScroll, PageColumn, e.NewSize, narrow =>
         {
@@ -98,11 +99,20 @@ public sealed partial class HomePage : Page
         foreach (var b in _switchButtons) b.Content = Strings.S("btn_switch");
         ResetBtn.Content = Strings.S("btn_reset");
 
+        foreach (var b in _rerunButtons) AutomationProperties.SetName(b, Strings.S("rerun_checks"));
+        foreach (var b in _switchButtons) AutomationProperties.SetName(b, Strings.S("a11y_switch_input"));
+        AutomationProperties.SetName(ThemeCombo, Strings.S("theme_title"));
+        AutomationProperties.SetName(ResetBtn, Strings.S("reset_title"));
+
         ThemeSystemItem.Content = Strings.S("theme_system");
         ThemeDarkItem.Content = Strings.S("theme_dark");
         ThemeLightItem.Content = Strings.S("theme_light");
 
         UpdateInputHero();
+        // The page is NavigationCacheMode=Required: after a live language
+        // flip the cached health hero and row action labels must re-render
+        // too, not only the input card.
+        Reprobe();
     }
 
     // ---- input hero --------------------------------------------------------
@@ -112,8 +122,8 @@ public sealed partial class HomePage : Page
         bool bangla = _active ?? true;
         string title = bangla ? Strings.S("btn_avro") : Strings.S("btn_english");
         string sub = bangla
-            ? "Phonetic Bangla typing is active for this session."
-            : "English typing is active — Avro is idle.";
+            ? Strings.S("input_live_avro_sub")
+            : Strings.S("input_live_english_sub");
         foreach (var (titleBlock, subBlock) in _inputHero)
         {
             titleBlock.Text = title;
@@ -173,13 +183,15 @@ public sealed partial class HomePage : Page
                 : Color.FromArgb(0xFF, 0x0F, 0x7B, 0x0F));
         string glyph = fails > 0 ? "\uE711" : unknowns > 0 ? "\uE7BA" : "\uE73E";
         string title = fails > 0
-            ? $"{fails} check{(fails == 1 ? "" : "s")} need attention"
-            : "All checks passed";
+            ? string.Format(
+                Strings.S(fails == 1 ? "health_fail_one_fmt" : "health_fail_many_fmt"),
+                Strings.Current.Digits(fails.ToString()))
+            : Strings.S("health_ok_title");
         string sub = fails > 0
-            ? "Fix the flagged rows below."
+            ? Strings.S("health_fail_sub")
             : unknowns > 0
-                ? "Some probes could not run on this machine."
-                : "Registration, input list and dictionaries look healthy.";
+                ? Strings.S("health_unknown_sub")
+                : Strings.S("health_ok_sub");
 
         foreach (var (card, icon, check, titleBlock, subBlock) in _healthHero)
         {
@@ -205,7 +217,7 @@ public sealed partial class HomePage : Page
     {
         Health.Kind.Registration when probe.Status == Health.Status.Fail => Strings.S("btn_copy_fix"),
         Health.Kind.InputList when probe.Status == Health.Status.Fail => Strings.S("btn_repair"),
-        Health.Kind.Dictionary when probe.Status == Health.Status.Ok => "Open",
+        Health.Kind.Dictionary when probe.Status == Health.Status.Ok => Strings.S("btn_open"),
         _ => null,
     };
 
