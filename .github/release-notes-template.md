@@ -1,4 +1,4 @@
-Avro Keyboard (Bangla phonetic IME) - Windows installer.
+Avro Keyboard for Windows (Bangla phonetic IME) - Windows installer.
 
 **Installer:** `AvroKeyboardSetup-{{VERSION}}.exe` (recommended - installs the Windows App SDK runtime if missing, required by the settings app) or `AvroKeyboard-{{VERSION}}.msi` (advanced/IT; the settings app needs the runtime to be present).
 

@@ -90,11 +90,11 @@ All artwork in this repository is **OmicronLab's own work** — there is no
 third-party art and nothing to clear (authorship confirmed by the maintainer,
 2026-11-06, issue #64):
 
-- `assets/*.svg`, `avro.ico`, `avro-installer.ico`, `avro-amber-512.png`,
+- `assets/*.svg`, `avro.ico`, `avro-ink.ico`, `avro-amber-512.png`,
   `avro-ink-512.png`, `avro-tray-*.rgba`, `avro-512.png`,
   `assets/avro-titlebar-48.png`
 
-The icons ship in the MSI (the `avro-installer.ico` product icon, `avro.ico`
+The icons ship in the MSI (the `avro-ink.ico` product icon, `avro.ico`
 on the settings app and host exes, the tray icon in the host), so they are
 distributed files and need a declared license.
 **License declaration pending maintainer decision** (issue #64): the options

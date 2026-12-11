@@ -5,9 +5,9 @@ Nearest-file-wins context for `.github/workflows/*.yml`. Project-wide rules: roo
 ## Release-job invariants (keep these inline — a pointer alone is not loaded in this subtree)
 
 - **WiX is PINNED to v6.0.2** (tool + `WixToolset.UI.wixext/6.0.2`): resolving to v7 needs the OSMF EULA (WIX7015) and the v6 CLI cannot load v7 extensions (WIX6101) — the `msi` job never built an MSI until the pin. Install the extension by version first; build from `crates\installer\wix`.
-- **Every location-pinning assert must move in the SAME change as the `main.wxs` edit** — the silent round-trip pins both halves. The config app must be published and harvested with the same stamped version as the TIP/host.
+- **Every location-pinning assert must move in the SAME change as the `main.wxs` edit** — the silent round-trip pins both halves. The config app is published and harvested with the FULL asset version (tag, for the About screen), while the TIP/host PEs and the MSI ProductVersion carry the base version.
 - **Sequence MSI ops with `Start-Process -ArgumentList ... -Wait`** — plain PowerShell `msiexec` returns immediately, so a deferred `DllUnregisterServer` from an overlapping uninstall strips the fresh registration. Verify live products via the WindowsInstaller COM API (`si.Products()`), not the stale ARP registry.
-- **Uninstall by installed ProductCode** (`HKLM\...\Uninstall`, DisplayName "Avro Keyboard"), `msiexec /x {guid}` — uninstall-by-rebuilt-MSI silently fails with 1605.
+- **Uninstall by installed ProductCode** (`HKLM\...\Uninstall`, DisplayName "Avro Keyboard for Windows"), `msiexec /x {guid}` — uninstall-by-rebuilt-MSI silently fails with 1605.
 - **A RUNNING config exe blocks its own MSI update** (locked image, stale GUI — F15 trap): kill it before install; verify size/timestamp + expected UI string bytes before claiming freshness.
 - Only the two `.ttf` binaries → `%WINDIR%\Fonts`; font license texts → `INSTALLFOLDER\data\fonts\` (#77).
 - Gates are fail-closed exit codes: `tools/quality-gates.ps1`, `tools/check-agents-size.ps1`, `tools/check-doc-links.ps1` (also the md allowlist), `tools/check-directives.ps1`, `tools/log-gate.ps1`. Local gates are the day-to-day merge gate.

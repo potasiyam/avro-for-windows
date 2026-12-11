@@ -48,14 +48,14 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
 
-  <Package Name="Avro Keyboard"
+  <Package Name="Avro Keyboard for Windows"
            Manufacturer="OmicronLab"
            Version="$(var.Version)"
            Language="1033"
            UpgradeCode="15C15F08-0128-4527-87EB-6BBD27BB758F"
            Scope="perMachine">
 
-    <MajorUpgrade DowngradeErrorMessage="A newer version of Avro Keyboard is already installed."/>
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Avro Keyboard for Windows is already installed."/>
 
     <MediaTemplate EmbedCab="yes" CompressionLevel="high"/>
 
@@ -66,7 +66,7 @@
          the reserved installer tile (apps use Fluent amber). SourceFile
          resolves against the build CWD (crates\installer\wix), matching
          every other relative source here. -->
-    <Icon Id="AvroKeyboard.ico" SourceFile="../../../assets/avro-installer.ico"/>
+    <Icon Id="AvroKeyboard.ico" SourceFile="../../../assets/avro-ink.ico"/>
     <Property Id="ARPPRODUCTICON" Value="AvroKeyboard.ico"/>
 
     <StandardDirectory Id="$(var.ProgramFilesDir)">
@@ -103,8 +103,8 @@
          install), the host logs "AvroKeyboardConfig.exe not found". -->
     <Component Id="HostExe" Directory="INSTALLFOLDER" Guid="*">
       <File Id="HostExeFile" Source="$(var.BinDir)/AvroKeyboardHost.exe" KeyPath="yes">
-        <Shortcut Id="StartMenuShortcut" Name="Avro Keyboard" Description="Avro Keyboard (system tray)" Directory="ProgramMenuFolder" Advertise="yes" WorkingDirectory="INSTALLFOLDER"/>
-        <Shortcut Id="DesktopShortcut" Name="Avro Keyboard" Description="Avro Keyboard (system tray)" Directory="DesktopFolder" Advertise="yes" WorkingDirectory="INSTALLFOLDER"/>
+        <Shortcut Id="StartMenuShortcut" Name="Avro Keyboard for Windows" Description="Avro Keyboard for Windows (system tray)" Directory="ProgramMenuFolder" Advertise="yes" WorkingDirectory="INSTALLFOLDER"/>
+        <Shortcut Id="DesktopShortcut" Name="Avro Keyboard for Windows" Description="Avro Keyboard for Windows (system tray)" Directory="DesktopFolder" Advertise="yes" WorkingDirectory="INSTALLFOLDER"/>
       </File>
     </Component>
 
@@ -232,7 +232,7 @@
          The stock ExitDialog renders the checkbox when
          WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT is set and runs WixShellExec on
          Finish when checked. -->
-    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Start Avro Keyboard (system tray)"/>
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Start Avro Keyboard for Windows (system tray)"/>
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1"/>
     <Property Id="WixShellExecTarget" Value="[#HostExeFile]"/>
 
@@ -241,8 +241,8 @@
     <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER"/>
 
     <Feature Id="Complete"
-             Title="Avro Keyboard"
-             Description="Avro Keyboard Bengali phonetic IME (TSF), host, data, LM pack and fonts."
+             Title="Avro Keyboard for Windows"
+             Description="Avro Keyboard for Windows Bengali phonetic IME (TSF), host, data, LM pack and fonts."
              Level="1"
              ConfigurableDirectory="INSTALLFOLDER"
              Display="expand">

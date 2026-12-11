@@ -35,7 +35,7 @@
                             Height="40" />
                     </Border>
                     <StackPanel Grid.Column="1" Spacing="6" VerticalAlignment="Center">
-                        <TextBlock Text="Avro Keyboard" Style="{StaticResource SubtitleTextBlockStyle}" />
+                        <TextBlock Text="Avro Keyboard for Windows" Style="{StaticResource SubtitleTextBlockStyle}" />
                         <TextBlock
                             Text="Phonetic Bangla IME for Windows"
                             Style="{StaticResource BodyTextBlockStyle}"

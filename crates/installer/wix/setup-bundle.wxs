@@ -44,9 +44,10 @@
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util"
      xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
   <Bundle
-      Name="Avro Keyboard"
+      Name="Avro Keyboard for Windows"
       Version="$(var.Version)"
       Manufacturer="OmicronLab"
+      IconSourceFile="../../../assets/avro-ink.ico"
       UpgradeCode="{2F5A9C31-8B44-4E0D-9A7B-6C15D2E4F8A0}">
     <!-- WiX v4+ schema: the bootstrapper application is a
          BootstrapperApplication element whose child names the standard BA,

@@ -218,17 +218,18 @@ jobs:
           [System.IO.File]::WriteAllText('Cargo.toml', $new, [System.Text.UTF8Encoding]::new($false))
 
       - name: Build release PEs
-        run: cargo build --release ${{ matrix.arch == 'arm64' && '--target aarch64-pc-windows-msvc' || '' }} -p avro-keyboard -p avro-keyboard-host
+        run: cargo build --release ${{ matrix.arch == 'arm64' && '--target aarch64-pc-windows-msvc' || '' }} -p avro-keyboard -p avro-keyboard-host -p parser-capi
 
       # #134: the config app is the third shipped PE. Publish it with the
-      # SAME stamped version the two cargo PEs carry, then harvest its file
-      # list into the MSI fragment (the local path is tools\build-msi.ps1).
+      # FULL tag version (asset_version) - the MSI ProductVersion stays the
+      # base - then harvest its file list into the MSI fragment (the local
+      # path is tools\build-msi.ps1).
       - name: Publish config app
         id: config-app
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $v = '${{ steps.ver.outputs.version }}'
+          $av = '${{ steps.ver.outputs.asset_version }}'
           $publishDir = Join-Path (Get-Location).Path 'crates\config-winui\publish-slim'
           $dotnet = "$env:LOCALAPPDATA\Microsoft\dotnet\dotnet.exe"
           if (-not (Test-Path $dotnet)) { $dotnet = 'dotnet' }
@@ -236,11 +237,21 @@ jobs:
           # (same switches as tools/build-msi.ps1 -Arch arm64).
           [string[]]$plat = @()
           if ('${{ matrix.arch }}' -eq 'arm64') { $plat += '-p:PlatformTarget=ARM64' }
+          # AvroVersion is the FULL tag version (asset_version), not the MSI
+          # base: the About screen shows VersionInfo.FileVersion, and a
+          # prerelease suffix cannot live in the MSI ProductVersion - so the
+          # PE carries 0.0.1-alpha.4 while wix still gets -d Version=0.0.1.
           & $dotnet publish (Join-Path (Get-Location).Path 'crates\config-winui\AvroKeyboardConfig.csproj') `
               -c Release -r "win-${{ matrix.arch }}" -o $publishDir `
               -p:SelfContained=false -p:WindowsAppSDKSelfContained=false `
-              -p:AvroVersion=$v @plat
+              -p:AvroVersion=$av @plat
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The app P/Invokes parser_capi.dll from beside its exe; the MSI ships
+          # only what is in this dir. Same arch layout as the MSI's BinDir.
+          $bindir = if ('${{ matrix.arch }}' -eq 'arm64') { 'target\aarch64-pc-windows-msvc\release' } else { 'target\release' }
+          $shim = Join-Path $bindir 'parser_capi.dll'
+          if (-not (Test-Path $shim)) { throw "parser_capi.dll missing from $bindir - the parser-capi cdylib was not built" }
+          Copy-Item $shim (Join-Path $publishDir 'parser_capi.dll') -Force
           powershell -NoProfile -ExecutionPolicy Bypass -File tools\harvest-config.ps1 `
               -PublishDir $publishDir -OutFile crates\installer\wix\ConfigApp.wxs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -296,7 +307,7 @@ jobs:
           $arch = '${{ matrix.arch }}'
           $machine = if ($arch -eq 'arm64') { 0xAA64 } else { 0x8664 }
           $bindir = if ($arch -eq 'arm64') { 'target\aarch64-pc-windows-msvc\release' } else { 'target\release' }
-          foreach ($pe in @((Join-Path $bindir 'AvroKeyboard.dll'), (Join-Path $bindir 'AvroKeyboardHost.exe'), 'crates\config-winui\publish-slim\AvroKeyboardConfig.exe')) {
+          foreach ($pe in @((Join-Path $bindir 'AvroKeyboard.dll'), (Join-Path $bindir 'AvroKeyboardHost.exe'), (Join-Path $bindir 'parser_capi.dll'), 'crates\config-winui\publish-slim\AvroKeyboardConfig.exe')) {
             # PE header: e_lfanew at 0x3c, Machine 4 bytes into the signature.
             $fs = [IO.File]::OpenRead($pe)
             try {
@@ -352,21 +363,22 @@ jobs:
           # registering them with the system — the font assert pins that
           # contract).
           $pf = Join-Path ${env:ProgramFiles} 'Avro Keyboard'
-          # #134: version transparency round-trip - all THREE shipped PEs
-          # must report the resolved (workspace/tag) version via VersionInfo.
-          # The string table, not FileVersionRaw, carries the full SemVer
-          # (e.g. 0.0.1-alpha.1) - same source VersionInfo.FileVersion reads.
+          # #134: version transparency round-trip. The two Rust PEs report the
+          # base version; the config app reports the FULL asset version (the
+          # About screen shows it). The string table, not FileVersionRaw,
+          # carries the full SemVer - same source VersionInfo.FileVersion reads.
           $expected = '${{ steps.ver.outputs.version }}'
+          $expectedCfg = '${{ steps.ver.outputs.asset_version }}'
           $pes = @(
-            (Join-Path $pf 'AvroKeyboard.dll'),
-            (Join-Path $pf 'AvroKeyboardHost.exe'),
-            (Join-Path $pf 'config\AvroKeyboardConfig.exe')
+            @((Join-Path $pf 'AvroKeyboard.dll'), $expected),
+            @((Join-Path $pf 'AvroKeyboardHost.exe'), $expected),
+            @((Join-Path $pf 'config\AvroKeyboardConfig.exe'), $expectedCfg)
           )
           foreach ($pe in $pes) {
-            $got = (Get-Item $pe).VersionInfo.FileVersion
-            if ($got -ne $expected) { throw "PE FileVersion mismatch: $pe reports '$got' (expected '$expected')" }
+            $got = (Get-Item $pe[0]).VersionInfo.FileVersion
+            if ($got -ne $pe[1]) { throw "PE FileVersion mismatch: $($pe[0]) reports '$got' (expected '$($pe[1])')" }
           }
-          Write-Host "PE FileVersion round-trip OK ($expected, 3 PEs)"
+          Write-Host "PE FileVersion round-trip OK (base $expected, config app $expectedCfg)"
           $docs = 'LICENSE.md','THIRD-PARTY-NOTICES.md'
           foreach ($f in $docs) {
             if (-not (Test-Path (Join-Path $pf $f))) { throw "license file absent after silent install: $f" }
@@ -408,6 +420,9 @@ jobs:
           # user.dict backends on the real installed copy).
           $cfgexe = Join-Path $pf 'config\AvroKeyboardConfig.exe'
           if (-not (Test-Path $cfgexe)) { throw 'config app exe absent after install (#132)' }
+          # the shim beside it is what makes the playground work - a harvest
+          # regression must not ship green.
+          if (-not (Test-Path (Join-Path $pf 'config\parser_capi.dll'))) { throw 'parser-capi shim absent after install' }
           # presence-only here: the app needs the Windows App SDK runtime and
           # its selftest needs it too - that runtime-level selftest runs
           # in the Burn bundle acceptance test, not this bare-MSI round-trip.
@@ -436,6 +451,7 @@ jobs:
           # #130 counterpart: the intentional en-US fallback profile unregisters cleanly too.
           if (Test-Path $enProfile) { throw 'en-US fallback profile key still present after silent uninstall (#130)' }
           if (Test-Path (Join-Path $pf 'config\AvroKeyboardConfig.exe')) { throw 'config app exe still present after silent uninstall (#132)' }
+          if (Test-Path (Join-Path $pf 'config\parser_capi.dll')) { throw 'parser-capi shim still present after silent uninstall' }
           Write-Host 'silent round-trip OK'
 
       - name: SHA256 + asset naming
@@ -620,7 +636,8 @@ jobs:
           $pes = @(
             (Join-Path $pf 'AvroKeyboard.dll'),
             (Join-Path $pf 'AvroKeyboardHost.exe'),
-            (Join-Path $pf 'config\AvroKeyboardConfig.exe')
+            (Join-Path $pf 'config\AvroKeyboardConfig.exe'),
+            (Join-Path $pf 'config\parser_capi.dll')
           )
           foreach ($pe in $pes) {
             $fs = [IO.File]::OpenRead($pe)
@@ -633,15 +650,21 @@ jobs:
             } finally { $fs.Dispose() }
             if ($got -ne 0xAA64) { throw ("installed PE is not ARM64 (machine 0x{0:X4}): $pe" -f $got) }
           }
-          Write-Host 'installed PE machine fields 0xAA64 OK (3 PEs)'
-          # Version transparency round-trip: all THREE installed PEs report
-          # the BASE version (the string table, not FileVersionRaw, carries
-          # the full SemVer in tag builds - same source VersionInfo reads).
+          Write-Host 'installed PE machine fields 0xAA64 OK (4 PEs)'
+          # Version transparency round-trip: the two Rust PEs report the BASE
+          # version; the config app reports the FULL asset version. The string
+          # table, not FileVersionRaw, carries the full SemVer - same source
+          # VersionInfo reads.
+          $pes = @(
+            @((Join-Path $pf 'AvroKeyboard.dll'), $v),
+            @((Join-Path $pf 'AvroKeyboardHost.exe'), $v),
+            @((Join-Path $pf 'config\AvroKeyboardConfig.exe'), $av)
+          )
           foreach ($pe in $pes) {
-            $gotv = (Get-Item $pe).VersionInfo.FileVersion
-            if ($gotv -ne $v) { throw "PE FileVersion mismatch: $pe reports '$gotv' (expected '$v')" }
+            $gotv = (Get-Item $pe[0]).VersionInfo.FileVersion
+            if ($gotv -ne $pe[1]) { throw "PE FileVersion mismatch: $($pe[0]) reports '$gotv' (expected '$($pe[1])')" }
           }
-          Write-Host "PE FileVersion round-trip OK ($v, 3 PEs)"
+          Write-Host "PE FileVersion round-trip OK (base $v, config app $av)"
           # Issue #64 (license census): the license docs install beside the
           # DLLs; fonts go to %WINDIR%\Fonts with their license TEXTS kept
           # out of it (#77) and registered under CurrentVersion\Fonts (#97).
@@ -700,6 +723,7 @@ jobs:
           }
           if (Test-Path $enProfile) { throw 'en-US fallback profile key still present after silent uninstall (#130)' }
           if (Test-Path (Join-Path $pf 'config\AvroKeyboardConfig.exe')) { throw 'config app exe still present after silent uninstall (#132)' }
+          if (Test-Path (Join-Path $pf 'config\parser_capi.dll')) { throw 'parser-capi shim still present after silent uninstall' }
           Write-Host 'silent round-trip OK (ARM64)'
 
   # Assembles the draft after the msi legs, DECOUPLED from both arm64 legs
@@ -849,7 +873,7 @@ jobs:
           # #205/#6 FLIP (automatic): the arm64 pair is attached only when
           # the arm64-install job actually passed on the windows-11-arm
           # runner; otherwise x64-only + a loud warning, never silence.
-          $ghArgs = @('release', 'create', $tag, '--verify-tag', '--draft', '--title', "Avro Keyboard $av", '--notes-file', $notesPath, $msi, "$msi.sha256")
+          $ghArgs = @('release', 'create', $tag, '--verify-tag', '--draft', '--title', "Avro Keyboard for Windows $av", '--notes-file', $notesPath, $msi, "$msi.sha256")
           # Setup bundle (tag runs build it above): primary download, carries
           # the pinned WinAppSDK runtime chain. Attached when present.
           $setup = "target\release\AvroKeyboardSetup-$av.exe"

@@ -22,13 +22,13 @@ public static class Strings
 
     internal static readonly System.Collections.Generic.Dictionary<string, string> En = new()
     {
-        { "window_title", "Avro Keyboard Settings" },
+        { "window_title", "Avro Keyboard for Windows - Settings" },
         { "nav_home", "Home" },
         { "nav_typing", "Typing" },
         { "nav_dictionary", "Dictionary" },
         { "nav_language", "Language & Keys" },
         { "nav_playground", "Playground" },
-        { "app_title", "Avro Keyboard" },
+        { "app_title", "Avro Keyboard for Windows" },
         { "app_subtitle", "Settings" },
         { "nav_about", "About" },
         { "rerun_checks", "Re-run checks" },
@@ -201,13 +201,13 @@ public static class Strings
 
     internal static readonly System.Collections.Generic.Dictionary<string, string> Bn = new()
     {
-        { "window_title", "Avro Keyboard সেটিংস" },
+        { "window_title", "Avro Keyboard for Windows - সেটিংস" },
         { "nav_home", "হোম" },
         { "nav_typing", "টাইপিং" },
         { "nav_dictionary", "অভিধান" },
         { "nav_language", "ভাষা ও কীবোর্ড" },
         { "nav_playground", "খেলাঘর" },
-        { "app_title", "Avro Keyboard" },
+        { "app_title", "Avro Keyboard for Windows" },
         { "app_subtitle", "সেটিংস" },
         { "nav_about", "সম্পর্কে" },
         { "rerun_checks", "আবার চেক করুন" },

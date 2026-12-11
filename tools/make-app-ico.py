@@ -5,8 +5,9 @@ Run from the repo root:  python tools/make-app-ico.py
 
     assets/avro.ico            Fluent amber - settings app (<ApplicationIcon>)
                                and host exe (crates/host/build.rs)
-    assets/avro-installer.ico  Fluent ink   - MSI / Add-Remove-Programs
+    assets/avro-ink.ico        Fluent ink   - MSI / Add-Remove-Programs
                                product icon (crates/installer/wix/main.wxs)
+                               and the Burn setup bundle (setup-bundle.wxs)
 
 Pillow writes a multi-entry ICONDIR (16/20/24/32/48/64/256 — the 256 stored
 PNG-compressed). Keep the size list here in sync with both consumers'
@@ -19,7 +20,7 @@ from PIL import Image
 SIZES = [(16, 16), (20, 20), (24, 24), (32, 32), (48, 48), (64, 64), (256, 256)]
 JOBS = [
     ("avro-amber-512.png", "avro.ico"),
-    ("avro-ink-512.png", "avro-installer.ico"),
+    ("avro-ink-512.png", "avro-ink.ico"),
 ]
 
 

@@ -98,12 +98,17 @@ Write-Host 'config app folder asserted (runtime-dependent exe; selftest runs at 
 Write-Host 'fonts + licenses asserted'
 
 # ---- uninstall + absence asserts ----
-# Uninstall by the INSTALLED ProductCode, NOT /x $msi: each wix build regenerates
-# the ProductCode, so /x <rebuilt-msi> fails silently with 1605. Resolve the live
-# product from the Add/Remove Programs key (ProductName "Avro Keyboard").
-$uninstKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Uninstall\*'
-$installed = Get-ItemProperty $uninstKey -ErrorAction SilentlyContinue |
-  Where-Object { $_.DisplayName -eq 'Avro Keyboard' } |
+# Resolve the live product from the Add/Remove Programs key (DisplayName
+# "Avro Keyboard for Windows"). The standard per-machine location is
+# SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall - the
+# "Windows NT\CurrentVersion" key is a legacy alias that is absent on many
+# machines. Both the 64-bit and the Wow6432Node (32-bit) views are queried.
+$uninstKeys = @(
+  'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+  'HKLM:\SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+)
+$installed = Get-ItemProperty $uninstKeys -ErrorAction SilentlyContinue |
+  Where-Object { $_.DisplayName -like 'Avro Keyboard for Windows*' } |
   Select-Object -First 1
 if (-not $installed -or -not $installed.PSChildName) {
   throw 'cannot resolve installed Avro Keyboard ProductCode from HKLM Uninstall'
