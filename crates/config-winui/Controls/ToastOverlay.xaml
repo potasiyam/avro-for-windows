@@ -3,14 +3,20 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
-    <!-- Mirror of the redesign mockup's toast: bottom-left pill. ok = green
-         severity check, auto-dismiss 1.7 s; error = danger, sticky with close. -->
-    <Grid VerticalAlignment="Bottom" HorizontalAlignment="Left" Margin="16,0,0,16">
+    <!-- Toast pill, bottom-right (clear of the nav pane and the content's
+         leading edge). ok = green severity check, auto-dismiss 1.7 s;
+         error = danger, sticky with close. -->
+    <Grid VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="0,0,16,16">
         <InfoBar
             x:Name="Bar"
             IsOpen="False"
             IsClosable="True"
             CornerRadius="{StaticResource ControlCornerRadius}"
-            Margin="0" />
+            MaxWidth="480"
+            Margin="0">
+            <!-- Message lives in Content (not Message) so it can wrap: a long
+                 toast at the 420 px minimum window width must not clip. -->
+            <TextBlock x:Name="BarMessage" TextWrapping="Wrap" />
+        </InfoBar>
     </Grid>
 </UserControl>

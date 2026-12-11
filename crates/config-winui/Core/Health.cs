@@ -2,12 +2,14 @@ using Microsoft.Win32;
 
 namespace AvroKeyboardConfig.Core;
 
-/// Mirror of crates/config/src/health.rs — the install-layer probes shown on
-/// the Home page. Launch/on-demand snapshots only (never polled).
+/// Mirror of crates/config/src/health.rs for the install-layer probes shown
+/// on the Home page. Knowingly incomplete: the Rust side still carries the
+/// session row ("Active input") and its SwitchToBangla repair, which this UI
+/// no longer shows. Launch/on-demand snapshots only (never polled).
 public static class Health
 {
     public enum Status { Ok, Warn, Fail, Unknown }
-    public enum Kind { Registration, InputList, ActiveInput, Dictionary, UserDict }
+    public enum Kind { Registration, InputList, Dictionary, UserDict }
 
     public sealed record Probe(Kind Kind, Status Status, string Title, string Detail);
 
@@ -28,7 +30,6 @@ public static class Health
         {
             ProbeRegistration(),
             ProbeInputList(localeTag),
-            ProbeActiveInput(),
             ProbeDictionary(),
             ProbeUserDict(),
         };
@@ -62,22 +63,6 @@ public static class Health
             enabled ? Status.Ok : Status.Fail,
             "Input list",
             enabled ? "Enabled for this user" : valueName);
-    }
-
-    /// Snapshot, deliberately NOT live: computed at probe time only — the
-    /// tray badge is the real-time active-input indicator. Shape of
-    /// health.rs::session_row.
-    static Probe ProbeActiveInput()
-    {
-        return SwitchInterop.ActiveTipIsAvro() switch
-        {
-            true => new Probe(Kind.ActiveInput, Status.Ok, "Active input",
-                "Avro is the active input."),
-            false => new Probe(Kind.ActiveInput, Status.Fail, "Active input",
-                "Another input is active."),
-            _ => new Probe(Kind.ActiveInput, Status.Unknown, "Active input",
-                "Cannot read session input."),
-        };
     }
 
     /// Walk up from <paramref name="startDir"/> looking for Database.db3 —

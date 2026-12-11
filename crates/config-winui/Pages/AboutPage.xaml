@@ -186,7 +186,7 @@
                             Style="{StaticResource BodyTextBlockStyle}" />
                         <TextBlock
                             x:Name="AutoUpdatesSub"
-                            Text="Checks GitHub for new Avro versions about once a day — every 24 hours plus up to 2 hours of spread. A failed check retries after 1 hour, then 6, then 24 hours. Turn off to stop all automatic checks."
+                            Text="Checks GitHub for new Avro versions about once a day: every 24 hours plus up to 2 hours of spread. A failed check retries after 1 hour, then 6, then 24 hours. Turn off to stop all automatic checks."
                             Style="{StaticResource CaptionTextBlockStyle}"
                             Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                             TextWrapping="Wrap" />
@@ -204,7 +204,7 @@
             <TextBlock
                 x:Name="HelperText"
                 Margin="0,18,0,0"
-                Text="Avro Keyboard types Bengali phonetically while you type in English. It is the Rust port of the classic Avro Keyboard."
+                Text="Type English letters and Avro Keyboard writes Bangla phonetically. A Rust port of the classic Avro Keyboard."
                 Style="{StaticResource BodyTextBlockStyle}"
                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                 TextWrapping="Wrap" />

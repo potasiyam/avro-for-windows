@@ -33,7 +33,7 @@ public sealed partial class ToastOverlay : UserControl
         {
             _timer?.Stop();
             Bar.Severity = severity;
-            Bar.Message = message;
+            BarMessage.Text = message;
             Bar.IsClosable = !autoDismiss;
             Bar.IsOpen = true;
             IsHitTestVisible = !autoDismiss;

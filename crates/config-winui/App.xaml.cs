@@ -52,9 +52,10 @@ public partial class App : Application
         }
         catch { /* best effort */ }
 
-        // UI sounds on toggles/buttons — the Windows-Settings feel. Process-wide
-        // (this app is the only XAML surface here).
-        ElementSoundPlayer.State = ElementSoundPlayerState.On;
+        // UI sounds off: the per-control toggle/button sounds read as overdone
+        // in this app. WinUI only exposes On/Auto/Off process-wide, so Off is
+        // the only setting that is reliably quiet.
+        ElementSoundPlayer.State = ElementSoundPlayerState.Off;
 
         // Backend verification mode: exercise the registry/user.dict paths and
         // exit without showing a window.
