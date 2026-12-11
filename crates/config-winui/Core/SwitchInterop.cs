@@ -40,34 +40,10 @@ public static class SwitchInterop
     /// called here but the indices still encode the verified order — NEVER
     /// renumber: a reordered draft segfaulted the host.
     const int SlotActivateProfile = 3;
-    const int SlotGetActiveProfile = 10;
 
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     delegate int ActivateProfileFn(IntPtr self, uint dwProfileType, ushort langid,
         IntPtr pClsid, IntPtr pGuidProfile, IntPtr hkl, uint dwFlags);
-
-    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
-    delegate int GetActiveProfileFn(IntPtr self, IntPtr pCatid, IntPtr pProfile);
-
-    /// TF_INPUTPROCESSORPROFILE (windows-0.62.2 field order: dwProfileType,
-    /// langid, clsid, guidProfile, catid, hklSubstitute, dwCaps, hkl,
-    /// dwFlags). Only clsid is read.
-    [StructLayout(LayoutKind.Sequential)]
-    struct TfInputProcessorProfile
-    {
-        public uint DwProfileType;
-        public ushort Langid;
-        public Guid Clsid;
-        public Guid GuidProfile;
-        public Guid Catid;
-        public IntPtr HklSubstitute;
-        public uint DwCaps;
-        public IntPtr Hkl;
-        public uint DwFlags;
-    }
-
-    /// GUID_TFCAT_TIP_KEYBOARD {34745C63-B2F0-4784-8B67-5E12C8701A31}.
-    static readonly Guid CatidTipKeyboard = new("34745C63-B2F0-4784-8B67-5E12C8701A31");
 
     public static ushort BanglaLangid() => BanglaLangidFor(Persist.LoadLocaleTag());
 

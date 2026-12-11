@@ -44,6 +44,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        // Title is owned by ApplyStrings() (window_title) - do not set it here.
         // Desktop acrylic behind the whole window; the content Frame's opaque
         // Mica-base fill makes the body read as Mica. Real per-region acrylic
         // needs WASDK 2.0's SystemBackdropElement — unavailable on 1.8.

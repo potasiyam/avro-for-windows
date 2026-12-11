@@ -217,13 +217,13 @@ pub struct Strs {
 }
 
 pub static EN: Strs = Strs {
-    window_title: "Avro Keyboard Settings",
+    window_title: "Avro Keyboard for Windows - Settings",
     nav_home: "Home",
     nav_typing: "Typing",
     nav_dictionary: "Dictionary",
     nav_language: "Language & Keys",
     nav_playground: "Engine test",
-    app_title: "Avro Keyboard",
+    app_title: "Avro Keyboard for Windows",
     app_subtitle: "Settings",
     nav_about: "About",
 
@@ -406,13 +406,13 @@ pub static EN: Strs = Strs {
 };
 
 pub static BN: Strs = Strs {
-    window_title: "Avro Keyboard সেটিংস",
+    window_title: "Avro Keyboard for Windows - সেটিংস",
     nav_home: "হোম",
     nav_typing: "টাইপিং",
     nav_dictionary: "অভিধান",
     nav_language: "ভাষা ও কীবোর্ড",
     nav_playground: "ইঞ্জিন পরীক্ষা",
-    app_title: "Avro Keyboard",
+    app_title: "Avro Keyboard for Windows",
     app_subtitle: "সেটিংস",
     nav_about: "সম্পর্কে",
 
