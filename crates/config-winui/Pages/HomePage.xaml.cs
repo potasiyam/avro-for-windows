@@ -217,7 +217,6 @@ public sealed partial class HomePage : Page
     {
         Health.Kind.Registration when probe.Status == Health.Status.Fail => Strings.S("btn_copy_fix"),
         Health.Kind.InputList when probe.Status == Health.Status.Fail => Strings.S("btn_repair"),
-        Health.Kind.ActiveInput when probe.Status == Health.Status.Fail => Strings.S("btn_switch"),
         Health.Kind.Dictionary when probe.Status == Health.Status.Ok => Strings.S("btn_open"),
         _ => null,
     };
