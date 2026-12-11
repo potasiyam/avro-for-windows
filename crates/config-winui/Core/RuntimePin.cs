@@ -120,4 +120,11 @@ public static class RuntimeInstaller
         using var stream = File.OpenRead(path);
         return Sha256Matches(Convert.ToHexString(SHA256.HashData(stream)), expectedSha256);
     }
+
+    /// <summary>Hash an already-open stream (rewound to 0) and compare it with a pinned hex digest.</summary>
+    public static bool VerifyStream(Stream stream, string expectedSha256)
+    {
+        stream.Position = 0;
+        return Sha256Matches(Convert.ToHexString(SHA256.HashData(stream)), expectedSha256);
+    }
 }

@@ -77,25 +77,20 @@ public static class RuntimeRepair
     static InstallOutcome Install(RuntimePin pin, out string? failure)
     {
         failure = null;
-        string path = Path.Combine(Path.GetTempPath(), pin.Name);
-        TryDelete(path);
+        // Unique per-run name: a second instance (or a stale file from an
+        // earlier crashed run) cannot clobber or delete this download.
+        string path = Path.Combine(Path.GetTempPath(), $"avro-{Guid.NewGuid():N}-{pin.Name}");
 
         int result = Win32Dialog.RunWithProgress(
             Title,
             Strings.S("runtime_install_progress"),
             Strings.S("btn_cancel"),
-            ct => DownloadAndCheck(pin, path, ct));
+            ct => Download(pin, path, ct));
 
         if (result == Win32Dialog.WorkerCancelled)
         {
             TryDelete(path);
             return InstallOutcome.Cancelled;
-        }
-        if (result == WorkerResult.HashMismatch)
-        {
-            TryDelete(path);
-            failure = Strings.S("runtime_hash_failed");
-            return InstallOutcome.Failed;
         }
         if (result != WorkerResult.Ok)
         {
@@ -104,42 +99,54 @@ public static class RuntimeRepair
             return InstallOutcome.Failed;
         }
 
-        int exitCode = RunInstaller(path);
-        if (exitCode == ElevationCancelled)
-        {
-            failure = Strings.S("runtime_install_cancelled");
-            return InstallOutcome.Cancelled;
-        }
-        if (exitCode != 0)
-        {
-            failure = string.Format(Strings.S("runtime_install_failed"), $"0x{exitCode:X8}");
-            return InstallOutcome.Failed;
-        }
-
-        TryDelete(path);
-        return InstallOutcome.Installed;
-    }
-
-    /// <summary>
-    /// Download the pinned URL to <paramref name="path"/>, then verify the
-    /// whole file against the pinned SHA-256 before it is ever executed.
-    /// Returns a <see cref="WorkerResult"/> value.
-    /// </summary>
-    static int DownloadAndCheck(RuntimePin pin, string path, CancellationToken ct)
-    {
-        int downloaded = DownloadAsync(pin, path, ct).GetAwaiter().GetResult();
-        if (downloaded != WorkerResult.Ok) return downloaded;
         try
         {
-            return RuntimeInstaller.VerifyFile(path, pin.Sha256)
-                ? WorkerResult.Ok
-                : WorkerResult.HashMismatch;
+            // SECURITY: verify and execute the SAME open file object.
+            // FileShare.Read denies write/delete/rename while the handle is
+            // held, so nothing can swap the bytes between the hash check and
+            // Process.Start (the previous code opened the path twice - a
+            // verify-then-execute TOCTOU that escalated to admin code).
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (!RuntimeInstaller.VerifyStream(file, pin.Sha256))
+            {
+                failure = Strings.S("runtime_hash_failed");
+                return InstallOutcome.Failed;
+            }
+
+            int exitCode = RunInstaller(path);
+            if (exitCode == ElevationCancelled)
+            {
+                failure = Strings.S("runtime_install_cancelled");
+                return InstallOutcome.Cancelled;
+            }
+            // 3010/1641: installed, reboot required - a SUCCESS code.
+            if (exitCode != 0 && exitCode != 3010 && exitCode != 1641)
+            {
+                failure = string.Format(Strings.S("runtime_install_failed"), $"0x{exitCode:X8}");
+                return InstallOutcome.Failed;
+            }
+
+            return InstallOutcome.Installed;
         }
         catch
         {
-            return WorkerResult.DownloadFailed;
+            failure = Strings.S("runtime_download_failed");
+            return InstallOutcome.Failed;
+        }
+        finally
+        {
+            TryDelete(path);
         }
     }
+
+    /// <summary>
+    /// Download the pinned URL to <paramref name="path"/>. Verification is NOT
+    /// done here: the caller hashes the file through the same handle it
+    /// executes, so no writer can intervene.
+    /// Returns a <see cref="WorkerResult"/> value.
+    /// </summary>
+    static int Download(RuntimePin pin, string path, CancellationToken ct)
+        => DownloadAsync(pin, path, ct).GetAwaiter().GetResult();
 
     static async Task<int> DownloadAsync(RuntimePin pin, string path, CancellationToken ct)
     {
@@ -177,11 +184,19 @@ public static class RuntimeRepair
     {
         try
         {
-            // UseShellExecute lets Windows show the UAC prompt if the runtime
-            // installer asks for elevation - the repair cannot elevate itself.
-            using var process = Process.Start(new ProcessStartInfo(path, "--quiet") { UseShellExecute = true });
+            // UseShellExecute + runas: explicit elevation (UAC) - the repair
+            // itself runs unelevated. A trusted working directory so the
+            // elevated child never inherits a user-writable CWD.
+            var psi = new ProcessStartInfo(path, "--quiet")
+            {
+                UseShellExecute = true,
+                Verb = "runas",
+                WorkingDirectory = Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory,
+            };
+            using var process = Process.Start(psi);
             if (process is null) return -1;
-            process.WaitForExit();
+            if (!process.WaitForExit(TimeSpan.FromMinutes(10)))
+                return -2; // hung installer - reported as a failure, never a success
             return process.ExitCode;
         }
         catch (Win32Exception ex) when (ex.NativeErrorCode == ElevationCancelled)
