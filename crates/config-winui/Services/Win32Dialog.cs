@@ -173,8 +173,17 @@ public static class Win32Dialog
                 _workDone = true;
             }
             // End the modal dialog from the worker: TDM_CLICK_BUTTON on the
-            // Cancel button, which the dialog thread pumps normally.
-            _ = SendMessage(hwnd, TDM_CLICK_BUTTON, CancelButtonId, IntPtr.Zero);
+            // Cancel button, which the dialog thread pumps normally. A failure
+            // to close it must not take the process down after the work is done:
+            // the dialog stays up and the caller's bounded join takes over.
+            try
+            {
+                _ = SendMessage(hwnd, TDM_CLICK_BUTTON, CancelButtonId, IntPtr.Zero);
+            }
+            catch
+            {
+                // Nothing to recover: the result is already recorded above.
+            }
         })
         { IsBackground = true, Name = "runtime-repair" };
         _worker = thread;
@@ -303,7 +312,7 @@ public static class Win32Dialog
     [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     static extern int MessageBoxW(IntPtr hwnd, string text, string caption, uint type);
 
-    [DllImport("user32.dll", ExactSpelling = true)]
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, EntryPoint = "SendMessageW")]
     static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
 
     [DllImport("user32.dll", SetLastError = true)]
