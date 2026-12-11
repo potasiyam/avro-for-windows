@@ -63,7 +63,7 @@ $msiOut = "../../../target/release/AvroKeyboard-$Version$suffix.msi"
 # release.yml: wix gets the base; the file name and the config PE's About
 # version keep the full tag version.
 $baseVersion = $Version -replace '-.*$', ''
-if ($baseVersion -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') {
+if ($baseVersion -notmatch '^\d+\.\d+\.\d+$') {
   Write-Error "version '$Version' has no numeric X.Y.Z base for the MSI ProductVersion"; exit 1
 }
 $cargo = "$env:USERPROFILE\.cargo\bin\cargo.exe"

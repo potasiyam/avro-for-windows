@@ -20,7 +20,7 @@
      fallback exists only for bare `wix build` runs and must be bumped with
      the workspace. -->
 <?ifndef Version ?>
-<?define Version = "0.0.1-alpha.4" ?>
+<?define Version = "0.0.1" ?>
 <?endif?>
 <!-- Data payload dir (relative to this wxs). Override with
      -d DataDir=<absolute staged copy> for LOCAL builds only: every TSF host
@@ -80,10 +80,21 @@
          Trade-off (WiX docs): MSI ignores the fourth version field, so with
          this on an OLDER pre-release of the same X.Y.Z also "upgrades" the
          newer one - DowngradeErrorMessage no longer blocks a same-base
-         downgrade. A cross-base downgrade (e.g. 0.0.2 -> 0.0.1) is still
+         downgrade, and that includes stable <-> pre-release (an installed
+         stable 0.0.1 is silently replaced by 0.0.1-alpha.N and vice versa;
+         ARP shows 0.0.1 for every build, so warn in the release notes).
+         A cross-base downgrade (e.g. 0.0.2 -> 0.0.1) is still
          blocked. Same-base ordering is not expressible in ProductVersion;
-         the full tag version lives in the shipped PE resources only. -->
-    <MajorUpgrade Schedule="afterInstallValidate"
+         the full tag version lives in the shipped PE resources only.
+         Migration note: pre-releases installed from an OLD local build
+         (built before build-msi.ps1 passed the base) carry a labeled
+         ProductVersion like 0.0.1-alpha.4, which MSI orders ABOVE 0.0.1 -
+         uninstall those first; this package cannot upgrade them.
+         Schedule: afterInstallInitialize keeps RemoveExistingProducts
+         INSIDE the install transaction, so a failed new install rolls the
+         old product back (afterInstallValidate is documented as leaving the
+         machine with neither version on failure). -->
+    <MajorUpgrade Schedule="afterInstallInitialize"
                  AllowSameVersionUpgrades="yes"
                  DowngradeErrorMessage="A newer version of Avro Keyboard for Windows is already installed."/>
 
