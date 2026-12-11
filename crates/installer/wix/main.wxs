@@ -14,9 +14,11 @@
   license texts, and the WinUI settings app (NativeAOT native exe,
   harvested into ConfigAppComponents).
 -->
-<!-- Product version; build-msi.ps1 always passes -d Version=<workspace version>
-     (parsed from the root Cargo.toml) — this fallback exists only for bare
-     `wix build` runs and must be bumped with the workspace. -->
+<!-- Product version; build-msi.ps1 always passes -d Version=<the workspace
+     version's numeric X.Y.Z base> (parsed from the root Cargo.toml, suffix
+     stripped: MSI ProductVersion cannot hold a pre-release label) - this
+     fallback exists only for bare `wix build` runs and must be bumped with
+     the workspace. -->
 <?ifndef Version ?>
 <?define Version = "0.0.1-alpha.4" ?>
 <?endif?>
@@ -65,7 +67,25 @@
            UpgradeCode="15C15F08-0128-4527-87EB-6BBD27BB758F"
            Scope="perMachine">
 
-    <MajorUpgrade Schedule="afterInstallValidate" DowngradeErrorMessage="A newer version of Avro Keyboard for Windows is already installed."/>
+    <!-- MajorUpgrade: stable X.Y.Z upgrades are ordered by ProductVersion.
+         AllowSameVersionUpgrades is REQUIRED because a pre-release shares
+         its base ProductVersion with every sibling (0.0.1-alpha.4 and
+         -alpha.5 are both MSI 0.0.1): without it MSI sees "same version,
+         different ProductCode" and treats them as TWO products - the new
+         pre-release installs beside the old one, leaving a stale ARP entry
+         and stale files. WiX maps the attribute to
+         msidbUpgradeAttributesVersionMaxInclusive, so an equal-version
+         product is detected as a major upgrade and RemoveExistingProducts
+         replaces it.
+         Trade-off (WiX docs): MSI ignores the fourth version field, so with
+         this on an OLDER pre-release of the same X.Y.Z also "upgrades" the
+         newer one - DowngradeErrorMessage no longer blocks a same-base
+         downgrade. A cross-base downgrade (e.g. 0.0.2 -> 0.0.1) is still
+         blocked. Same-base ordering is not expressible in ProductVersion;
+         the full tag version lives in the shipped PE resources only. -->
+    <MajorUpgrade Schedule="afterInstallValidate"
+                 AllowSameVersionUpgrades="yes"
+                 DowngradeErrorMessage="A newer version of Avro Keyboard for Windows is already installed."/>
 
     <MediaTemplate EmbedCab="yes" CompressionLevel="high"/>
 

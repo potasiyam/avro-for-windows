@@ -56,6 +56,16 @@ if (-not $Version) {
   $Version = $Matches[1]
 }
 $msiOut = "../../../target/release/AvroKeyboard-$Version$suffix.msi"
+# MSI ProductVersion is numeric X.Y.Z only: a pre-release suffix is invalid
+# (WIX1148) and Windows Installer's comparison of it is undefined - while the
+# upgrade logic needs every pre-release of one base to carry the SAME
+# ProductVersion (MajorUpgrade AllowSameVersionUpgrades). Same split as
+# release.yml: wix gets the base; the file name and the config PE's About
+# version keep the full tag version.
+$baseVersion = $Version -replace '-.*$', ''
+if ($baseVersion -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') {
+  Write-Error "version '$Version' has no numeric X.Y.Z base for the MSI ProductVersion"; exit 1
+}
 $cargo = "$env:USERPROFILE\.cargo\bin\cargo.exe"
 if (-not (Test-Path $cargo)) { $cargo = 'cargo' }
 # WiX is PINNED to 6.0.2 — v7 needs an OSMF EULA acceptance (WIX7015) and
@@ -198,7 +208,7 @@ Push-Location (Join-Path $repo 'crates\installer\wix')
 try {
   & $wix build main.wxs ConfigApp.wxs -o $msiOut `
       -arch $Arch -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext -pdbtype none `
-      -d "Version=$Version" -d "ConfigPublishDir=$publishDir" -d "BinDir=$binDir"
+      -d "Version=$baseVersion" -d "ConfigPublishDir=$publishDir" -d "BinDir=$binDir"
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 } finally { Pop-Location }
 
