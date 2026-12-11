@@ -160,7 +160,7 @@ public static class ParserEngine
             }
             catch (Exception ex)
             {
-                LastError = $"parser_capi rejected (missing avro_parse/avro_free): {path}: {ex.Message}";
+                LastError = $"parser_capi rejected: {path}: {ex.Message}";
                 NativeLibrary.Free(lib);
             }
         }

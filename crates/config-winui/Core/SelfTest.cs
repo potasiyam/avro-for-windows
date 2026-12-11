@@ -48,7 +48,7 @@ public static class SelfTest
         //    Playground — 'ami' should yield আমি with the db attached.
         var parsed = ParserEngine.Translate("ami", Persist.LoadOptions());
         Line($"parser: {(parsed is null
-            ? "unavailable (dll not found)"
+            ? $"unavailable ({ParserEngine.LastError ?? "dll not found"})"
             : $"{parsed.Output} + {parsed.Candidates.Count} candidates (db={parsed.Db})")}");
 
         return log.ToString();
