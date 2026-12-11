@@ -45,7 +45,7 @@ public static class ParserEngine
     static AvroFreeDelegate? _free;
     static string _dbPath = "", _dictPath = "";
 
-    public static bool Loaded => _lib != IntPtr.Zero && _parse is not null;
+    public static bool Loaded => _lib != IntPtr.Zero && _parse is not null && _free is not null;
 
     /// Why the last load/translate failed, for the Playground note. Null after
     /// a successful call. The UI appends it to the generic offline copy so a
@@ -101,6 +101,7 @@ public static class ParserEngine
                     root.GetProperty("candidates").EnumerateArray()
                         .Select(c => c.GetString() ?? "").ToList(),
                     root.GetProperty("db").GetBoolean());
+                LastError = null;
                 return result;
             }
             finally
@@ -148,10 +149,12 @@ public static class ParserEngine
                     NativeLibrary.GetExport(lib, "avro_parse"));
                 var free = Marshal.GetDelegateForFunctionPointer<AvroFreeDelegate>(
                     NativeLibrary.GetExport(lib, "avro_free"));
+                // Everything fallible runs BEFORE the fields are published: a
+                // throw here must never leave Loaded=true over a freed module.
+                ResolveDataPaths(Path.GetDirectoryName(Path.GetFullPath(path))!);
                 _parse = parse;
                 _free = free;
                 _lib = lib;
-                ResolveDataPaths(Path.GetDirectoryName(Path.GetFullPath(path))!);
                 LastError = null;
                 return true;
             }
