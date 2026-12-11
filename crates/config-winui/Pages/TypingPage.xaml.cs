@@ -99,8 +99,13 @@ public sealed partial class TypingPage : SettingsPage
         if (selected is null) return;
         var preset = Enum.Parse<Preset>((string)selected.Tag!);
         AppState.Apply(o => Presets.Apply(o, preset), Presets.Describe(preset));
-        // Presets may flip the preview window (Typewriter) — refresh gating.
-        DispatcherQueue.TryEnqueue(() => { LoadFromState(); });
+        // Presets may flip the preview window (Typewriter) — refresh gating,
+        // then scroll the freshly selected pill into view.
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            LoadFromState();
+            BringSelectedPresetIntoView();
+        });
     }
 
     void RefreshPills()
@@ -114,18 +119,22 @@ public sealed partial class TypingPage : SettingsPage
             (PresetTypewriter, Preset.Typewriter),
         })
             item.IsSelected = detected == preset;
-        BringSelectedPresetIntoView();
     }
 
     /// The SelectorBar shrinks and scrolls at the 420 px minimum window width,
     /// so a programmatically selected preset can end up clipped off-screen.
     /// Bring it back into view; defensive no-op when the internal scroller is
     /// not available (template not applied yet, or changed upstream).
+    /// Called from Loaded and after a preset change only — not on every
+    /// OptionsChanged, or toggling any option would scroll the page back up.
     void BringSelectedPresetIntoView()
     {
         var selected = PresetSelector.Items.FirstOrDefault(i => i.IsSelected);
         if (selected is null) return;
-        if (FindDescendant<ScrollViewer>(PresetSelector) is null) return;
+        // SelectorBar's template hosts an ItemsView, whose template is a
+        // ScrollView (which owns the ScrollPresenter) — there is no
+        // ScrollViewer in that tree, so guard on the ScrollView.
+        if (FindDescendant<ScrollView>(PresetSelector) is null) return;
         selected.StartBringIntoView();
     }
 
