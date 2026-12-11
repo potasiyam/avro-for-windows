@@ -231,6 +231,30 @@ mod tests {
         assert!(is_newer("0.0.1-alpha.1", "0.0.0-alpha-1"));
     }
 
+    /// The updater's comparison: the installed side is the FULL build
+    /// version (HOST_VERSION), the remote side is a release tag. Note the
+    /// fetch uses releases/latest, which never returns a prerelease - so in
+    /// production only prerelease -> stable (and cross-base) is reachable;
+    /// the prerelease -> prerelease cases pin the ordering anyway. A
+    /// prerelease install must be offered the stable release of its own
+    /// base; a stable install must not be re-offered its own release, and
+    /// an older base is never "newer".
+    #[test]
+    fn updater_full_build_version_orders_against_release_tags() {
+        // Installed alpha.4, latest alpha.5 -> newer.
+        assert!(is_newer("v0.0.1-alpha.5", "0.0.1-alpha.4"));
+        // Installed alpha.5, latest alpha.5 -> not newer.
+        assert!(!is_newer("v0.0.1-alpha.5", "0.0.1-alpha.5"));
+        // Installed alpha.4, latest stable 0.0.1 -> newer (the shipped bug:
+        // with the MSI base as HOST_VERSION this compared 0.0.1 vs 0.0.1).
+        assert!(is_newer("v0.0.1", "0.0.1-alpha.4"));
+        // Installed stable 0.0.1, latest stable 0.0.1 -> not newer.
+        assert!(!is_newer("v0.0.1", "0.0.1"));
+        // Cross-base older latest -> not newer.
+        assert!(!is_newer("v0.0.0", "0.0.1-alpha.4"));
+        assert!(!is_newer("v0.0.0-alpha.9", "0.0.1-alpha.4"));
+    }
+
     #[test]
     fn numeric_tokens_compare_numerically_not_lexically() {
         assert!(is_newer("0.0.0-alpha-10", "0.0.0-alpha-9"));

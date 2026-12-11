@@ -2,8 +2,26 @@
 //! (= workspace) version — PE stamping. winresource reads
 //! `env!("CARGO_PKG_VERSION")` on its own; only the descriptive strings
 //! are set here.
+//!
+//! Also exposes the FULL build version to the crate as
+//! `AVRO_FULL_VERSION`. Tag builds rewrite the workspace Cargo.toml to the
+//! MSI base (X.Y.Z) before compiling, so `CARGO_PKG_VERSION` alone would
+//! make a shipped prerelease host believe it is the stable base and never
+//! offer it an update. release.yml sets `AVRO_FULL_VERSION` to the full
+//! tag version (`asset_version`); local builds fall back to the workspace
+//! version, which is already full there.
 
 fn main() {
+    // Version the updater compares against, NOT the PE FileVersion: the
+    // VERSIONINFO below keeps reading CARGO_PKG_VERSION (the base in tag
+    // builds), so the FileVersion contract is unchanged.
+    println!("cargo:rerun-if-env-changed=AVRO_FULL_VERSION");
+    let full = std::env::var("AVRO_FULL_VERSION")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+    println!("cargo:rustc-env=AVRO_FULL_VERSION={full}");
+
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
