@@ -47,8 +47,8 @@ public sealed partial class HomePage : Page
         _rerunButtons = new[] { HeroReRun, HeroReRunN };
 
         _active = Persist.ModeOpen();
-        Reprobe();
-        UpdateInputHero();
+        // ApplyStrings() also refreshes the input hero and reprobes, so the
+        // initial render is a single pass.
         ApplyStrings();
         PageScroll.SizeChanged += (_, e) => Ui.PageSizing(PageScroll, PageColumn, e.NewSize, narrow =>
         {
