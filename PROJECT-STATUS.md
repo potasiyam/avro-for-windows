@@ -124,9 +124,10 @@ rules for working on the code are in [AGENTS.md](AGENTS.md).
   release by the release workflow:
   `AvroKeyboardSetup-<version>.exe` is a WiX Burn bootstrapper that installs
   the Windows App SDK runtime and then the MSI. It is the recommended
-  download and the only packaged way to get the settings app working on a PC
-  that lacks the runtime. A clean Windows Sandbox machine confirmed the full
-  path: install, settings window, tray, uninstall.
+  download. On a PC that lacks the runtime, the settings app installed by the
+  bare MSI also offers Install now, which downloads the same pinned installer,
+  verifies it and installs it silently. A clean Windows Sandbox machine
+  confirmed the full setup path: install, settings window, tray, uninstall.
 - **Code signing: not yet.** The binaries are unsigned, so SmartScreen warns
   on first download. The SignPath Foundation OSS application was declined in
   December 2026 for lack of public visibility (reapply once the project has
