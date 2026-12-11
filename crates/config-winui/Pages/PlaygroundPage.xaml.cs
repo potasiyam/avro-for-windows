@@ -21,7 +21,22 @@ public sealed partial class PlaygroundPage : SettingsPage
         WireShell(PageScroll, PageColumn);
         // The offline note starts open (XAML) — probe the engine so a working
         // shim doesn't show "Engine offline" before the first keystroke.
-        EngineNote.IsOpen = ParserEngine.Translate("ami", AppState.Options) is null;
+        ShowEngineState(ParserEngine.Translate("ami", AppState.Options) is not null);
+    }
+
+    /// Reflect the probe result on the note. Offline carries the real reason
+    /// (ParserEngine.LastError) under the generic line: a shim that is present
+    /// but unusable must not read the same as a missing one.
+    void ShowEngineState(bool online)
+    {
+        EngineNote.IsOpen = !online;
+        EngineNote.Message = online ? Strings.S("pg_engine_offline_detail") : OfflineDetail();
+    }
+
+    static string OfflineDetail()
+    {
+        string detail = Strings.S("pg_engine_offline_detail");
+        return ParserEngine.LastError is { Length: > 0 } why ? $"{detail}\n{why}" : detail;
     }
 
     protected override void ApplyStrings()
@@ -29,7 +44,9 @@ public sealed partial class PlaygroundPage : SettingsPage
         PageTitle.Text = Strings.S("nav_playground");
         ClearAll.Content = Strings.S("btn_clear");
         EngineNote.Title = Strings.S("pg_engine_offline");
-        EngineNote.Message = Strings.S("pg_engine_offline_detail");
+        EngineNote.Message = EngineNote.IsOpen
+            ? OfflineDetail()
+            : Strings.S("pg_engine_offline_detail");
         InputBox.PlaceholderText = Strings.S("ph_playground");
         OutputLabel.Text = Strings.S("pg_output");
         TeachBtn.Content = Strings.S("btn_teach");
@@ -49,10 +66,10 @@ public sealed partial class PlaygroundPage : SettingsPage
             // Engine offline: preview as-is so the typography surface is real.
             OutputText.Text = text.Length > 0 ? text : "—";
             Candidates.ItemsSource = null;
-            EngineNote.IsOpen = true;
+            ShowEngineState(false);
             return;
         }
-        EngineNote.IsOpen = false;
+        ShowEngineState(true);
         _lastOutput = result.Output;
         OutputText.Text = result.Output.Length > 0 ? result.Output : "—";
         RenderCandidates(result.Candidates);

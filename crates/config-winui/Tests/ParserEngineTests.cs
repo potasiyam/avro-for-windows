@@ -43,4 +43,37 @@ public class ParserEngineTests
         // reports itself as db-backed, the char path does not.
         Assert.True(withDict!.Db);
     }
+
+    /// A DLL can sit beside the exe under the shim's name and still not be the
+    /// shim (stale upgrade leftover, wrong copy). Loading it used to cache the
+    /// handle, so Loaded lied and the Playground probe threw
+    /// EntryPointNotFoundException. It must be freed and reported instead.
+    [Fact]
+    public void A_dll_without_the_entrypoints_is_rejected_not_cached()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "avro-capi-bad-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        string fake = Path.Combine(dir, "parser_capi.dll");
+        // msimg32.dll loads everywhere and has neither avro_parse nor avro_free.
+        File.Copy(Path.Combine(Environment.SystemDirectory, "msimg32.dll"), fake);
+        try
+        {
+            Assert.False(ParserEngine.TryLoadFrom(new[] { fake }));
+            Assert.Contains("avro_parse", ParserEngine.LastError);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void A_missing_shim_reports_the_searched_directory()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "avro-capi-none-" + Guid.NewGuid().ToString("N"));
+        string missing = Path.Combine(dir, "parser_capi.dll");
+
+        Assert.False(ParserEngine.TryLoadFrom(new[] { missing }));
+        Assert.Contains(dir, ParserEngine.LastError);
+    }
 }

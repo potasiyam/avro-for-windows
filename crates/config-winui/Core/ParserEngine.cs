@@ -45,7 +45,12 @@ public static class ParserEngine
     static AvroFreeDelegate? _free;
     static string _dbPath = "", _dictPath = "";
 
-    public static bool Loaded => _lib != IntPtr.Zero;
+    public static bool Loaded => _lib != IntPtr.Zero && _parse is not null;
+
+    /// Why the last load/translate failed, for the Playground note. Null after
+    /// a successful call. The UI appends it to the generic offline copy so a
+    /// present-but-unusable shim is distinguishable from a missing one.
+    public static string? LastError { get; private set; }
 
     /// Translate under an explicit options snapshot — no hidden global state.
     /// Callers pass what they show: AppState.Options in the app,
@@ -74,13 +79,23 @@ public static class ParserEngine
             Marshal.Copy(bytes, 0, inPtr, bytes.Length);
             Marshal.WriteByte(inPtr, bytes.Length, 0);
             IntPtr ret = _parse!(inPtr);
-            if (ret == IntPtr.Zero) return null;
+            if (ret == IntPtr.Zero)
+            {
+                LastError = "parser_capi returned no result";
+                return null;
+            }
             try
             {
                 string json = Marshal.PtrToStringUTF8(ret) ?? "";
                 using var doc = JsonDocument.Parse(json);
                 var root = doc.RootElement;
-                if (root.TryGetProperty("error", out _)) return null;
+                if (root.TryGetProperty("error", out var error))
+                {
+                    // The shim's own reason ("bad request", ...) used to be
+                    // discarded, so every failure looked like a missing DLL.
+                    LastError = $"parser_capi: {error.GetString() ?? "error"}";
+                    return null;
+                }
                 var result = new ParseResult(
                     root.GetProperty("output").GetString() ?? "",
                     root.GetProperty("candidates").EnumerateArray()
@@ -99,25 +114,52 @@ public static class ParserEngine
         }
     }
 
-    static bool EnsureLoaded()
+    static bool EnsureLoaded() => Loaded || TryLoadFrom(CandidatePaths());
+
+    /// Load the first usable shim from <paramref name="candidates"/>. A DLL
+    /// that loads but is NOT the parser shim (stale/wrong copy beside the exe)
+    /// is freed and skipped instead of poisoning the process: the old code
+    /// cached the handle, so `Loaded` lied, `_parse` stayed null, and the
+    /// Playground probe threw EntryPointNotFoundException. Kept internal so
+    /// the test suite can drive it with a throwaway directory.
+    internal static bool TryLoadFrom(IEnumerable<string> candidates)
     {
-        if (_lib != IntPtr.Zero) return true;
-        foreach (string path in CandidatePaths().Distinct())
+        LastError = null;
+        foreach (string path in candidates.Distinct())
         {
-            try
+            if (!File.Exists(path))
             {
-                _lib = NativeLibrary.Load(path);
-            }
-            catch
-            {
+                LastError ??= $"parser_capi.dll not found (searched {Path.GetDirectoryName(path)})";
                 continue;
             }
-            _parse = Marshal.GetDelegateForFunctionPointer<AvroParseDelegate>(
-                NativeLibrary.GetExport(_lib, "avro_parse"));
-            _free = Marshal.GetDelegateForFunctionPointer<AvroFreeDelegate>(
-                NativeLibrary.GetExport(_lib, "avro_free"));
-            ResolveDataPaths(Path.GetDirectoryName(Path.GetFullPath(path))!);
-            return true;
+            IntPtr lib;
+            try
+            {
+                lib = NativeLibrary.Load(path);
+            }
+            catch (Exception ex)
+            {
+                LastError = $"parser_capi load failed: {path}: {ex.Message}";
+                continue;
+            }
+            try
+            {
+                var parse = Marshal.GetDelegateForFunctionPointer<AvroParseDelegate>(
+                    NativeLibrary.GetExport(lib, "avro_parse"));
+                var free = Marshal.GetDelegateForFunctionPointer<AvroFreeDelegate>(
+                    NativeLibrary.GetExport(lib, "avro_free"));
+                _parse = parse;
+                _free = free;
+                _lib = lib;
+                ResolveDataPaths(Path.GetDirectoryName(Path.GetFullPath(path))!);
+                LastError = null;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                LastError = $"parser_capi rejected (missing avro_parse/avro_free): {path}: {ex.Message}";
+                NativeLibrary.Free(lib);
+            }
         }
         return false;
     }
