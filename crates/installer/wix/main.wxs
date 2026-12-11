@@ -65,7 +65,7 @@
            UpgradeCode="15C15F08-0128-4527-87EB-6BBD27BB758F"
            Scope="perMachine">
 
-    <MajorUpgrade DowngradeErrorMessage="A newer version of Avro Keyboard for Windows is already installed."/>
+    <MajorUpgrade Schedule="afterInstallValidate" DowngradeErrorMessage="A newer version of Avro Keyboard for Windows is already installed."/>
 
     <MediaTemplate EmbedCab="yes" CompressionLevel="high"/>
 
@@ -191,7 +191,8 @@
 
          Config app: graceful close only - it may be showing an
          unsaved-changes prompt and must get the chance to save; no terminate,
-         no reboot prompt. If it refuses to exit it simply stays listed. -->
+         no reboot prompt. If it refuses to exit, Restart Manager (when it is
+         in charge) can still shut it down with the normal shutdown messages. -->
     <util:CloseApplication Id="CloseHostApp"
                            Target="AvroKeyboardHost.exe"
                            Description="Avro Keyboard for Windows (system tray)"
@@ -201,7 +202,7 @@
                            RebootPrompt="no"/>
     <util:CloseApplication Id="CloseConfigApp"
                            Target="AvroKeyboardConfig.exe"
-                           Description="Avro Keyboard settings"
+                           Description="Avro Keyboard for Windows settings"
                            CloseMessage="yes"
                            Timeout="10"
                            RebootPrompt="no"/>
@@ -298,7 +299,7 @@
          dialog stays the fallback Windows Installer itself picks when any RM
          call fails - e.g. a holder RM cannot shut down.
 
-         Reboot semantics: nothing here schedules a reboot (no ScheduleReboot
+         Reboot semantics: nothing here forces a reboot (no ScheduleReboot
          / ForceReboot, no REBOOT=Force) - an install that cannot free a file
          ends with 3010 (reboot required), which is a SUCCESS exit code, and
          the user decides when to reboot. Do not "fix" that by forcing one. -->
