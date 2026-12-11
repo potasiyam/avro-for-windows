@@ -106,8 +106,14 @@ const MENU_TOUCH_KEYBOARD: u32 = 6;
 /// after every check so backoff and the 24 h + jitter interval take effect).
 const UPDATE_TIMER_ID: usize = 1;
 
-/// Version stamped into this exe at build time (the workspace version).
-const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// FULL build version compiled into this exe (`X.Y.Z` or `X.Y.Z-label.N`).
+/// NOT the PE FileVersion / MSI ProductVersion, which stay the `X.Y.Z` base
+/// (release.yml rewrites the workspace version for tag builds). build.rs
+/// takes it from `AVRO_FULL_VERSION` (set by release.yml to the full tag
+/// version) and falls back to the workspace version in local builds. The
+/// updater must compare against this: a shipped alpha host that reported
+/// the base would never be offered `X.Y.Z-alpha.5` or the `X.Y.Z` stable.
+const HOST_VERSION: &str = env!("AVRO_FULL_VERSION");
 /// Idle wait cadence, currently unused (the badge moved to the WinEvent
 /// hook and the armed wait is INFINITE) — kept for future wait-set tuning.
 const IDLE_WAIT_MS: u32 = 500;

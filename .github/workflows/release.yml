@@ -224,6 +224,14 @@ jobs:
           [System.IO.File]::WriteAllText('Cargo.toml', $new, [System.Text.UTF8Encoding]::new($false))
 
       - name: Build release PEs
+        env:
+          # The host compiles its updater version from this (build.rs ->
+          # AVRO_FULL_VERSION). The step above just rewrote the workspace
+          # Cargo.toml to the BASE, so without it a shipped alpha host would
+          # believe it is 0.0.1 and never be offered 0.0.1-alpha.5 or 0.0.1.
+          # The PE FileVersion/ProductVersion still come from
+          # CARGO_PKG_VERSION (base) - this env is not a resource input.
+          AVRO_FULL_VERSION: ${{ steps.ver.outputs.asset_version }}
         run: cargo build --release ${{ matrix.arch == 'arm64' && '--target aarch64-pc-windows-msvc' || '' }} -p avro-keyboard -p avro-keyboard-host -p parser-capi
 
       # #134: the config app is the third shipped PE. Publish it with the
