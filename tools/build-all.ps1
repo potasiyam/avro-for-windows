@@ -68,12 +68,15 @@ if (-not $wix) {
   Need 'WiX 6.0.2 tool not found (never v7 - it needs the OSMF EULA)' 'dotnet tool install --global wix --version 6.0.2'
 } else {
   Write-Host "  wix: $wix"
-  # 3. The UI extension must carry the SAME pin. Check under the RESOLVED wix:
-  #    the v7 binary reports the 6.0.2 extension as (damaged) and WIX6101.
+  # 3. The UI and Util extensions must carry the SAME pin. Check under the
+  #    RESOLVED wix: the v7 binary reports the 6.0.2 extension as (damaged)
+  #    and WIX6101.
   $ext = (& $wix extension list -g 2>&1 | Out-String)
-  $ui = @($ext -split "`r?`n" | Where-Object { $_ -match 'WixToolset\.UI\.wixext\s+6\.0\.2' })
-  if (-not @($ui | Where-Object { $_ -notmatch 'damaged' }).Count) {
-    Need 'WixToolset.UI.wixext 6.0.2 missing or damaged' 'wix extension add -g WixToolset.UI.wixext/6.0.2'
+  foreach ($name in 'WixToolset.UI.wixext', 'WixToolset.Util.wixext') {
+    $found = @($ext -split "`r?`n" | Where-Object { $_ -match ([regex]::Escape($name) + '\s+6\.0\.2') })
+    if (-not @($found | Where-Object { $_ -notmatch 'damaged' }).Count) {
+      Need "$name 6.0.2 missing or damaged" "wix extension add -g $name/6.0.2"
+    }
   }
 }
 

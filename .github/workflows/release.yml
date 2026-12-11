@@ -269,6 +269,7 @@ jobs:
           # (v7) one, which the v6 CLI cannot load (WIX6101).
           dotnet tool install --global wix --version 6.0.2
           wix extension add -g WixToolset.UI.wixext/6.0.2
+          wix extension add -g WixToolset.Util.wixext/6.0.2
 
       # Fail loudly if the pin ever silently resolves to a different tool
       # (e.g. v7 with its OSMF EULA acceptance) — same assert the local
@@ -295,7 +296,7 @@ jobs:
           # (main.wxs's default is the plain target\release).
           $bindir = if ('${{ matrix.arch }}' -eq 'arm64') { '..\..\..\target\aarch64-pc-windows-msvc\release' } else { '..\..\..\target\release' }
           powershell -NoProfile -ExecutionPolicy Bypass -File ..\..\..\tools\gen-license-rtf.ps1
-          wix build main.wxs ConfigApp.wxs -d "Version=$v" -d "ConfigPublishDir=$publishDir" -d "BinDir=$bindir" -o "..\..\..\target\release\AvroKeyboard-$v$suffix.msi" -arch ${{ matrix.arch }} -ext WixToolset.UI.wixext -pdbtype none
+          wix build main.wxs ConfigApp.wxs -d "Version=$v" -d "ConfigPublishDir=$publishDir" -d "BinDir=$bindir" -o "..\..\..\target\release\AvroKeyboard-$v$suffix.msi" -arch ${{ matrix.arch }} -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext -pdbtype none
 
       # A wrong-arch payload fails SILENTLY on ARM64 (the TIP DLL never loads
       # into native apps), so read the PE machine field of every shipped PE —

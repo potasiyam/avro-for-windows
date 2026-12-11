@@ -197,7 +197,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Push-Location (Join-Path $repo 'crates\installer\wix')
 try {
   & $wix build main.wxs ConfigApp.wxs -o $msiOut `
-      -arch $Arch -ext WixToolset.UI.wixext -pdbtype none `
+      -arch $Arch -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext -pdbtype none `
       -d "Version=$Version" -d "ConfigPublishDir=$publishDir" -d "BinDir=$binDir"
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 } finally { Pop-Location }

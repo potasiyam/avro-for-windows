@@ -45,8 +45,18 @@
 <?else?>
 <?define ProgramFilesDir = "ProgramFiles6432Folder" ?>
 <?endif?>
+<!-- The util:CloseApplication CA is platform-suffixed by the extension
+     (_X64 / _A64). The InstallExecuteSequence below re-sequences it with the
+     `override` modifier, which must name the same action the extension
+     scheduled for this build's platform. -->
+<?if $(sys.BUILDARCH) = "arm64" ?>
+<?define CloseAppsCA = "Wix4CloseApplications_A64" ?>
+<?else?>
+<?define CloseAppsCA = "Wix4CloseApplications_X64" ?>
+<?endif?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
-     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
 
   <Package Name="Avro Keyboard for Windows"
            Manufacturer="OmicronLab"
@@ -158,6 +168,44 @@
       <File Id="LmAttribution" Source="$(var.DataDir)/lm/ATTRIBUTION.txt"/>
     </Component>
 
+    <!-- Close OUR OWN processes before the TIP is unregistered: they hold
+         AvroKeyboard.dll, their exe images and the fonts open, and an
+         uninstall otherwise lists them in the Files In Use dialog. The util
+         extension sequences this CA before InstallFiles by default; the
+         InstallExecuteSequence below OVERRIDES that to just before
+         DisableTIP, i.e. ahead of UnregisterTsfDll / RemoveFiles on
+         uninstall (and still ahead of InstallFiles on install/upgrade).
+         It cannot move earlier than InstallInitialize: its terminate/reboot
+         half is a DEFERRED action, and Windows Installer only allows
+         deferred actions to be scheduled between InstallInitialize and
+         InstallFinalize - the files-in-use dialog (InstallValidate) runs
+         before that, so a still-running host can still appear in it and is
+         then closed right here.
+
+         Host: stateless tray + hotkey process - ask it to close (WM_CLOSE),
+         then terminate it if it is still alive after the timeout.
+         RebootPrompt="no": a killed tray process must never turn into a
+         reboot requirement. (TerminateProcess takes the EXIT CODE handed to
+         TerminateProcess, not a yes/no, and the compiler rejects it together
+         with the default RebootPrompt="yes".)
+
+         Config app: graceful close only - it may be showing an
+         unsaved-changes prompt and must get the chance to save; no terminate,
+         no reboot prompt. If it refuses to exit it simply stays listed. -->
+    <util:CloseApplication Id="CloseHostApp"
+                           Target="AvroKeyboardHost.exe"
+                           Description="Avro Keyboard for Windows (system tray)"
+                           CloseMessage="yes"
+                           TerminateProcess="0"
+                           Timeout="5"
+                           RebootPrompt="no"/>
+    <util:CloseApplication Id="CloseConfigApp"
+                           Target="AvroKeyboardConfig.exe"
+                           Description="Avro Keyboard settings"
+                           CloseMessage="yes"
+                           Timeout="10"
+                           RebootPrompt="no"/>
+
     <CustomAction Id="RegisterTsfDll"
                   Directory="INSTALLFOLDER"
                   ExeCommand="[System64Folder]regsvr32.exe /s &quot;[INSTALLFOLDER]AvroKeyboard.dll&quot;"
@@ -222,6 +270,7 @@
     <Custom Action="EnableTIP" After="VerifyTsfDllLegacy" Condition="NOT Installed"/>
       <Custom Action="DisableTIP" Before="UnregisterTsfDll" Condition="REMOVE AND NOT UPGRADINGPRODUCTCODE"/>
       <Custom Action="UnregisterTsfDll" Before="RemoveFiles" Condition="REMOVE"/>
+      <Custom Action="override $(var.CloseAppsCA)" Before="DisableTIP"/>
       <RegisterFonts Sequence="5300"/>
       <UnregisterFonts Sequence="3400"/>
     </InstallExecuteSequence>
@@ -238,6 +287,21 @@
 
     <WixVariable Id="WixUILicenseRtf" Value="License.rtf"/>
 
+    <!-- WixUI_InstallDir already authors BOTH files-in-use dialogs: the
+         classic FilesInUse and the Restart Manager MsiRMFilesInUse (the
+         DialogRef is in the v6.0.2 UI wixlib; the built MSI's Dialog table
+         proves it). MSIRESTARTMANAGERCONTROL is deliberately NOT set: its
+         default already makes Windows Installer use the Restart Manager
+         (Microsoft documents only "Disable"/"DisableShutdown" as overrides,
+         both of which force the classic dialog back). RM closes and restarts
+         third-party holders (Explorer, browsers) gracefully; the classic
+         dialog stays the fallback Windows Installer itself picks when any RM
+         call fails - e.g. a holder RM cannot shut down.
+
+         Reboot semantics: nothing here schedules a reboot (no ScheduleReboot
+         / ForceReboot, no REBOOT=Force) - an install that cannot free a file
+         ends with 3010 (reboot required), which is a SUCCESS exit code, and
+         the user decides when to reboot. Do not "fix" that by forcing one. -->
     <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER"/>
 
     <Feature Id="Complete"
