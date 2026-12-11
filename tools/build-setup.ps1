@@ -149,7 +149,7 @@ if ($Arch -eq 'arm64') {
 }
 
 if ($Version -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') {
-  Write-Host "NOTE: version '$Version' is a pre-release (WIX1148 above is expected for those). The installer orders builds by the x.y.z part only (#212): a later pre-release of the SAME x.y.z - 0.0.1-alpha.1 to 0.0.1-beta.1, or to 0.0.1 - is not seen as newer. Give a release that must upgrade an installed pre-release its own x.y.z (0.0.2-alpha.1), or uninstall first."
+  Write-Host "NOTE: version '$Version' is a pre-release (WIX1148 above is expected for those). The MSI ProductVersion is the shared base x.y.z, and MajorUpgrade AllowSameVersionUpgrades replaces an installed build of the same base - but the Burn BUNDLE orders by x.y.z only (#212) and does not treat a same-version bundle as an upgrade, so uninstall the old pre-release first (or give the release its own x.y.z)."
 }
 
 Get-Item (Join-Path $repo "target\release\AvroKeyboardSetup-$Version$suffix.exe") | Format-Table Name, LastWriteTimeUtc, Length

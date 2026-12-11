@@ -15,10 +15,16 @@ name: release
 #                             BASE X.Y.Z (ProductVersion cannot hold a
 #                             suffix); the ASSET is named after the full tag
 #                             (AvroKeyboard-X.Y.Z-rc.N.msi).
-#   push tag vX.Y.Z-label.N -> same prerelease path. #212 scheme: the BASE
-#                             counts up per pre-release (v0.0.1-alpha.1,
-#                             v0.0.1-beta.1, then v0.0.1), so the installer
-#                             can tell builds apart. The older -label-N
+#   push tag vX.Y.Z-label.N -> same prerelease path. #212 scheme: the LABEL
+#                             counts within one base (v0.0.1-alpha.1 ->
+#                             v0.0.1-beta.1 -> v0.0.1). Every pre-release of
+#                             one base carries the SAME MSI ProductVersion
+#                             X.Y.Z, so MSI cannot order them: MajorUpgrade
+#                             AllowSameVersionUpgrades (main.wxs) makes any
+#                             same-base build a major upgrade of the installed
+#                             one - including, by MSI's version rules, an
+#                             older pre-release over a newer. The ASSET name
+#                             is what tells builds apart. The older -label-N
 #                             (v0.0.0-alpha-1) and legacy -rc.N stay accepted
 #                             for tags cut before that.
 #   workflow_dispatch      -> build-only REHEARSAL (MDM's pattern): tests +

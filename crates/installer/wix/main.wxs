@@ -14,11 +14,13 @@
   license texts, and the WinUI settings app (NativeAOT native exe,
   harvested into ConfigAppComponents).
 -->
-<!-- Product version; build-msi.ps1 always passes -d Version=<workspace version>
-     (parsed from the root Cargo.toml) — this fallback exists only for bare
-     `wix build` runs and must be bumped with the workspace. -->
+<!-- Product version; build-msi.ps1 always passes -d Version=<the workspace
+     version's numeric X.Y.Z base> (parsed from the root Cargo.toml, suffix
+     stripped: MSI ProductVersion cannot hold a pre-release label) - this
+     fallback exists only for bare `wix build` runs and must be bumped with
+     the workspace. -->
 <?ifndef Version ?>
-<?define Version = "0.0.1-alpha.4" ?>
+<?define Version = "0.0.1" ?>
 <?endif?>
 <!-- Data payload dir (relative to this wxs). Override with
      -d DataDir=<absolute staged copy> for LOCAL builds only: every TSF host
@@ -65,7 +67,36 @@
            UpgradeCode="15C15F08-0128-4527-87EB-6BBD27BB758F"
            Scope="perMachine">
 
-    <MajorUpgrade Schedule="afterInstallValidate" DowngradeErrorMessage="A newer version of Avro Keyboard for Windows is already installed."/>
+    <!-- MajorUpgrade: stable X.Y.Z upgrades are ordered by ProductVersion.
+         AllowSameVersionUpgrades is REQUIRED because a pre-release shares
+         its base ProductVersion with every sibling (0.0.1-alpha.4 and
+         -alpha.5 are both MSI 0.0.1): without it MSI sees "same version,
+         different ProductCode" and treats them as TWO products - the new
+         pre-release installs beside the old one, leaving a stale ARP entry
+         and stale files. WiX maps the attribute to
+         msidbUpgradeAttributesVersionMaxInclusive, so an equal-version
+         product is detected as a major upgrade and RemoveExistingProducts
+         replaces it.
+         Trade-off (WiX docs): MSI ignores the fourth version field, so with
+         this on an OLDER pre-release of the same X.Y.Z also "upgrades" the
+         newer one - DowngradeErrorMessage no longer blocks a same-base
+         downgrade, and that includes stable <-> pre-release (an installed
+         stable 0.0.1 is silently replaced by 0.0.1-alpha.N and vice versa;
+         ARP shows 0.0.1 for every build, so warn in the release notes).
+         A cross-base downgrade (e.g. 0.0.2 -> 0.0.1) is still
+         blocked. Same-base ordering is not expressible in ProductVersion;
+         the full tag version lives in the shipped PE resources only.
+         Migration note: pre-releases installed from an OLD local build
+         (built before build-msi.ps1 passed the base) carry a labeled
+         ProductVersion like 0.0.1-alpha.4, which MSI orders ABOVE 0.0.1 -
+         uninstall those first; this package cannot upgrade them.
+         Schedule: afterInstallInitialize keeps RemoveExistingProducts
+         INSIDE the install transaction, so a failed new install rolls the
+         old product back (afterInstallValidate is documented as leaving the
+         machine with neither version on failure). -->
+    <MajorUpgrade Schedule="afterInstallInitialize"
+                 AllowSameVersionUpgrades="yes"
+                 DowngradeErrorMessage="A newer version of Avro Keyboard for Windows is already installed."/>
 
     <MediaTemplate EmbedCab="yes" CompressionLevel="high"/>
 
