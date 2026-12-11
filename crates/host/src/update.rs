@@ -233,11 +233,14 @@ mod tests {
         assert!(is_newer("0.0.1-alpha.1", "0.0.0-alpha-1"));
     }
 
-    /// The updater's real comparison: the installed side is the FULL build
-    /// version (HOST_VERSION), the remote side is a release tag. A
-    /// prerelease install must be offered both a newer prerelease AND the
-    /// stable release of its own base; a stable install must not be
-    /// re-offered its own release, and an older base is never "newer".
+    /// The updater's comparison: the installed side is the FULL build
+    /// version (HOST_VERSION), the remote side is a release tag. Note the
+    /// fetch uses releases/latest, which never returns a prerelease - so in
+    /// production only prerelease -> stable (and cross-base) is reachable;
+    /// the prerelease -> prerelease cases pin the ordering anyway. A
+    /// prerelease install must be offered the stable release of its own
+    /// base; a stable install must not be re-offered its own release, and
+    /// an older base is never "newer".
     #[test]
     fn updater_full_build_version_orders_against_release_tags() {
         // Installed alpha.4, latest alpha.5 -> newer.

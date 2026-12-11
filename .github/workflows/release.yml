@@ -234,6 +234,28 @@ jobs:
           AVRO_FULL_VERSION: ${{ steps.ver.outputs.asset_version }}
         run: cargo build --release ${{ matrix.arch == 'arm64' && '--target aarch64-pc-windows-msvc' || '' }} -p avro-keyboard -p avro-keyboard-host -p parser-capi
 
+      # Assert the full version really landed in the host binary: the
+      # round-trip checks the PE (base) only, so a lost AVRO_FULL_VERSION
+      # would silently ship the updater bug it exists to fix (only a
+      # prerelease install distinguishes the two strings).
+      - name: Assert full version embedded in the host
+        if: contains(github.ref, '-') || inputs.tag != ''
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = 'target/${{ matrix.arch == 'arm64' && 'aarch64-pc-windows-msvc/' || '' }}release/AvroKeyboardHost.exe'
+          $bytes = [System.IO.File]::ReadAllBytes($exe)
+          $needle = [System.Text.Encoding]::ASCII.GetBytes('${{ steps.ver.outputs.asset_version }}')
+          $found = $false
+          for ($i = 0; $i -le $bytes.Length - $needle.Length -and -not $found; $i++) {
+            $found = $true
+            for ($j = 0; $j -lt $needle.Length; $j++) {
+              if ($bytes[$i + $j] -ne $needle[$j]) { $found = $false; break }
+            }
+          }
+          if (-not $found) { throw "asset version ${{ steps.ver.outputs.asset_version }} not embedded in $exe - AVRO_FULL_VERSION lost" }
+          Write-Host "ok: ${{ steps.ver.outputs.asset_version }} embedded in $exe"
+
       # #134: the config app is the third shipped PE. Publish it with the
       # FULL tag version (asset_version) - the MSI ProductVersion stays the
       # base - then harvest its file list into the MSI fragment (the local
