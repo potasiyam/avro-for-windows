@@ -1,3 +1,5 @@
+using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading;
 using Microsoft.Win32;
 
@@ -19,13 +21,25 @@ public static class HostStatus
     /// leave a stale version on screen.
     public const string HostMutexName = @"Local\AvroKeyboardConfig.SingleInstance";
 
+    const uint Synchronize = 0x00100000;
+
+    [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true, CharSet = CharSet.Unicode)]
+    static extern IntPtr OpenMutexW(uint desiredAccess, bool inheritHandle, string name);
+
+    [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+    static extern bool CloseHandle(IntPtr handle);
+
     /// Pure display rule: the published full version while the host runs,
-    /// else the PE base plus the localized "(base)" suffix. Unit-tested.
+    /// else the PE base. The " (base)" suffix is only honest when the base
+    /// actually parses as a version - a missing install reads "not
+    /// installed", never "not installed (base)". Unit-tested.
     public static string HostVersionText(
         string? published, string baseVersion, bool hostRunning, string baseSuffix) =>
         hostRunning && !string.IsNullOrWhiteSpace(published)
             ? published!
-            : baseVersion + baseSuffix;
+            : Version.TryParse(baseVersion, out _)
+                ? baseVersion + baseSuffix
+                : baseVersion;
 
     /// The host's published full version, or null when absent/unreadable.
     public static string? PublishedHostVersion()
@@ -41,19 +55,29 @@ public static class HostStatus
         }
     }
 
-    /// Is the tray host alive (holding its single-instance mutex)?
-    public static bool HostRunning()
+    /// Is the tray host alive (holding its single-instance mutex)? `name` is
+    /// injectable so tests can hold a test-named mutex as the trust signal
+    /// instead of depending on a real host.
+    ///
+    /// Opens with SYNCHRONIZE only: a lower-integrity settings app may lack
+    /// MUTEX_MODIFY_STATE against an elevated host, and demanding more than
+    /// the liveness probe needs would wrongly report the host as stopped.
+    public static bool HostRunning(string name = HostMutexName)
     {
         try
         {
-            using var mutex = Mutex.OpenExisting(HostMutexName);
-            return true;
+            IntPtr handle = OpenMutexW(Synchronize, false, name);
+            if (handle == IntPtr.Zero) return false;
+            try
+            {
+                return true;
+            }
+            finally
+            {
+                CloseHandle(handle);
+            }
         }
-        catch (WaitHandleCannotBeOpenedException)
-        {
-            return false;
-        }
-        catch (UnauthorizedAccessException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or WaitHandleCannotBeOpenedException)
         {
             return false;
         }

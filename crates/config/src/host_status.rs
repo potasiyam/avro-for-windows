@@ -19,9 +19,27 @@ pub const KEY_HOST_VERSION: &str = "HostVersion";
 /// to the X.Y.Z base for the PE/MSI; without that variable (local builds)
 /// the workspace version is already the full pre-release version.
 pub const FULL_VERSION: &str = match option_env!("AVRO_FULL_VERSION") {
-    Some(v) => v,
-    None => env!("CARGO_PKG_VERSION"),
+    // An empty/whitespace variable (a compose/CI default) must not publish
+    // a blank About row - treat it like an unset one (same filter as the
+    // host build.rs). `str::trim` is not const, hence the byte check.
+    Some(v) if non_blank(v) => v,
+    _ => env!("CARGO_PKG_VERSION"),
 };
+
+/// Is there at least one non-whitespace byte? `const` twin of
+/// `!v.trim().is_empty()` for the const initializer above.
+const fn non_blank(v: &str) -> bool {
+    let bytes = v.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b' ' | b'\t' | b'\n' | b'\r' => {}
+            _ => return true,
+        }
+        i += 1;
+    }
+    false
+}
 
 /// Publish the running host's full version for the settings About page.
 /// Called wherever the host re-publishes its badge hwnd (startup, settings

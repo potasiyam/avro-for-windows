@@ -36,7 +36,74 @@ public class HostStatusTests
     [Fact]
     public void Not_installed_base_is_preserved_verbatim()
     {
-        Assert.Equal("not installed (base)",
+        // "not installed (base)" is nonsense: the suffix only labels a real
+        // version.
+        Assert.Equal("not installed",
             HostStatus.HostVersionText(null, "not installed", hostRunning: false, Suffix));
+    }
+
+    [Fact]
+    public void Unknown_base_is_preserved_verbatim()
+    {
+        Assert.Equal("unknown",
+            HostStatus.HostVersionText(null, "unknown", hostRunning: false, Suffix));
+    }
+
+    [Fact]
+    public void Trust_rule_follows_the_mutex_lifetime()
+    {
+        // Hold a TEST-named mutex as the trust signal: HostRunning is
+        // injectable so this never depends on a real host.
+        string name = TestMutexName();
+        using (var held = new Mutex(false, name))
+        {
+            Assert.True(HostStatus.HostRunning(name), "held mutex must read as running");
+        }
+        Assert.False(HostStatus.HostRunning(name), "released mutex must read as stopped");
+    }
+
+    [Fact]
+    public void Stale_published_value_is_ignored_when_the_mutex_is_absent()
+    {
+        // A host killed without Exit leaves HostVersion behind; the liveness
+        // gate must win over the value.
+        string name = TestMutexName();
+        Assert.False(HostStatus.HostRunning(name));
+        Assert.Equal("0.0.1 (base)",
+            HostStatus.HostVersionText("0.0.1-alpha.5", "0.0.1", HostStatus.HostRunning(name), Suffix));
+    }
+
+    /// Cross-language parity pin: the C# mirrors of the Rust constants must
+    /// stay byte-equal, or a rename silently degrades About to "(base)".
+    [Fact]
+    public void Constants_match_their_Rust_twins()
+    {
+        string root = RepoRoot();
+        string hostStatus = File.ReadAllText(Path.Combine(root, "crates", "config", "src", "host_status.rs"));
+        string single = File.ReadAllText(Path.Combine(root, "crates", "config", "src", "single.rs"));
+        Assert.Equal(RustStrConst(hostStatus, "KEY_HOST_VERSION"), HostStatus.KeyHostVersion);
+        Assert.Equal(RustStrConst(single, "MUTEX_NAME"), HostStatus.HostMutexName);
+    }
+
+    static string TestMutexName() =>
+        $@"Local\AvroKeyboardConfig.HostStatusTest.{Guid.NewGuid():N}";
+
+    /// Repo root: walk up from the test binary to the folder holding Cargo.toml.
+    static string RepoRoot()
+    {
+        for (var d = new DirectoryInfo(AppContext.BaseDirectory); d is not null; d = d.Parent)
+            if (File.Exists(Path.Combine(d.FullName, "Cargo.toml")))
+                return d.FullName;
+        throw new InvalidOperationException("repo root (Cargo.toml) not found above the test binary");
+    }
+
+    /// The value of `pub const NAME: &str = "...";` with Rust's `\\`/`\"`
+    /// escapes resolved.
+    static string RustStrConst(string source, string name)
+    {
+        var m = System.Text.RegularExpressions.Regex.Match(
+            source, $@"pub const {name}: &str = ""((?:[^""\\]|\\.)*)"";");
+        Assert.True(m.Success, $"missing Rust const {name}");
+        return m.Groups[1].Value.Replace(@"\\", @"\").Replace(@"\""", "\"");
     }
 }

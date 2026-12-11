@@ -27,6 +27,9 @@ public sealed partial class AboutPage : Page
         InitializeComponent();
         Apply();
         ApplyStrings();
+        // Liveness/version is a snapshot, so refresh it when the page is
+        // actually shown instead of pretending every render re-probes.
+        Loaded += (_, _) => RenderHostVersion();
         Strings.LangChanged += () => DispatcherQueue.TryEnqueue(ApplyStrings);
     }
 
@@ -71,14 +74,20 @@ public sealed partial class AboutPage : Page
 
     /// Host row (#6 follow-up): the running host's full build version
     /// (published to the shared registry key) when the host is alive, else
-    /// the PE base labelled honestly. Re-probed on every render so a host
-    /// started/stopped while the page is open is not stale.
-    void RenderHostVersion() =>
+    /// the PE base labelled honestly. Rendered by Apply/ApplyStrings and
+    /// refreshed on Loaded - a host started/stopped while the page stays
+    /// open is picked up the next time the page is shown.
+    void RenderHostVersion()
+    {
+        // Liveness BEFORE the value read: checking afterwards could trust a
+        // version published in the window between the read and the check.
+        bool running = HostStatus.HostRunning();
         HostVersionValue.Text = HostStatus.HostVersionText(
             HostStatus.PublishedHostVersion(),
             _hostBase,
-            HostStatus.HostRunning(),
+            running,
             Strings.S("about_version_base_suffix"));
+    }
 
     void RefreshLastCheck() => LastCheckValue.Text = Strings.S("about_last_check") + UpdateState.LastCheckText();
 
