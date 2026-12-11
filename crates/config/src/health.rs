@@ -103,7 +103,7 @@ pub enum Repair {
 const CLSID: &str = "{48e0917f-240b-4786-b6df-9c20736e73e8}";
 
 /// Probe every layer, in install order. Cheap (a handful of registry reads
-/// + file stats); called at launch and on explicit re-runs only. Row names
+/// plus file stats); called at launch and on explicit re-runs only. Row names
 /// and details render in the chosen UI language (paths and command text
 /// stay as-is).
 pub fn probe(lang: Lang) -> Vec<Row> {
@@ -121,9 +121,7 @@ pub fn probe(lang: Lang) -> Vec<Row> {
 /// The registered DLL path (HKLM CLSID InprocServer32 default value).
 pub fn tip_dll_path() -> Option<std::path::PathBuf> {
     let key = LOCAL_MACHINE
-        .open(&format!(
-            "SOFTWARE\\Classes\\CLSID\\{CLSID}\\InprocServer32"
-        ))
+        .open(format!("SOFTWARE\\Classes\\CLSID\\{CLSID}\\InprocServer32"))
         .ok()?;
     let value = key.get_string("").ok()?;
     Some(std::path::PathBuf::from(value))
@@ -244,6 +242,41 @@ fn dictionary_candidates(base: &std::path::Path) -> Vec<std::path::PathBuf> {
     [installed, dev].into_iter().flatten().collect()
 }
 
+fn user_dict_row(x: &Text, lang: Lang) -> Row {
+    let path = crate::user_dict::user_dict_path();
+    if !path.exists() {
+        return Row {
+            name: x.user_dict,
+            ok: true,
+            detail: x.ud_none.to_string(),
+            repair: Repair::None,
+        };
+    }
+    match std::fs::read_to_string(&path) {
+        Ok(content) => Row {
+            name: x.user_dict,
+            ok: true,
+            detail: format!(
+                "{}, {}{}",
+                path.display(),
+                lang.digits(
+                    &crate::user_dict::UserDict::parse(&content)
+                        .len()
+                        .to_string()
+                ),
+                x.ud_entries_suffix
+            ),
+            repair: Repair::None,
+        },
+        Err(e) => Row {
+            name: x.user_dict,
+            ok: false,
+            detail: format!("{} {}: {e}", path.display(), x.ud_unreadable),
+            repair: Repair::None,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,40 +310,5 @@ mod tests {
         assert!(en
             .iter()
             .all(|r| r.name.is_ascii() || r.name == "Active input"));
-    }
-}
-
-fn user_dict_row(x: &Text, lang: Lang) -> Row {
-    let path = crate::user_dict::user_dict_path();
-    if !path.exists() {
-        return Row {
-            name: x.user_dict,
-            ok: true,
-            detail: x.ud_none.to_string(),
-            repair: Repair::None,
-        };
-    }
-    match std::fs::read_to_string(&path) {
-        Ok(content) => Row {
-            name: x.user_dict,
-            ok: true,
-            detail: format!(
-                "{}, {}{}",
-                path.display(),
-                lang.digits(
-                    &crate::user_dict::UserDict::parse(&content)
-                        .len()
-                        .to_string()
-                ),
-                x.ud_entries_suffix
-            ),
-            repair: Repair::None,
-        },
-        Err(e) => Row {
-            name: x.user_dict,
-            ok: false,
-            detail: format!("{} {}: {e}", path.display(), x.ud_unreadable),
-            repair: Repair::None,
-        },
     }
 }

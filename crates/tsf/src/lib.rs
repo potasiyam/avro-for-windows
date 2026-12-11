@@ -3,6 +3,10 @@
 //! Registered with `regsvr32 AvroKeyboard.dll` via DllRegisterServer. No UI
 //! lives here (the DLL is loaded into every app); see crates/config.
 
+// The lib target is named `AvroKeyboard` on purpose: the cdylib ships as
+// AvroKeyboard.dll, the filename TIP registration points at.
+#![allow(non_snake_case)]
+
 mod active;
 mod badge;
 mod candidate_window;

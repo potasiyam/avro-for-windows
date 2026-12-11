@@ -183,7 +183,7 @@ fn install_layout_or_tip_ex(payload: &str, dw_flags: u32) -> Option<bool> {
     type InstallLayoutOrTipFn = unsafe extern "system" fn(*const u16, u32) -> i32;
     // SAFETY: LoadLibraryA/GetProcAddress on the system input.dll; the transmuted signature matches the documented InstallLayoutOrTip export; the payload string outlives the call and failures map to None.
     unsafe {
-        let lib = LoadLibraryA(PCSTR(b"input.dll\0".as_ptr())).ok()?;
+        let lib = LoadLibraryA(PCSTR(c"input.dll".as_ptr().cast())).ok()?;
         let proc = GetProcAddress(lib, PCSTR(NAME.as_ptr()));
         let install: InstallLayoutOrTipFn = std::mem::transmute(proc?);
         let wide: Vec<u16> = payload.encode_utf16().chain(std::iter::once(0)).collect();
@@ -295,7 +295,7 @@ mod tests {
             let key = CURRENT_USER
                 .create(format!("{base}\\bn-IN"))
                 .expect("create stale bn-IN key");
-            key.set_u32(&bangla_tip_string("bn-IN"), 1).unwrap();
+            key.set_u32(bangla_tip_string("bn-IN"), 1).unwrap();
             if let Ok(langs_key) = CURRENT_USER.create(base) {
                 let mut langs = langs_key.get_multi_string("Languages").unwrap_or_default();
                 if !langs.iter().any(|l| l == "bn-IN") {

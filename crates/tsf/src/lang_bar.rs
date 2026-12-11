@@ -332,11 +332,10 @@ impl ITfSource_Impl for LangBarButton_Impl {
         if self.sink.borrow().is_some() {
             return Err(E_INVALIDARG.into()); // single sink, already taken
         }
-        let unk = punk.cloned().ok_or_else(|| E_INVALIDARG.into());
-        let unk: windows::core::IUnknown = match unk {
-            Ok(u) => u,
-            Err(e) => return Err(e),
-        };
+        let unk = punk
+            .cloned()
+            .ok_or_else(|| windows::core::Error::from(E_INVALIDARG));
+        let unk: windows::core::IUnknown = unk?;
         let sink: ITfLangBarItemSink = unk.cast()?;
         *self.sink.borrow_mut() = Some(sink);
         Ok(SINK_COOKIE)

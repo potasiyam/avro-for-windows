@@ -82,8 +82,8 @@ fn classic_battery_words_classic_vs_smartrank() {
     let mut reordered: Vec<String> = Vec::new();
 
     println!(
-        "{:<12} {:<14} {:<14} {}",
-        "WORD", "classic commit", "smart commit", "note"
+        "{:<12} {:<14} {:<14} note",
+        "WORD", "classic commit", "smart commit"
     );
     for (word, expected) in &cases {
         let c_out = type_word(&mut classic, word);

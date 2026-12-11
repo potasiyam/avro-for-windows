@@ -108,9 +108,6 @@ const UPDATE_TIMER_ID: usize = 1;
 
 /// Version stamped into this exe at build time (the workspace version).
 const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
-/// Idle wait cadence, currently unused (the badge moved to the WinEvent
-/// hook and the armed wait is INFINITE) — kept for future wait-set tuning.
-const IDLE_WAIT_MS: u32 = 500;
 /// Release-gate cadence while a fired press awaits its physical release.
 const DISARMED_WAIT_MS: u32 = 30;
 /// Left-click debounce floor; the actual window is the SYSTEM double-click
@@ -258,7 +255,7 @@ unsafe fn icon_from_rgba(rgba: &[u8], side: u32) -> Option<HICON> {
         bgra.push(((r * a + 127) / 255) as u8);
         bgra.push(a as u8);
     }
-    let mut bi = windows::Win32::Graphics::Gdi::BITMAPINFO {
+    let bi = windows::Win32::Graphics::Gdi::BITMAPINFO {
         bmiHeader: windows::Win32::Graphics::Gdi::BITMAPINFOHEADER {
             biSize: std::mem::size_of::<windows::Win32::Graphics::Gdi::BITMAPINFOHEADER>() as u32,
             biWidth: side as i32,
@@ -407,9 +404,7 @@ impl Host {
     /// until the next fg-hook wake corrects it. `None` = foreground
     /// unreadable (caller logs "badge unchanged").
     fn host_bangla(&self, fg: Option<(u32, u16, u32)>) -> Option<bool> {
-        let Some((fg_tid, langid, fg_pid)) = fg else {
-            return None;
-        };
+        let (fg_tid, langid, fg_pid) = fg?;
         Some(badge_truth(&self.active_tids, fg_tid, langid, fg_pid))
     }
 
@@ -723,8 +718,10 @@ impl Host {
         let mut cmd = wide(&settings.as_os_str().to_string_lossy());
         // SAFETY: CreateProcessW with local STARTUPINFOW/PROCESSINFORMATION and a wide command string owned for the call.
         unsafe {
-            let mut si = windows::Win32::System::Threading::STARTUPINFOW::default();
-            si.cb = std::mem::size_of::<windows::Win32::System::Threading::STARTUPINFOW>() as u32;
+            let si = windows::Win32::System::Threading::STARTUPINFOW {
+                cb: std::mem::size_of::<windows::Win32::System::Threading::STARTUPINFOW>() as u32,
+                ..Default::default()
+            };
             let mut pi = windows::Win32::System::Threading::PROCESS_INFORMATION::default();
             let _ = windows::Win32::System::Threading::CreateProcessW(
                 PCWSTR(cmd.as_mut_ptr()),
@@ -822,7 +819,7 @@ impl Host {
         // SAFETY: Shell_NotifyIconW with our own NOTIFYICONDATA (written by this object at NIM_ADD); handle values only.
         unsafe {
             if self.tray_added {
-                Shell_NotifyIconW(NIM_DELETE, &self.nid);
+                let _ = Shell_NotifyIconW(NIM_DELETE, &self.nid);
                 self.tray_added = false;
             }
             let _ = UnregisterHotKey(Some(self.hwnd), HOTKEY_ID);
@@ -923,13 +920,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 // closes on outside click.
                 // SAFETY: Win32 call with local in/out buffers and handles owned by this window/object; failures checked or explicitly ignored by design.
                 unsafe {
-                    SetForegroundWindow(hwnd);
+                    let _ = SetForegroundWindow(hwnd);
                 }
                 // SAFETY: Win32 call with local in/out buffers and handles owned by this window/object; failures checked or explicitly ignored by design.
                 let chosen = with_host(|h| unsafe { h.popup_menu(hwnd) }).unwrap_or(0);
                 // SAFETY: Win32 call with local in/out buffers and handles owned by this window/object; failures checked or explicitly ignored by design.
                 unsafe {
-                    PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+                    let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
                 }
                 with_host(|h| match chosen {
                     MENU_TOGGLE => h.toggle(),
@@ -1007,7 +1004,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             // tray Exit) all land here — settings windows get closed first.
             with_host(|h| h.exit());
             // SAFETY: Win32 call with local in/out buffers and handles owned by this window/object; failures checked or explicitly ignored by design.
-            unsafe { DestroyWindow(hwnd) };
+            let _ = unsafe { DestroyWindow(hwnd) };
             LRESULT(0)
         }
         WM_DESTROY => {
@@ -1173,13 +1170,13 @@ impl Host {
             probe("host: popup menu creation failed — click ignored");
             return 0;
         };
-        AppendMenuW(
+        let _ = AppendMenuW(
             menu,
             MENU_ITEM_FLAGS(0),
             MENU_TOGGLE as usize,
             PCWSTR(wide("Toggle Avro (অ/A)").as_ptr()),
         );
-        AppendMenuW(
+        let _ = AppendMenuW(
             menu,
             MENU_ITEM_FLAGS(0),
             MENU_SETTINGS as usize,
@@ -1204,13 +1201,13 @@ impl Host {
             MENU_TOUCH_KEYBOARD as usize,
             PCWSTR(wide("Touch keyboard").as_ptr()),
         );
-        AppendMenuW(
+        let _ = AppendMenuW(
             menu,
             MENU_ITEM_FLAGS(0),
             MENU_ABOUT as usize,
             PCWSTR(wide("About").as_ptr()),
         );
-        AppendMenuW(
+        let _ = AppendMenuW(
             menu,
             MENU_ITEM_FLAGS(0),
             MENU_EXIT as usize,
@@ -1230,7 +1227,7 @@ impl Host {
             None,
         )
         .0 as u32;
-        DestroyMenu(menu);
+        let _ = DestroyMenu(menu);
         chosen
     }
 }
@@ -1397,18 +1394,16 @@ fn main() {
         // TIP DLLs wake the badge by posting here; AppContainer posts are
         // UIPI-dropped unless the window allows the message.
         // SAFETY: Win32 call with local in/out buffers and handles owned by this window/object; failures checked or explicitly ignored by design.
-        unsafe {
-            if let Err(e) = ChangeWindowMessageFilterEx(hwnd, WM_APP_BADGE, MSGFLT_ALLOW, None) {
-                probe(&format!(
-                    "host badge: ChangeWindowMessageFilterEx failed: {e}"
-                ));
-            }
-            // The settings app posts WM_APP_UPDATE_CHECK cross-process.
-            if ChangeWindowMessageFilterEx(hwnd, badge::WM_APP_UPDATE_CHECK, MSGFLT_ALLOW, None)
-                .is_err()
-            {
-                probe("host update: message filter setup failed");
-            }
+        if let Err(e) = ChangeWindowMessageFilterEx(hwnd, WM_APP_BADGE, MSGFLT_ALLOW, None) {
+            probe(&format!(
+                "host badge: ChangeWindowMessageFilterEx failed: {e}"
+            ));
+        }
+        // The settings app posts WM_APP_UPDATE_CHECK cross-process.
+        if ChangeWindowMessageFilterEx(hwnd, badge::WM_APP_UPDATE_CHECK, MSGFLT_ALLOW, None)
+            .is_err()
+        {
+            probe("host update: message filter setup failed");
         }
         badge::publish_badge_hwnd(hwnd.0 as usize);
         // Session attach/unlock (RDP, fast user switching) re-publishes via
@@ -1431,7 +1426,7 @@ fn main() {
         if let Some(icon) = icon_from_rgba(rgba, s) {
             nid.hIcon = icon;
         }
-        let tray_added = Shell_NotifyIconW(NIM_ADD, &mut nid).as_bool();
+        let tray_added = Shell_NotifyIconW(NIM_ADD, &nid).as_bool();
         if !tray_added {
             probe("host: tray icon could not be created — running headless");
         }
@@ -1542,7 +1537,7 @@ fn main() {
                     // Second-launch show signal → reveal settings: signal
                     // the RUNNING config app if there is one (#65), spawn
                     // one only when there is not.
-                    let _ = single::reset_show_event();
+                    single::reset_show_event();
                     with_host(|h| h.show_settings());
                 }
                 WaitBranch::Pump => {
@@ -1621,6 +1616,7 @@ fn find_settings_exe() -> Option<std::path::PathBuf> {
 ///      `INSTALLFOLDER`, not `config\`), so an upgrade from that build still
 ///      resolves. Stale sibling relics beside a dev-tree host also match this
 ///      path, which is why it stays last (#156).
+///
 /// The walk stops at the first checkout root it reaches, so a host built in a
 /// worktree never picks up another checkout's settings app; reaching the
 /// filesystem root ends the walk WITHOUT aborting the remaining checks. Order

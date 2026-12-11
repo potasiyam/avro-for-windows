@@ -108,21 +108,6 @@ pub fn parse_mods(s: &str) -> Option<u32> {
     Some(v & 0xF)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rearm_requires_key_release() {
-        // Armed stays armed (arming is only consulted after a fire).
-        assert!(rearm_step(true, true));
-        assert!(rearm_step(true, false));
-        // Disarmed: only a physical release re-arms.
-        assert!(!rearm_step(false, true), "still held -> stay disarmed");
-        assert!(rearm_step(false, false), "released -> re-arm");
-    }
-}
-
 /// `RegisterHotKey` takes `MOD_*` masks; `ModeSwitchMods` persists a
 /// `TF_MOD_*` mask (ALT=1, CONTROL=2, SHIFT=4, WIN=8) which shares the same
 /// bit values, so the stored mask passes straight through.
@@ -218,5 +203,20 @@ fn worker(vk: u32, mods: u32, rx: Receiver<HotkeyCmd>, status: Sender<HotkeyStat
         }
 
         std::thread::sleep(POLL_MS);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rearm_requires_key_release() {
+        // Armed stays armed (arming is only consulted after a fire).
+        assert!(rearm_step(true, true));
+        assert!(rearm_step(true, false));
+        // Disarmed: only a physical release re-arms.
+        assert!(!rearm_step(false, true), "still held -> stay disarmed");
+        assert!(rearm_step(false, false), "released -> re-arm");
     }
 }
