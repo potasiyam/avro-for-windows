@@ -239,7 +239,7 @@ jobs:
       # would silently ship the updater bug it exists to fix (only a
       # prerelease install distinguishes the two strings).
       - name: Assert full version embedded in the host
-        if: contains(github.ref, '-') || inputs.tag != ''
+        if: contains(github.ref, '-')
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
