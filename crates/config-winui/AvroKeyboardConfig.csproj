@@ -27,7 +27,20 @@
     <UseWinUI>true</UseWinUI>
     <EnableMsixTooling>true</EnableMsixTooling>
     <WindowsPackageType>None</WindowsPackageType>
+    <!-- Runtime auto-repair: the package's bootstrap module initializer would
+         show Microsoft's Yes/No "install the Windows App SDK?" dialog (and
+         Environment.Exit on No), so it is off. Program.cs probes the runtime
+         itself and offers the pinned, hash-verified repair instead. The
+         version info stays compiled in for that probe's minVersion. -->
+    <WindowsAppSdkBootstrapInitialize>false</WindowsAppSdkBootstrapInitialize>
+    <WindowsAppSdkIncludeVersionInfo>true</WindowsAppSdkIncludeVersionInfo>
+    <!-- Program.cs replaces the XAML-generated Main (App.g.i.cs). -->
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <!-- Dev builds carry the runtime beside the exe; the shipped MSI does not
+         (build-msi.ps1 publishes with -p:WindowsAppSDKSelfContained=false), so
+         the bootstrap probe compiles only into the shipped shape. -->
+    <DefineConstants Condition="'$(WindowsAppSDKSelfContained)' == 'true'">$(DefineConstants);WINAPPSDK_SELF_CONTAINED</DefineConstants>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
     <!-- NativeAOT spike (feat/winui-aot-spike, docs/research-winui-aot.md):
