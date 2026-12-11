@@ -8,6 +8,7 @@
 //!      titles, CC-BY-SA — see data/README.md § junk-nomination);
 //!   3. boundary-aware split validation: does some standalone vowel open a
 //!      compound's second half with BOTH halves being dictionary rows?
+//!
 //! Signals nominate; only a human convicts. The tool NEVER writes the DB;
 //! the shortlist is scratch output (gitignored), same discipline as the LM
 //! blobs. Deletions/edits happen in a follow-up data PR with per-row
@@ -201,10 +202,10 @@ fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
-            "--db" => db = args.next().unwrap_or_else(|| a.into()).into(),
-            "--lm" => lm = args.next().unwrap_or_else(|| a.into()).into(),
-            "--ref" => ref_args.push(args.next().unwrap_or_else(|| a.into()).into()),
-            "--out" => out = args.next().unwrap_or_else(|| a.into()).into(),
+            "--db" => db = args.next().unwrap_or(a).into(),
+            "--lm" => lm = args.next().unwrap_or(a).into(),
+            "--ref" => ref_args.push(args.next().unwrap_or(a).into()),
+            "--out" => out = args.next().unwrap_or(a).into(),
             other => {
                 eprintln!("unknown arg {other:?}; see the module docs for usage");
                 return ExitCode::FAILURE;

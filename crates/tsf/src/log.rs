@@ -28,7 +28,9 @@ pub fn set_enabled(on: bool) {
     ENABLED.store(on, Ordering::Relaxed);
 }
 
-/// Current opt-in state (visible to tests / diagnostics).
+/// Current opt-in state (test-only: `mod log` is private and nothing in the
+/// release path reads it, so it exists only in test builds).
+#[cfg(test)]
 pub fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
@@ -56,10 +58,7 @@ pub fn log(args: std::fmt::Arguments<'_>) {
 /// truncate-on-open, not rotation — each process keeps the newest window).
 pub(crate) fn open_capped(path: &str) -> std::io::Result<std::fs::File> {
     let opts = OpenOptions::new().create(true).append(true).open(path);
-    let f = match opts {
-        Ok(f) => f,
-        Err(e) => return Err(e),
-    };
+    let f = opts?;
     if f.metadata().map(|m| m.len()).unwrap_or(0) > MAX_LOG_BYTES {
         // Reopen truncating; on failure fall back to the append handle so a
         // full disk / lock fight degrades to an oversized log, never an error.

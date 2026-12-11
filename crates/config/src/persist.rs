@@ -302,73 +302,73 @@ pub fn save(options: &EngineOptions) -> Result<(), StorageError> {
     let key = CURRENT_USER.create(APP_KEY)?;
     let mut first = None;
     record_write(
-        key.set_string("EnableJoNukta", &yes(options.enable_jo_nukta)),
+        key.set_string("EnableJoNukta", yes(options.enable_jo_nukta)),
         &mut first,
     );
     record_write(
-        key.set_string("PipeToDot", &yes(options.pipe_to_dot)),
+        key.set_string("PipeToDot", yes(options.pipe_to_dot)),
         &mut first,
     );
     record_write(
-        key.set_string("PhoneticAutoCorrect", &yes(options.autocorrect)),
+        key.set_string("PhoneticAutoCorrect", yes(options.autocorrect)),
         &mut first,
     );
     record_write(
-        key.set_string("OldStyleReph", &yes(options.old_style_reph)),
+        key.set_string("OldStyleReph", yes(options.old_style_reph)),
         &mut first,
     );
     record_write(
-        key.set_string("VowelFormating", &yes(options.vowel_formating)),
+        key.set_string("VowelFormating", yes(options.vowel_formating)),
         &mut first,
     );
     record_write(
         key.set_string(
             "AutomaticallyFixChandra",
-            &yes(options.automatically_fix_chandra),
+            yes(options.automatically_fix_chandra),
         ),
         &mut first,
     );
     record_write(
-        key.set_string("NumPadBangla", &yes(options.numpad_bangla)),
+        key.set_string("NumPadBangla", yes(options.numpad_bangla)),
         &mut first,
     );
     record_write(
-        key.set_string("FullOldStyleTyping", &yes(options.full_old_style_typing)),
+        key.set_string("FullOldStyleTyping", yes(options.full_old_style_typing)),
         &mut first,
     );
     record_write(
-        key.set_string("ShowPrevWindow", &yes(options.show_prev_window)),
+        key.set_string("ShowPrevWindow", yes(options.show_prev_window)),
         &mut first,
     );
     record_write(
-        key.set_string("TabBrowsing", &yes(options.tab_browsing)),
+        key.set_string("TabBrowsing", yes(options.tab_browsing)),
         &mut first,
     );
     record_write(
-        key.set_string("FollowCaretByDefault", &yes(options.follow_caret)),
+        key.set_string("FollowCaretByDefault", yes(options.follow_caret)),
         &mut first,
     );
     record_write(
-        key.set_string("SaveCandidate", &yes(options.save_candidate)),
+        key.set_string("SaveCandidate", yes(options.save_candidate)),
         &mut first,
     );
     record_write(
-        key.set_string("SmartRank", &yes(options.smart_rank)),
+        key.set_string("SmartRank", yes(options.smart_rank)),
         &mut first,
     );
     // One GUI switch (save_candidate) writes BOTH keys in sync for the DLL
     // readers; the two registry names stay for classic compatibility.
     record_write(
-        key.set_string("RestoreSavedCandidate", &yes(options.save_candidate)),
+        key.set_string("RestoreSavedCandidate", yes(options.save_candidate)),
         &mut first,
     );
-    record_write(key.set_string("Predict", &yes(options.predict)), &mut first);
+    record_write(key.set_string("Predict", yes(options.predict)), &mut first);
     record_write(
-        key.set_string("FuzzyMatch", &yes(options.fuzzy_match)),
+        key.set_string("FuzzyMatch", yes(options.fuzzy_match)),
         &mut first,
     );
     record_write(
-        key.set_string("WordCompletion", &yes(options.word_completion)),
+        key.set_string("WordCompletion", yes(options.word_completion)),
         &mut first,
     );
     record_write(
@@ -433,7 +433,7 @@ pub fn load_latin_preedit() -> bool {
 /// Persist the global preedit presentation. `Ok(())` on success.
 pub fn save_latin_preedit(latin: bool) -> Result<(), StorageError> {
     let key = CURRENT_USER.create(APP_KEY)?;
-    key.set_string(KEY_LATIN_PREEDIT, &yes(latin))?;
+    key.set_string(KEY_LATIN_PREEDIT, yes(latin))?;
     Ok(())
 }
 
@@ -461,7 +461,7 @@ pub fn touch_keyboard_aware_from_getter(raw: Option<&str>) -> bool {
 /// Persist the touch-keyboard presence opt-in. `Ok(())` on success.
 pub fn save_touch_keyboard_aware(on: bool) -> Result<(), StorageError> {
     let key = CURRENT_USER.create(APP_KEY)?;
-    key.set_string(KEY_TOUCH_KEYBOARD_AWARE, &yes(on))?;
+    key.set_string(KEY_TOUCH_KEYBOARD_AWARE, yes(on))?;
     Ok(())
 }
 

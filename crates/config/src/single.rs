@@ -106,7 +106,7 @@ pub fn held_show_event() -> Option<HANDLE> {
                 .unwrap_or(0)
         }
     });
-    (raw != 0).then(|| HANDLE(raw as *mut _))
+    (raw != 0).then_some(HANDLE(raw as *mut _))
 }
 
 /// Create-and-hold the show event (first instance, once per process).

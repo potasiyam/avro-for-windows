@@ -88,9 +88,7 @@ fn parse_tag(tag: &str) -> Option<ParsedTag> {
     if n == 0 {
         return None;
     }
-    let label = s[i..]
-        .trim_start_matches(|c| c == '-' || c == '.' || c == '_')
-        .trim();
+    let label = s[i..].trim_start_matches(['-', '.', '_']).trim();
     Some(ParsedTag {
         numbers,
         label: if label.is_empty() {

@@ -14,6 +14,7 @@
 //!     conservatively; a release summary is display-only, never parsed code;
 //!   * `sha256_asset_name` scans every `"name"` field, which is exactly what
 //!     we want for the assets array but is not a schema-aware asset walk.
+//!
 //! The risk is bounded: all extracted strings go to a version comparison, a
 //! display-only balloon summary, and a URL that is prefix-validated by the
 //! caller before `ShellExecuteW`. No field is ever executed or deserialized

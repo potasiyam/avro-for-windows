@@ -186,8 +186,11 @@ fn into_cstring(s: String) -> *mut c_char {
 
 /// Parse `{"input", "mode", ...}` → `{"output", "candidates", "db"}`.
 /// The caller owns the returned buffer and releases it with `avro_free`.
+///
+/// # Safety
+/// `json` must be null or a valid NUL-terminated C string.
 #[no_mangle]
-pub extern "C" fn avro_parse(json: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn avro_parse(json: *const c_char) -> *mut c_char {
     if json.is_null() {
         return std::ptr::null_mut();
     }
@@ -204,8 +207,11 @@ pub extern "C" fn avro_parse(json: *const c_char) -> *mut c_char {
 }
 
 /// Free a buffer returned by `avro_parse`.
+///
+/// # Safety
+/// `ptr` must be null or a buffer returned by `avro_parse` (and not freed twice).
 #[no_mangle]
-pub extern "C" fn avro_free(ptr: *mut c_char) {
+pub unsafe extern "C" fn avro_free(ptr: *mut c_char) {
     if !ptr.is_null() {
         // SAFETY: the pointer was produced by into_cstring in this module; the API contract assigns ownership of returned buffers to avro_free (freeing a foreign pointer would be UB and is out of contract).
         unsafe { drop(CString::from_raw(ptr)) };

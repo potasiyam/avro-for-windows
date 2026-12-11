@@ -30,10 +30,10 @@ pub fn load_latin_preedit() -> bool {
 }
 
 fn latin_preedit_from_getter(get: impl Fn(&str) -> Option<String>) -> bool {
-    match get(KEY_LATIN_PREEDIT).map(|v| v.trim().to_ascii_uppercase()) {
-        Some(v) if matches!(v.as_str(), "YES" | "TRUE" | "1") => true,
-        _ => false,
-    }
+    matches!(
+        get(KEY_LATIN_PREEDIT).map(|v| v.trim().to_ascii_uppercase()),
+        Some(v) if matches!(v.as_str(), "YES" | "TRUE" | "1")
+    )
 }
 
 /// Opt-in debug logging (release gate #66): `DebugLogging=YES` in the

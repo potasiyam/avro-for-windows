@@ -82,7 +82,7 @@ fn zero_match_gains_fuzzy_rows_when_on() {
     // reachable in the typo's candidate list.
     let intended = e.convert("bhalo");
     assert!(
-        list.iter().any(|c| *c == intended),
+        list.contains(&intended),
         "intended {intended} must appear in {list:?}"
     );
     assert!(list.len() > 2, "fuzzy added rows beyond [t1, english]");

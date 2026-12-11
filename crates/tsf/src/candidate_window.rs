@@ -267,7 +267,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 NotifyWinEvent(
                     EVENT_OBJECT_IME_CHANGE,
                     hwnd,
-                    OBJID_CLIENT.0 as i32,
+                    OBJID_CLIENT.0,
                     CHILDID_SELF as i32,
                 );
                 crate::alog!("a11y: IME_CHANGE");
@@ -580,9 +580,9 @@ unsafe fn fill_rounded_selection(hdc: HDC, rect: RECT, color: COLORREF, radius: 
         let mut brush: *mut GpSolidFill = std::ptr::null_mut();
         // GDI+ takes true ARGB (0xAARRGGBB), not COLORREF (0x00BBGGRR).
         let argb = 0xFF00_0000u32
-            | ((color.0 as u32 & 0xFF) << 16)
-            | (color.0 as u32 & 0xFF00)
-            | ((color.0 as u32 >> 16) & 0xFF);
+            | ((color.0 & 0xFF) << 16)
+            | (color.0 & 0xFF00)
+            | ((color.0 >> 16) & 0xFF);
         let filled = if GdipCreateSolidFill(argb, &mut brush).0 == 0 && !brush.is_null() {
             let _ = GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
             let drawn = GdipFillPath(graphics, brush as *mut GpBrush, path).0 == 0;
@@ -938,7 +938,7 @@ impl CandidateWindow {
                 NotifyWinEvent(
                     EVENT_OBJECT_IME_SHOW,
                     self.hwnd,
-                    OBJID_CLIENT.0 as i32,
+                    OBJID_CLIENT.0,
                     CHILDID_SELF as i32,
                 );
                 // UIA MenuOpened for screen readers.
@@ -1004,7 +1004,7 @@ impl CandidateWindow {
                 NotifyWinEvent(
                     EVENT_OBJECT_IME_SHOW,
                     self.hwnd,
-                    OBJID_CLIENT.0 as i32,
+                    OBJID_CLIENT.0,
                     CHILDID_SELF as i32,
                 );
                 // UIA MenuOpened for screen readers.
@@ -1041,7 +1041,7 @@ impl CandidateWindow {
                 NotifyWinEvent(
                     EVENT_OBJECT_IME_HIDE,
                     self.hwnd,
-                    OBJID_CLIENT.0 as i32,
+                    OBJID_CLIENT.0,
                     CHILDID_SELF as i32,
                 );
                 // UIA MenuClosed for screen readers.
