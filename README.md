@@ -90,6 +90,7 @@ rustup toolchain install 1.97.1
 dotnet tool install --global wix --version 6.0.2
 wix extension add -g WixToolset.UI.wixext/6.0.2
 wix extension add -g WixToolset.Util.wixext/6.0.2
+wix extension add -g WixToolset.BootstrapperApplications.wixext/6.0.2
 ```
 
 From the repo root, `tools\build-all.ps1` checks for the prerequisites and
