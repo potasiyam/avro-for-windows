@@ -28,8 +28,9 @@ pub fn set_enabled(on: bool) {
     ENABLED.store(on, Ordering::Relaxed);
 }
 
-/// Current opt-in state (visible to tests / diagnostics).
-#[allow(dead_code)] // public diagnostics accessor; no in-crate caller in the release path
+/// Current opt-in state (test-only: `mod log` is private and nothing in the
+/// release path reads it, so it exists only in test builds).
+#[cfg(test)]
 pub fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }

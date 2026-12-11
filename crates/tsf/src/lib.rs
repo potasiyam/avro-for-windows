@@ -5,6 +5,9 @@
 
 // The lib target is named `AvroKeyboard` on purpose: the cdylib ships as
 // AvroKeyboard.dll, the filename TIP registration points at.
+// This allow is crate-wide, not just for the crate name: on main this crate
+// has exactly one non_snake_case lint (the name itself), so nothing else is
+// hidden today - keep it that way when adding items.
 #![allow(non_snake_case)]
 
 mod active;
