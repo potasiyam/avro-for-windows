@@ -215,13 +215,11 @@ pub(crate) fn apps_use_light_theme() -> bool {
     let key = windows_registry::CURRENT_USER
         .open("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize")
         .ok();
-    match key
-        .as_ref()
-        .and_then(|k| k.get_u32("AppsUseLightTheme").ok())
-    {
-        Some(0) => false,
-        _ => true,
-    }
+    !matches!(
+        key.as_ref()
+            .and_then(|k| k.get_u32("AppsUseLightTheme").ok()),
+        Some(0)
+    )
 }
 
 /// User accent via DWM (`DwmGetColorizationColor`, 0xAARRGGBB-ish — alpha

@@ -78,7 +78,7 @@ fn mid_word_prefix_gains_full_word_candidates() {
     // sequence ভ-া-ল-ো starts with ভ-া-ল) — exact scanning can't reach it.
     let intended = e.convert("bhalO");
     assert!(
-        list.iter().any(|c| *c == intended),
+        list.contains(&intended),
         "completion must offer {intended} for prefix bhal, got {list:?}"
     );
 }
@@ -89,7 +89,7 @@ fn completion_off_keeps_classic_exact_only() {
     let off_list = typed(&mut engine(false, true), "bhal");
     let intended = engine(false, true).convert("bhalO");
     assert!(
-        !off_list.iter().any(|c| *c == intended),
+        !off_list.contains(&intended),
         "off = classic: no full-word extensions, got {off_list:?}"
     );
 }
@@ -219,7 +219,7 @@ fn smartrank_keeps_bhalo_first_and_the_a_route_row_absent() {
     // class is gone, so an `a`-typed input can no longer spell it — and ভালো
     // remains the first dict suggestion after T1.
     assert!(
-        !list.iter().any(|c| *c == a_route_row),
+        !list.contains(&a_route_row),
         "ভএল must not surface for `valo` (a-route removed): {list:?}"
     );
     let p_bhalo = list

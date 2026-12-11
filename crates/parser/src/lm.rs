@@ -54,7 +54,7 @@ impl FstLm {
             // SAFETY: memory-mapped read of our own immutable blob file; a
             // concurrent truncation would be a filesystem-level anomaly the
             // fst bounds-checks surface as a panic-free error upstream.
-            Some(unsafe { memmap2::Mmap::map(&file) }.ok()?)
+            unsafe { memmap2::Mmap::map(&file) }.ok()
         }
         Some(Self {
             unigram: fst::Map::new(mmap(dir.join("unigram.fst"))?).ok()?,

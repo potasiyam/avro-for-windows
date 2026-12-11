@@ -206,7 +206,7 @@ fn g1_commit_accuracy() {
             smart.commit(Some(&word));
             smart2.commit(Some(&word));
 
-            if !d_c.iter().any(|c| *c == word) {
+            if !d_c.contains(&word) {
                 gated_out += 1;
                 continue; // not listable at all — skip for both arms
             }
@@ -292,7 +292,7 @@ fn g2_fuzzy_reach() {
     use avro_keyboard_parser::phonetic_search::fuzzy_and_search;
     use avro_keyboard_parser::PhoneticParser;
 
-    let text = match std::fs::read_to_string(&repo_path("data/lm-src/eval.txt")) {
+    let text = match std::fs::read_to_string(repo_path("data/lm-src/eval.txt")) {
         Ok(t) => t,
         Err(_) => {
             eprintln!("SKIP: held-out eval text missing");
@@ -367,7 +367,7 @@ fn g2_fuzzy_reach() {
             // cannot list are romanizer/OOV artifacts, not fuzzy's job.
             let intended_exact =
                 avro_keyboard_parser::phonetic_search::regex_and_search(&roman, &db);
-            if !intended_exact.iter().any(|w| *w == word) {
+            if !intended_exact.contains(&word) {
                 skipped += 1;
                 continue;
             }

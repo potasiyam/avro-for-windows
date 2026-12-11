@@ -672,9 +672,7 @@ impl Engine {
     /// clsE2BCharBased.pas:1536-1541) by index, plus persistence for manual
     /// selections. Returns the newly selected candidate.
     pub fn select_candidate(&mut self, idx: usize) -> Option<String> {
-        let Some(item) = self.last_candidates.get(idx).cloned() else {
-            return None;
-        };
+        let item = self.last_candidates.get(idx).cloned()?;
         self.selected_index = Some(idx);
         self.manually_selected = true;
         if self.options.save_candidate {

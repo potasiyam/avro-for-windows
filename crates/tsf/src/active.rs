@@ -115,12 +115,16 @@ mod tests {
     fn clsid_match_decides_ownership() {
         // Pure decision on a profile value: our CLSID (either langid) is
         // ours; another TIP or a plain layout is not.
-        let mut ours = TF_INPUTPROCESSORPROFILE::default();
-        ours.clsid = CLSID_AVROKEYBOARD;
+        let ours = TF_INPUTPROCESSORPROFILE {
+            clsid: CLSID_AVROKEYBOARD,
+            ..Default::default()
+        };
         assert_eq!(ours.clsid, CLSID_AVROKEYBOARD);
 
-        let mut other = TF_INPUTPROCESSORPROFILE::default();
-        other.clsid = GUID::from_u128(0x00000000_0000_0000_0000_0000_dead_beef);
+        let other = TF_INPUTPROCESSORPROFILE {
+            clsid: GUID::from_u128(0x0000_0000_0000_0000_0000_0000_dead_beef),
+            ..Default::default()
+        };
         assert_ne!(other.clsid, CLSID_AVROKEYBOARD);
     }
 

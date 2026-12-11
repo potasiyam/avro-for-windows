@@ -230,7 +230,7 @@ impl ITfFunctionProvider_Impl for TextService_Impl {
             let provider = crate::search_provider::SearchCandidateProvider::interface(
                 crate::settings::bundled_database_path(),
             );
-            return Ok(provider.cast()?);
+            return provider.cast();
         }
         // #181: hosts that only probe the alternates IID (MS documents
         // ITfFnGetLinguisticAlternates as the EITHER/OR alternative to the
@@ -243,13 +243,13 @@ impl ITfFunctionProvider_Impl for TextService_Impl {
                 self.client_id.get(),
                 crate::settings::bundled_database_path(),
             );
-            return Ok(provider.cast()?);
+            return provider.cast();
         }
         if guid == GUID::zeroed() && iid == ITfFnShowHelp::IID {
             crate::alog!("provider: GetFunction -> show help");
             let help = crate::search_provider::ShowHelp {};
             let iface: ITfFnShowHelp = help.into_object().to_interface();
-            return Ok(iface.cast()?);
+            return iface.cast();
         }
         if guid == GUID::zeroed() && iid == ITfFnConfigure::IID {
             // #174: hosts' "Options…" menus — same provider surface, the
@@ -257,7 +257,7 @@ impl ITfFunctionProvider_Impl for TextService_Impl {
             crate::alog!("provider: GetFunction -> configure");
             let configure = crate::search_provider::FnConfigure;
             let iface: ITfFnConfigure = configure.into_object().to_interface();
-            return Ok(iface.cast()?);
+            return iface.cast();
         }
         if guid == GUID::zeroed() && iid == ITfFnReconversion::IID {
             crate::alog!("provider: GetFunction -> reconversion");
@@ -267,7 +267,7 @@ impl ITfFunctionProvider_Impl for TextService_Impl {
                 self as *const _,
                 iface_ref.to_owned(),
             );
-            return Ok(reconversion.cast()?);
+            return reconversion.cast();
         }
         crate::alog!("provider: GetFunction no match guid={guid:?} iid={iid:?}");
         Err(E_NOINTERFACE.into())
@@ -1340,7 +1340,7 @@ impl TextService_Impl {
         // where the gate would claim a key; a closed compartment already
         // passed nothing above). Every other scope fails open. The read also
         // logs scopes + dwStaticFlags (Ruling B) as Phase-B baseline data.
-        let Some(ctx) = pic.ok().ok().map(|c| c.clone()) else {
+        let Some(ctx) = pic.ok().ok().cloned() else {
             return eaten; // no context to mutate — just the eaten decision
         };
         let eaten = if eaten && self.input_scope_suppresses(&ctx) {
@@ -1739,11 +1739,12 @@ impl TextService_Impl {
         // lifetime, even if the host holds the ELEMENT past our own handle.
         // (QI for IUnknown on a live object cannot fail; treat failure as
         // "no UILess this word".)
-        let Some(strong) = (|| {
+        let strong = {
             let iface: windows::core::InterfaceRef<'_, ITfTextInputProcessorEx> =
                 self.as_interface_ref();
-            Some::<windows::core::IUnknown>(iface.to_owned().cast().ok()?)
-        })() else {
+            iface.to_owned().cast().ok()
+        };
+        let Some(strong) = strong else {
             return false;
         };
         let element = crate::ui_element::CandidateUIElement::new(self as *const _, strong);
@@ -1890,7 +1891,8 @@ impl TextService_Impl {
         }
     }
 
-    /// Current KEYBOARD_DISABLED answer (diagnostics + tests).
+    /// Current KEYBOARD_DISABLED answer (tests only).
+    #[cfg(test)]
     fn keyboard_disabled(&self) -> bool {
         self.keyboard_disabled.get()
     }
@@ -2544,7 +2546,7 @@ mod tests {
         // Engine contract (engine.rs is_key_needed VK_PACKET arms): printable
         // ASCII 0x21..=0x7E is claimed, space (0x20) and control chars are
         // not — decode must feed exactly this wchar to the gate.
-        let mut e = Engine::new(EngineOptions::default());
+        let e = Engine::new(EngineOptions::default());
         assert!(e.is_key_needed(avro_keyboard_parser::engine::vk::VK_PACKET, 'a', false));
         assert!(!e.is_key_needed(avro_keyboard_parser::engine::vk::VK_PACKET, ' ', false));
         assert!(!e.is_key_needed(avro_keyboard_parser::engine::vk::VK_PACKET, '\0', false));

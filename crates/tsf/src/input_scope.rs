@@ -11,10 +11,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use windows::core::{implement, ComObjectInner, Interface};
-use windows::Win32::System::Com::{CoTaskMemAlloc, CoTaskMemFree};
-use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_UNKNOWN};
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Variant::{VARIANT, VT_UNKNOWN};
 use windows::Win32::UI::TextServices::{
-    ITfContext, ITfEditSession, ITfEditSession_Impl, ITfInputScope, ITfInputScope_Impl, InputScope,
+    ITfContext, ITfEditSession, ITfEditSession_Impl, ITfInputScope, InputScope,
     GUID_PROP_INPUTSCOPE, IS_PASSWORD, TF_DEFAULT_SELECTION, TF_ES_READ, TF_ES_SYNC, TF_SELECTION,
     TF_SS_TKBAUTOCORRECTENABLE, TF_SS_TKBPREDICTIONENABLE, TF_SS_TRANSITORY,
 };
@@ -39,7 +39,7 @@ fn scopes_from_variant(v: &VARIANT) -> Option<Vec<InputScope>> {
     let unk = unsafe {
         if v.Anonymous.Anonymous.vt == VT_UNKNOWN {
             let p = std::ptr::addr_of!(v.Anonymous.Anonymous.Anonymous.punkVal);
-            let r: &Option<windows::core::IUnknown> = &**p;
+            let r: &Option<windows::core::IUnknown> = &*p;
             r.clone()
         } else {
             None
@@ -171,7 +171,11 @@ pub(crate) fn read_focused(client_id: u32, ctx: &ITfContext) -> ScopeRead {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::UI::TextServices::{IS_DEFAULT, IS_ENUMSTRING, IS_SEARCH, IS_URL};
+    use windows::Win32::System::Com::CoTaskMemAlloc;
+    use windows::Win32::System::Variant::{VARIANT_0, VARIANT_0_0, VARIANT_0_0_0};
+    use windows::Win32::UI::TextServices::{
+        ITfInputScope_Impl, IS_DEFAULT, IS_ENUMSTRING, IS_SEARCH, IS_URL,
+    };
 
     /// The failing-first test (Ruling A=c): a password scope suppresses,
     /// every other scope fails open.

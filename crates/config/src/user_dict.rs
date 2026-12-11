@@ -95,18 +95,6 @@ impl UserDict {
         self.entries.len() != before
     }
 
-    /// Serialize to the on-disk `key value\n` format.
-    pub fn to_string(&self) -> String {
-        let mut out = String::new();
-        for (k, v) in &self.entries {
-            out.push_str(k);
-            out.push(' ');
-            out.push_str(v);
-            out.push('\n');
-        }
-        out
-    }
-
     /// Merge another dict in (F15 import path): upsert every entry.
     /// Returns `(inserted, updated)`.
     pub fn import_merge(&mut self, other: &UserDict) -> (usize, usize) {
@@ -135,17 +123,19 @@ impl UserDict {
     }
 }
 
+impl std::fmt::Display for UserDict {
+    /// Serialize to the on-disk `key value\n` format.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (k, v) in &self.entries {
+            writeln!(f, "{k} {v}")?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn tmp_file(content: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join("avro_user_dict_test");
-        let _ = std::fs::create_dir_all(&dir);
-        let p = dir.join("user.dict");
-        std::fs::write(&p, content).unwrap();
-        p
-    }
 
     #[test]
     fn parses_dict_format_with_comments() {

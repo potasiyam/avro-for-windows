@@ -797,7 +797,7 @@ mod tests {
         let db = temp_db(&[("H", &[&hal]), ("B", &[]), ("BH", &[])]);
         let rows = variants_and_search("bhalo", &db, None, DEFAULT_ALPHABET, 300);
         assert!(
-            rows.iter().any(|w| *w == hal),
+            rows.contains(&hal),
             "index-0 edit (bhalo→halo) must search the H bucket; got {rows:?}"
         );
     }

@@ -185,9 +185,9 @@ fn unregister() -> Result<()> {
         // API unregister is best-effort: UnregisterProfile returns E_FAIL
         // whenever TSF still tracks the profile for any user. The registry
         // cleanup below is the real workhorse.
-        if let Ok(profile_mgr) = (|| -> Result<ITfInputProcessorProfileMgr> {
-            CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)
-        })() {
+        let profile_mgr: Result<ITfInputProcessorProfileMgr> =
+            CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER);
+        if let Ok(profile_mgr) = profile_mgr {
             for (langid, profile) in [
                 (BANGLA_LANGID, &PROFILE_AVROKEYBOARD),
                 (BANGLA_LANGID_LEGACY, &PROFILE_AVROKEYBOARD),
@@ -196,9 +196,9 @@ fn unregister() -> Result<()> {
                 let _ = profile_mgr.UnregisterProfile(&CLSID_AVROKEYBOARD, langid, profile, 0);
             }
         }
-        if let Ok(category_mgr) = (|| -> Result<ITfCategoryMgr> {
-            CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)
-        })() {
+        let category_mgr: Result<ITfCategoryMgr> =
+            CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER);
+        if let Ok(category_mgr) = category_mgr {
             for guid in TIP_CATEGORIES {
                 let _ =
                     category_mgr.UnregisterCategory(&CLSID_AVROKEYBOARD, guid, &CLSID_AVROKEYBOARD);
@@ -212,6 +212,37 @@ fn unregister() -> Result<()> {
     let _ = CURRENT_USER.remove_tree(CTF_TIP_REG_PATH);
     let _ = CURRENT_USER.remove_tree(CLSID_REG_PATH);
     Ok(())
+}
+
+#[no_mangle]
+pub extern "system" fn DllRegisterServer() -> i32 {
+    // SAFETY: apartment initialization for COM use on a thread that may not be TSF-initialized; paired CoUninitialize runs on every path.
+    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let own = hr.0 >= 0;
+    if !own && hr != RPC_E_CHANGED_MODE {
+        return hr.0;
+    }
+    let result = register().err().map(|e| e.code().0).unwrap_or(0);
+    if own {
+        // SAFETY: paired with the CoInitializeEx in this function on every return path.
+        unsafe { CoUninitialize() };
+    }
+    result
+}
+
+#[no_mangle]
+pub extern "system" fn DllUnregisterServer() -> i32 {
+    // SAFETY: apartment initialization for COM use on a thread that may not be TSF-initialized; paired CoUninitialize runs on every path.
+    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let own = hr.0 >= 0;
+    if !own && hr != RPC_E_CHANGED_MODE {
+        return hr.0;
+    }
+    let result = unregister().err().map(|e| e.code().0).unwrap_or(0);
+    if own {
+        unsafe { CoUninitialize() };
+    }
+    result
 }
 
 #[cfg(test)]
@@ -244,35 +275,4 @@ mod tests {
             );
         }
     }
-}
-
-#[no_mangle]
-pub extern "system" fn DllRegisterServer() -> i32 {
-    // SAFETY: apartment initialization for COM use on a thread that may not be TSF-initialized; paired CoUninitialize runs on every path.
-    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-    let own = hr.0 >= 0;
-    if !own && hr != RPC_E_CHANGED_MODE {
-        return hr.0;
-    }
-    let result = register().err().map(|e| e.code().0).unwrap_or(0);
-    if own {
-        // SAFETY: paired with the CoInitializeEx in this function on every return path.
-        unsafe { CoUninitialize() };
-    }
-    result
-}
-
-#[no_mangle]
-pub extern "system" fn DllUnregisterServer() -> i32 {
-    // SAFETY: apartment initialization for COM use on a thread that may not be TSF-initialized; paired CoUninitialize runs on every path.
-    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-    let own = hr.0 >= 0;
-    if !own && hr != RPC_E_CHANGED_MODE {
-        return hr.0;
-    }
-    let result = unregister().err().map(|e| e.code().0).unwrap_or(0);
-    if own {
-        unsafe { CoUninitialize() };
-    }
-    result
 }

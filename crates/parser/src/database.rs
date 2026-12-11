@@ -98,9 +98,11 @@ pub struct WordDb {
 /// Process-wide bucket cache: DB path → (table → words), the lazy equivalent
 /// of Delphi's once-per-process `LoadWords` globals. Each temp DB gets a
 /// unique path, so tests stay hermetic.
-fn buckets_cache() -> &'static Mutex<HashMap<PathBuf, HashMap<&'static str, Arc<Vec<String>>>>> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, HashMap<&'static str, Arc<Vec<String>>>>>> =
-        OnceLock::new();
+type TableWords = HashMap<&'static str, Arc<Vec<String>>>;
+type BucketCache = Mutex<HashMap<PathBuf, TableWords>>;
+
+fn buckets_cache() -> &'static BucketCache {
+    static CACHE: OnceLock<BucketCache> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 

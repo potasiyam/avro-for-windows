@@ -482,10 +482,7 @@ pub fn english_to_regex(input: &str) -> Option<String> {
         p: 0,
         rs: String::new(),
     };
-    loop {
-        let Some(&c) = chars.get(ctx.p) else {
-            break;
-        };
+    while let Some(&c) = chars.get(ctx.p) {
         match c {
             '0'..='9' => ctx.add_rs(&digit_alt(c)),
             'a' => ctx.chain(&a_chain()),

@@ -136,9 +136,9 @@ mod tests {
         }
     }
 
-    fn assert_matches(
-        opts: &EngineOptions,
-        mode: PhoneticMode,
+    /// Expected flag values for `assert_matches`; unset fields default false.
+    #[derive(Default)]
+    struct Expect {
         autocorrect: bool,
         jo_nukta: bool,
         pipe: bool,
@@ -146,15 +146,17 @@ mod tests {
         tab: bool,
         follow: bool,
         save: bool,
-    ) {
+    }
+
+    fn assert_matches(opts: &EngineOptions, mode: PhoneticMode, e: Expect) {
         assert_eq!(opts.phonetic_mode, mode);
-        assert_eq!(opts.autocorrect, autocorrect);
-        assert_eq!(opts.enable_jo_nukta, jo_nukta);
-        assert_eq!(opts.pipe_to_dot, pipe);
-        assert_eq!(opts.show_prev_window, preview);
-        assert_eq!(opts.tab_browsing, tab);
-        assert_eq!(opts.follow_caret, follow);
-        assert_eq!(opts.save_candidate, save);
+        assert_eq!(opts.autocorrect, e.autocorrect);
+        assert_eq!(opts.enable_jo_nukta, e.jo_nukta);
+        assert_eq!(opts.pipe_to_dot, e.pipe);
+        assert_eq!(opts.show_prev_window, e.preview);
+        assert_eq!(opts.tab_browsing, e.tab);
+        assert_eq!(opts.follow_caret, e.follow);
+        assert_eq!(opts.save_candidate, e.save);
     }
 
     /// Classic = uRegistrySettings.pas defaults: CHAR + everything on except
@@ -166,13 +168,15 @@ mod tests {
         assert_matches(
             &opts,
             PhoneticMode::Char,
-            true,
-            false,
-            true,
-            true,
-            true,
-            true,
-            true,
+            Expect {
+                autocorrect: true,
+                pipe: true,
+                preview: true,
+                tab: true,
+                follow: true,
+                save: true,
+                ..Default::default()
+            },
         );
         // Fixed-layout flags are NOT the preset's business (disabled until F24).
         assert!(!opts.vowel_formating);
@@ -207,13 +211,12 @@ mod tests {
         assert_matches(
             &opts,
             PhoneticMode::OnlyChar,
-            true,
-            false,
-            true,
-            false,
-            false,
-            true,
-            false,
+            Expect {
+                autocorrect: true,
+                pipe: true,
+                follow: true,
+                ..Default::default()
+            },
         );
     }
 

@@ -46,10 +46,10 @@ pub struct BuildStats {
     pub succ_keys: usize,
 }
 
-fn count(
-    corpus: &[PathBuf],
-) -> Result<(HashMap<String, u64>, HashMap<(String, String), u64>, usize), Box<dyn std::error::Error>>
-{
+/// `(unigrams, bigrams, line count)`.
+type Counts = (HashMap<String, u64>, HashMap<(String, String), u64>, usize);
+
+fn count(corpus: &[PathBuf]) -> Result<Counts, Box<dyn std::error::Error>> {
     let mut uni: HashMap<String, u64> = HashMap::new();
     let mut bi: HashMap<(String, String), u64> = HashMap::new();
     let mut lines = 0usize;
@@ -72,7 +72,7 @@ fn count(
     Ok((uni, bi, lines))
 }
 
-fn db_words(db: &PathBuf) -> HashSet<String> {
+fn db_words(db: &Path) -> HashSet<String> {
     let mut out = HashSet::new();
     if let Some(wdb) = WordDb::open(db) {
         for (name, _) in BUCKETS {
@@ -92,7 +92,7 @@ pub fn build(
     std::fs::create_dir_all(out)?;
     let (uni, bi, lines) = count(corpus)?;
 
-    let mut vocab: HashSet<String> = db.map_or_else(HashSet::new, |p| db_words(p));
+    let mut vocab: HashSet<String> = db.map_or_else(HashSet::new, |p| db_words(p.as_path()));
     vocab.extend(
         uni.iter()
             .filter(|(_, &c)| c >= MIN_UNIGRAM)
@@ -471,7 +471,7 @@ mod tests {
                 manifest.lines().filter(|l| l.starts_with("blob ")).count(),
                 expect_blobs
             );
-            let _ = std::fs::remove_dir_all(&dest.parent().unwrap());
+            let _ = std::fs::remove_dir_all(dest.parent().unwrap());
         }
     }
 
@@ -485,7 +485,7 @@ mod tests {
         bytes.push(b'x');
         std::fs::write(&p, &bytes).unwrap();
         assert!(verify_pack(&dest).is_err());
-        let _ = std::fs::remove_dir_all(&dest.parent().unwrap());
+        let _ = std::fs::remove_dir_all(dest.parent().unwrap());
 
         // Content tamper (same size, different byte): only sha256 catches.
         let (src, dest) = pack_src("tamper-hash");
@@ -495,13 +495,13 @@ mod tests {
         bytes[0] = b'!';
         std::fs::write(&p, &bytes).unwrap();
         assert!(verify_pack(&dest).is_err());
-        let _ = std::fs::remove_dir_all(&dest.parent().unwrap());
+        let _ = std::fs::remove_dir_all(dest.parent().unwrap());
 
         // Missing manifest.
         let (src, dest) = pack_src("no-manifest");
         write_pack(&src, &dest, "lite").unwrap();
         std::fs::remove_file(dest.join("manifest.txt")).unwrap();
         assert!(verify_pack(&dest).is_err());
-        let _ = std::fs::remove_dir_all(&dest.parent().unwrap());
+        let _ = std::fs::remove_dir_all(dest.parent().unwrap());
     }
 }

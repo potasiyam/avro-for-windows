@@ -234,13 +234,14 @@ impl RememberedInput {
     }
 
     fn restore(self) -> TF_INPUTPROCESSORPROFILE {
-        let mut p = TF_INPUTPROCESSORPROFILE::default();
-        p.dwProfileType = self.kind;
-        p.langid = self.langid;
-        p.clsid = self.clsid;
-        p.guidProfile = self.guid_profile;
-        p.hkl = HKL(self.hkl as *mut _);
-        p
+        TF_INPUTPROCESSORPROFILE {
+            dwProfileType: self.kind,
+            langid: self.langid,
+            clsid: self.clsid,
+            guidProfile: self.guid_profile,
+            hkl: HKL(self.hkl as *mut _),
+            ..Default::default()
+        }
     }
 }
 
@@ -609,14 +610,13 @@ mod tests {
     use super::*;
 
     fn profile(kind: u32, clsid: GUID, langid: u16, active: bool) -> TF_INPUTPROCESSORPROFILE {
-        let mut p = TF_INPUTPROCESSORPROFILE::default();
-        p.dwProfileType = kind;
-        p.clsid = clsid;
-        p.langid = langid;
-        if active {
-            p.dwFlags = 1; // TF_IPPF_FLAG_ACTIVE
+        TF_INPUTPROCESSORPROFILE {
+            dwProfileType: kind,
+            clsid,
+            langid,
+            dwFlags: if active { 1 } else { 0 }, // TF_IPPF_FLAG_ACTIVE
+            ..Default::default()
         }
-        p
     }
 
     #[test]
@@ -637,7 +637,7 @@ mod tests {
 
         let ms_bengali = profile(
             TF_PROFILETYPE_INPUTPROCESSOR,
-            GUID::from_u128(0x00000000_0000_0000_0000_0000_dead_beef),
+            GUID::from_u128(0x0000_0000_0000_0000_0000_0000_dead_beef),
             0x0445,
             true,
         );
@@ -673,7 +673,7 @@ mod tests {
         // Another TIP active under the same langid -> not us either.
         assert!(!is_avro(&profile(
             TF_PROFILETYPE_INPUTPROCESSOR,
-            GUID::from_u128(0x00000000_0000_0000_0000_0000_dead_beef),
+            GUID::from_u128(0x0000_0000_0000_0000_0000_0000_dead_beef),
             0x0845,
             true,
         )));
@@ -685,7 +685,7 @@ mod tests {
         // bit-identical activation arguments (and describe as Hindi).
         let mut p = profile(TF_PROFILETYPE_KEYBOARDLAYOUT, GUID::zeroed(), 0x0439, true);
         p.hkl = HKL(0x04390439usize as *mut _);
-        p.guidProfile = GUID::from_u128(0x00000000_0000_0000_0000_0000_00abcd00_ef01);
+        p.guidProfile = GUID::from_u128(0x0000_0000_0000_0000_0000_0000_00ab_cd00_ef01);
         let restored = RememberedInput::snapshot(&p).restore();
         assert_eq!(restored.dwProfileType, p.dwProfileType);
         assert_eq!(restored.langid, p.langid);
