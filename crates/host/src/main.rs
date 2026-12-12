@@ -167,6 +167,19 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// Copy `text` into a fixed wide buffer (szTip/szInfo style): NUL-terminated,
+/// capped at the buffer's capacity, and never cut between a surrogate pair.
+fn set_wide(buf: &mut [u16], text: &str) {
+    let units = wide(text);
+    let content = units.len() - 1;
+    let mut n = content.min(buf.len() - 1);
+    if n > 0 && n < content && (0xD800..0xDC00).contains(&units[n - 1]) {
+        n -= 1;
+    }
+    buf[..n].copy_from_slice(&units[..n]);
+    buf[n] = 0;
+}
+
 /// The installed TIP DLL: the registered path is ground truth, the sibling
 /// DLL is the dev-tree fallback (same layout as the installed folder).
 fn installed_dll_path() -> Option<std::path::PathBuf> {
@@ -788,6 +801,24 @@ mod tray_feedback_tests {
     }
 
     #[test]
+    fn set_wide_caps_without_splitting_a_surrogate_pair() {
+        let mut buf = [0u16; 128];
+        set_wide(&mut buf, "BN");
+        assert_eq!(&buf[..3], &[u16::from(b'B'), u16::from(b'N'), 0]);
+
+        // 200 UTF-16 units of an astral char: capped at 127, backed off to 126
+        // so the last unit is a complete pair, never a dangling high surrogate.
+        set_wide(&mut buf, &"\u{1F600}".repeat(100));
+        assert_eq!(buf[126], 0);
+        assert!(!(0xD800..0xDC00).contains(&buf[125]));
+
+        // Plain ASCII fills the 127-unit budget exactly (NUL at 127).
+        set_wide(&mut buf, &"a".repeat(200));
+        assert_eq!(buf[126], u16::from(b'a'));
+        assert_eq!(buf[127], 0);
+    }
+
+    #[test]
     fn failure_message_interpolates_the_configured_shortcut() {
         assert_eq!(
             switch_failure_message(&shortcut_label("0x7B", "2")),
@@ -868,15 +899,7 @@ impl Host {
             self.nid.hIcon = icon;
             self.last_badge = Some(key);
             // Tooltip: the current mode plus the action a click performs.
-            let tip = wide(&tray_tooltip(is_bangla));
-            // szTip holds 128 WCHARs: 127 text units + the terminator is the
-            // exact budget. Never cut a surrogate pair in half either.
-            let mut n = (tip.len() - 1).min(127);
-            if n > 0 && (0xD800..0xDC00).contains(&tip[n - 1]) {
-                n -= 1;
-            }
-            self.nid.szTip[..n].copy_from_slice(&tip[..n]);
-            self.nid.szTip[n] = 0;
+            set_wide(&mut self.nid.szTip, &tray_tooltip(is_bangla));
             if self.tray_added && !Shell_NotifyIconW(NIM_MODIFY, &self.nid).as_bool() {
                 probe("host badge: NIM_MODIFY failed");
             }
@@ -1096,14 +1119,8 @@ impl Host {
         if !self.tray_added {
             return false;
         }
-        let title = wide(title);
-        let text = wide(text);
-        let n = (text.len() - 1).min(255);
-        self.nid.szInfo[..n].copy_from_slice(&text[..n]);
-        self.nid.szInfo[n] = 0;
-        let t = (title.len() - 1).min(63);
-        self.nid.szInfoTitle[..t].copy_from_slice(&title[..t]);
-        self.nid.szInfoTitle[t] = 0;
+        set_wide(&mut self.nid.szInfo, text);
+        set_wide(&mut self.nid.szInfoTitle, title);
         self.nid.dwInfoFlags = flags;
         self.nid.uFlags |= NIF_INFO;
         let shown =
@@ -2020,6 +2037,9 @@ fn main() {
             uCallbackMessage: WM_APP_TRAY,
             ..Default::default()
         };
+        // The icon below starts as Bangla: give the tooltip the matching mode
+        // now, so a boot with no readable foreground is not left empty.
+        set_wide(&mut nid.szTip, &tray_tooltip(true));
         let dark = !avro_keyboard_config::persist::taskbar_uses_light_theme();
         let (s, rgba) = tray_icon(true, dark, tray_icon_side());
         if let Some(icon) = icon_from_rgba(rgba, s) {
