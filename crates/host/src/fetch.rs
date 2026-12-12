@@ -51,6 +51,9 @@ const MAX_JSON_BYTES: usize = 1_000_000;
 const MAX_ASSET_BYTES: usize = 512 * 1024 * 1024;
 /// A `.sha256` sidecar is one line.
 const MAX_SIDECAR_BYTES: usize = 64 * 1024;
+/// Per-read cap for the streaming body loop: `WinHttpQueryDataAvailable`
+/// can report an arbitrarily large amount, so the buffer is bounded here.
+const MAX_READ_CHUNK: usize = 64 * 1024;
 /// Per-read receive timeout for the release JSON / sidecar.
 const SMALL_RECV_TIMEOUT_MS: i32 = 10_000;
 /// Per-read receive timeout for the setup bundle download.
@@ -266,9 +269,10 @@ unsafe fn read_request(
         if available == 0 {
             break;
         }
-        let mut buf = vec![0u8; available as usize];
+        let chunk = (available as usize).min(MAX_READ_CHUNK);
+        let mut buf = vec![0u8; chunk];
         let mut read = 0u32;
-        WinHttpReadData(request, buf.as_mut_ptr().cast(), available, &mut read)
+        WinHttpReadData(request, buf.as_mut_ptr().cast(), chunk as u32, &mut read)
             .map_err(|e| format!("WinHttpReadData failed: {e}"))?;
         if read == 0 {
             break;
@@ -367,15 +371,42 @@ pub fn pick_setup_asset(names: &[String], arch: &str) -> Option<String> {
         .cloned()
 }
 
+/// The version embedded in a setup asset name:
+/// `AvroKeyboardSetup-<version>[-arm64].exe` -> `<version>`.
+pub fn setup_asset_version(asset: &str) -> Option<&str> {
+    let rest = asset
+        .strip_prefix(SETUP_ASSET_PREFIX)?
+        .strip_suffix(".exe")?;
+    Some(rest.strip_suffix("-arm64").unwrap_or(rest))
+}
+
+/// The release tag and the setup asset must name the SAME version: the tag
+/// is `v<version>` and the asset is `AvroKeyboardSetup-<version>...exe`. A
+/// release whose tag says one version while its bundle says another is never
+/// offered for install (the artifact, not just the tag, must be the version
+/// the user consented to).
+pub fn setup_asset_matches_tag(tag: &str, asset: &str) -> bool {
+    let tag = tag.trim();
+    let version = tag
+        .strip_prefix('v')
+        .or_else(|| tag.strip_prefix('V'))
+        .unwrap_or(tag);
+    setup_asset_version(asset) == Some(version)
+}
+
 pub fn parse_release(json: &str) -> Option<ReleaseInfo> {
+    let tag = json_string_field(json, "tag_name")?;
     let names = asset_names(json);
-    let setup_asset = pick_setup_asset(&names, std::env::consts::ARCH);
+    // Version gate: an asset whose embedded version differs from the tag is
+    // not installable, however plausible its name looks.
+    let setup_asset = pick_setup_asset(&names, std::env::consts::ARCH)
+        .filter(|asset| setup_asset_matches_tag(&tag, asset));
     let setup_sha256_asset = setup_asset.as_ref().and_then(|exe| {
         let sidecar = format!("{exe}.sha256");
         names.contains(&sidecar).then_some(sidecar)
     });
     Some(ReleaseInfo {
-        tag: json_string_field(json, "tag_name")?,
+        tag,
         summary: summarize_body(&json_string_field(json, "body").unwrap_or_default()),
         html_url: json_string_field(json, "html_url")?,
         sha256_asset: names.iter().find(|n| n.ends_with(".sha256")).cloned(),
@@ -531,6 +562,56 @@ mod tests {
             r.setup_asset.as_deref(),
             Some("AvroKeyboardSetup-0.1.0.exe")
         );
+        assert_eq!(r.setup_sha256_asset, None);
+    }
+
+    #[test]
+    fn setup_asset_version_is_extracted_for_both_architectures() {
+        assert_eq!(
+            setup_asset_version("AvroKeyboardSetup-0.1.0.exe"),
+            Some("0.1.0")
+        );
+        assert_eq!(
+            setup_asset_version("AvroKeyboardSetup-0.1.0-alpha.4-arm64.exe"),
+            Some("0.1.0-alpha.4")
+        );
+        assert_eq!(setup_asset_version("AvroKeyboard-0.1.0.msi"), None);
+        assert_eq!(setup_asset_version("AvroKeyboardSetup-.exe"), Some(""));
+    }
+
+    #[test]
+    fn setup_asset_must_name_the_tagged_version() {
+        assert!(setup_asset_matches_tag(
+            "v0.1.0",
+            "AvroKeyboardSetup-0.1.0.exe"
+        ));
+        assert!(setup_asset_matches_tag(
+            "v0.1.0-alpha.4",
+            "AvroKeyboardSetup-0.1.0-alpha.4-arm64.exe"
+        ));
+        // Leading V is accepted like every other tag comparison.
+        assert!(setup_asset_matches_tag(
+            "V0.1.0",
+            "AvroKeyboardSetup-0.1.0.exe"
+        ));
+        // Tag says one version, artifact another: never installable.
+        assert!(!setup_asset_matches_tag(
+            "v0.2.0",
+            "AvroKeyboardSetup-0.1.0.exe"
+        ));
+        assert!(!setup_asset_matches_tag(
+            "v0.1.0",
+            "AvroKeyboardSetup-0.1.0-alpha.4.exe"
+        ));
+    }
+
+    #[test]
+    fn release_whose_asset_version_differs_from_the_tag_is_not_installable() {
+        let json = r#"{"tag_name":"v0.2.0","html_url":"https://github.com/x","assets":[
+            {"name":"AvroKeyboardSetup-0.1.0.exe"},
+            {"name":"AvroKeyboardSetup-0.1.0.exe.sha256"}]}"#;
+        let r = parse_release(json).expect("parses");
+        assert_eq!(r.setup_asset, None);
         assert_eq!(r.setup_sha256_asset, None);
     }
 

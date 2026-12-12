@@ -14,7 +14,7 @@ use windows::core::{w, BOOL, PCWSTR};
 use avro_keyboard_config::hotkey::{parse_mods, parse_vk};
 use avro_keyboard_config::{badge, persist, probe, reload, single, switch};
 use windows::Win32::Foundation::{
-    CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WAIT_EVENT, WAIT_OBJECT_0, WPARAM,
+    CloseHandle, ERROR_CANCELLED, HANDLE, HWND, LPARAM, LRESULT, WAIT_EVENT, WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
     CreateBitmap, CreateDIBSection, DeleteObject, DIB_RGB_COLORS, HBITMAP,
@@ -28,7 +28,8 @@ use windows::Win32::System::RemoteDesktop::{
 };
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::{
-    OpenProcess, ResetEvent, WaitForSingleObject, INFINITE, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetExitCodeProcess, OpenProcess, ResetEvent, WaitForSingleObject, INFINITE,
+    PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Accessibility::SetWinEventHook;
 use windows::Win32::UI::HiDpi::{
@@ -39,8 +40,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetDoubleClickTime, RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS,
 };
 use windows::Win32::UI::Shell::{
-    ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIM_ADD,
-    NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK, NOTIFYICONDATAW,
+    ShellExecuteExW, ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP,
+    NIM_ADD, NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK, NOTIFYICONDATAW,
+    SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, ChangeWindowMessageFilterEx, CreateIconIndirect, CreatePopupMenu, CreateWindowExW,
@@ -48,9 +50,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetWindowThreadProcessId, IsWindow, KillTimer, MessageBoxW,
     MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW,
     SetForegroundWindow, SetTimer, TrackPopupMenu, TranslateMessage, EVENT_SYSTEM_FOREGROUND,
-    HICON, ICONINFO, IDYES, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO, MENU_ITEM_FLAGS,
-    MF_CHECKED, MSG, MSGFLT_ALLOW, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SM_CXSMICON,
-    SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE,
+    HICON, ICONINFO, IDYES, MB_DEFBUTTON2, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO,
+    MENU_ITEM_FLAGS, MF_CHECKED, MSG, MSGFLT_ALLOW, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT,
+    SM_CXSMICON, SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE,
     WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_LBUTTONUP,
     WM_NULL, WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW,
     WS_OVERLAPPED, WTS_CONSOLE_CONNECT, WTS_REMOTE_CONNECT, WTS_SESSION_LOGON, WTS_SESSION_UNLOCK,
@@ -114,6 +116,11 @@ const INSTALL_FAILED_DOWNLOAD: usize = 1;
 const INSTALL_FAILED_CHECKSUM: usize = 2;
 const INSTALL_FAILED_HASH: usize = 3;
 const INSTALL_FAILED_LAUNCH: usize = 4;
+/// The installer started but exited unsuccessfully (its own exit code is
+/// logged, never shown).
+const INSTALL_FAILED_INSTALLER: usize = 5;
+/// The user declined the UAC prompt: nothing ran, nothing is wrong.
+const INSTALL_CANCELLED: usize = 6;
 
 /// Timer id for the jittered automatic update check (one timer, rescheduled
 /// after every check so backoff and the 24 h + jitter interval take effect).
@@ -286,12 +293,16 @@ fn install_failure_text(code: usize) -> &'static str {
         INSTALL_FAILED_HASH => {
             "The downloaded installer failed verification and was deleted. Nothing was installed."
         }
+        INSTALL_FAILED_INSTALLER => {
+            "The installer did not complete. Nothing was changed; you can retry from the tray menu."
+        }
+        INSTALL_CANCELLED => "The update was cancelled. Nothing was installed.",
         _ => "The installer could not be started.",
     }
 }
 
 /// Download, verify and launch one pending update on a worker thread.
-/// The error is an `INSTALL_FAILED_*` code.
+/// The error is an `INSTALL_FAILED_*` (or `INSTALL_CANCELLED`) code.
 fn run_update_install(pending: &PendingUpdate) -> Result<(), usize> {
     // Checksum first: a missing/unreachable sidecar aborts before the
     // (large) bundle download.
@@ -301,74 +312,170 @@ fn run_update_install(pending: &PendingUpdate) -> Result<(), usize> {
 
     let path = update_temp_path();
     let result = download_verify_launch(pending, &expected, &path);
-    if result.is_err() {
-        // Clean up on failure/cancel. On success the running installer
-        // holds the file, so it is left for the OS temp cleanup.
-        let _ = std::fs::remove_file(&path);
-    }
+    // The installer has exited by the time this runs (the launch waits for
+    // it), so the bundle is not in use on either path: remove it now.
+    let _ = std::fs::remove_file(&path);
     result
 }
 
-/// The security-critical middle: the SAME handle that is hashed stays open
-/// across the launch (FileShare.Read denies writes/renames), so the bytes
-/// that are executed are the bytes that were verified.
+/// The security-critical middle: download with a write handle, CLOSE it,
+/// then reopen read-only with FileShare.Read and hash THAT handle. The
+/// handle stays open across the launch (FileShare.Read denies writers), so
+/// the bytes executed are the bytes verified. The write handle must be gone
+/// first: Windows refuses to map an executable image while any handle holds
+/// WRITE access (ShellExecuteW then fails with SE_ERR_SHARE).
 fn download_verify_launch(
     pending: &PendingUpdate,
     expected: &str,
     path: &std::path::Path,
 ) -> Result<(), usize> {
-    use std::io::{Seek, SeekFrom, Write};
+    use std::io::Write;
     use std::os::windows::fs::OpenOptionsExt;
 
+    // Phase 1: download. Scoped so the write handle is closed before the
+    // re-open below.
+    {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(|_| INSTALL_FAILED_DOWNLOAD)?;
+        fetch::download_asset_to_file(&pending.tag, &pending.setup_asset, &mut file)
+            .map_err(|_| INSTALL_FAILED_DOWNLOAD)?;
+        file.flush().map_err(|_| INSTALL_FAILED_DOWNLOAD)?;
+    }
+
+    // Phase 2: reopen read-only. FileShare.Read keeps every other opener
+    // read-limited while this handle lives, so no writer can swap the bytes
+    // between the hash and the launch.
     let mut file = std::fs::OpenOptions::new()
         .read(true)
-        .write(true)
-        .create_new(true)
         .share_mode(FILE_SHARE_READ.0)
         .open(path)
         .map_err(|_| INSTALL_FAILED_DOWNLOAD)?;
-    fetch::download_asset_to_file(&pending.tag, &pending.setup_asset, &mut file)
-        .map_err(|_| INSTALL_FAILED_DOWNLOAD)?;
-    file.flush().map_err(|_| INSTALL_FAILED_DOWNLOAD)?;
-    file.seek(SeekFrom::Start(0))
-        .map_err(|_| INSTALL_FAILED_DOWNLOAD)?;
-    let actual = update::sha256_hex_of(&mut file).map_err(|_| INSTALL_FAILED_HASH)?;
+    hash_and_launch(&mut file, expected, || launch_installer(path))
+}
 
-    // `file` stays alive here: the handle's share mode blocks any writer
-    // between the hash above and the launch below.
-    match update::verify_and_launch(expected, &actual, || launch_installer(path)) {
+/// Hash an ALREADY-OPEN read-only handle and run `launch` only on a match.
+/// Split out from `download_verify_launch` so a test can assert that the
+/// launcher runs while the handle's share mode still denies writers.
+fn hash_and_launch(
+    file: &mut std::fs::File,
+    expected: &str,
+    launch: impl FnOnce() -> Result<(), usize>,
+) -> Result<(), usize> {
+    let actual = update::sha256_hex_of(file).map_err(|_| INSTALL_FAILED_HASH)?;
+    match update::verify_and_launch(expected, &actual, launch) {
         Ok(update::LaunchDecision::Launched) => Ok(()),
         Ok(update::LaunchDecision::HashMismatch) => Err(INSTALL_FAILED_HASH),
-        Err(_) => Err(INSTALL_FAILED_LAUNCH),
+        Err(code) => Err(code),
     }
 }
 
-/// Start the verified Burn bundle. The bundle requests elevation itself
-/// when it needs it, so a plain "open" is enough; the working directory is
-/// the host's own (a trusted install dir), never a user-writable CWD.
-fn launch_installer(path: &std::path::Path) -> Result<(), String> {
+/// Start the verified Burn bundle and wait for it to exit.
+///
+/// The bundle requests elevation itself, so a plain "open" is enough.
+/// `ShellExecuteExW` (not the plain `W`) is used because it distinguishes a
+/// declined UAC prompt (ERROR_CANCELLED) from a real failure and hands back
+/// a process handle to wait on. On success the host exits: the setup
+/// replaces its files, and the MSI's CloseApplication sends us WM_CLOSE if
+/// we are still alive. On failure or cancel the host STAYS alive and reports
+/// through the tray instead of dying silently.
+fn launch_installer(path: &std::path::Path) -> Result<(), usize> {
     let file = wide(&path.to_string_lossy());
     let dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .unwrap_or_else(std::env::temp_dir);
     let dir = wide(&dir.to_string_lossy());
-    // SAFETY: ShellExecuteW with local wide buffers; an HINSTANCE <= 32 is a
-    // failure and is never treated as success.
-    let result = unsafe {
-        ShellExecuteW(
-            None,
-            w!("open"),
-            PCWSTR(file.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR(dir.as_ptr()),
-            SW_SHOWNORMAL,
-        )
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: w!("open"),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpDirectory: PCWSTR(dir.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
     };
-    if result.0 as isize > 32 {
-        Ok(())
-    } else {
-        Err(format!("ShellExecuteW returned {}", result.0 as isize))
+    // SAFETY: SHELLEXECUTEINFOW points at local wide buffers that outlive the
+    // call; hProcess is validated before use and closed exactly once.
+    unsafe {
+        if let Err(e) = ShellExecuteExW(&mut info) {
+            // A declined UAC prompt is a user decision, not an error.
+            if e.code() == windows::core::HRESULT::from_win32(ERROR_CANCELLED.0) {
+                return Err(INSTALL_CANCELLED);
+            }
+            return Err(INSTALL_FAILED_LAUNCH);
+        }
+        if info.hProcess.is_invalid() {
+            // SEE_MASK_NOCLOSEPROCESS normally guarantees a handle; without
+            // one there is nothing to observe, so keep the old exit path.
+            return Ok(());
+        }
+        // Wait on the worker thread: a successful install closes this host
+        // through the MSI's CloseApplication, while a failed one is caught
+        // here and reported by the still-running tray.
+        let wait = WaitForSingleObject(info.hProcess, INFINITE);
+        let mut code = 0u32;
+        let have_code =
+            wait == WAIT_OBJECT_0 && GetExitCodeProcess(info.hProcess, &mut code).is_ok();
+        let _ = CloseHandle(info.hProcess);
+        if !have_code {
+            return Err(INSTALL_FAILED_INSTALLER);
+        }
+        // Burn/MSI success codes: 0, 3010 (reboot required), 1641 (reboot
+        // initiated).
+        match code {
+            0 | 3010 | 1641 => Ok(()),
+            other => {
+                probe(&format!("host update: installer exited with {other}"));
+                Err(INSTALL_FAILED_INSTALLER)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod update_install_tests {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    /// B1 regression: the launcher must run while the held handle is
+    /// read-only with FileShare.Read, so a writer attempt from INSIDE the
+    /// launcher fails. (Windows also refuses to map an executable image
+    /// while a WRITE handle is open, which is why the download handle is
+    /// closed first.)
+    #[test]
+    fn launcher_runs_while_the_held_handle_denies_writers() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!(
+            "avro-host-hash-launch-test-{}-{nanos}.bin",
+            std::process::id()
+        ));
+        std::fs::write(&path, b"abc").unwrap();
+        let mut known = std::io::Cursor::new(b"abc".to_vec());
+        let expected = update::sha256_hex_of(&mut known).unwrap();
+
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0)
+            .open(&path)
+            .unwrap();
+        let mut writer_blocked = false;
+        let result = hash_and_launch(&mut file, &expected, || {
+            writer_blocked = std::fs::OpenOptions::new().write(true).open(&path).is_err();
+            Ok(())
+        });
+        assert_eq!(result, Ok(()));
+        assert!(
+            writer_blocked,
+            "the launcher ran while a writer could still open the file"
+        );
+        drop(file);
+        let _ = std::fs::remove_file(&path);
     }
 }
 
@@ -816,7 +923,8 @@ impl Host {
     /// Tray "Install update <version>": ask for consent, then hand the
     /// download + hash + launch to a worker thread so the tray keeps
     /// pumping. The worker reports back with `WM_APP_UPDATE_INSTALLED`
-    /// (host exits) or `WM_APP_UPDATE_INSTALL_FAILED` (code in wparam).
+    /// (host exits) or `WM_APP_UPDATE_INSTALL_FAILED` (code in wparam; the
+    /// host stays alive and shows why).
     fn install_update(&mut self) {
         if self.update_install_running {
             return;
@@ -831,19 +939,20 @@ impl Host {
         }
         let body = wide(&format!(
             "Download and install Avro Keyboard {}?\n\n\
-             The installer is verified before it runs. The host will close \
-             while the installer works.",
+             The installer's SHA-256 checksum is verified against the release \
+             before it runs. The host closes while the installer works.",
             pending.tag
         ));
         let title = wide("Avro Keyboard update");
         // SAFETY: MessageBoxW with local wide buffers and our own hwnd; a
-        // declined prompt is a no-op.
+        // declined prompt is a no-op. MB_DEFBUTTON2 keeps Enter on "No" for
+        // this destructive Yes/No question.
         let answer = unsafe {
             MessageBoxW(
                 Some(self.hwnd),
                 PCWSTR(body.as_ptr()),
                 PCWSTR(title.as_ptr()),
-                MB_YESNO | MB_ICONQUESTION,
+                MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
             )
         };
         if answer != IDYES {
@@ -1176,11 +1285,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_APP_UPDATE_INSTALLED => {
-            // The worker verified and launched the installer: the host must
-            // exit so the setup can replace its files.
+            // The worker launched the installer and observed it succeed:
+            // the host exits so the setup can replace its files (if the MSI
+            // did not already close it through CloseApplication).
             with_host(|h| {
                 h.update_install_running = false;
-                probe("host update: installer launched — exiting host");
+                probe("host update: installer succeeded — exiting host");
                 h.exit();
             });
             LRESULT(0)

@@ -202,12 +202,14 @@ pub enum LaunchDecision {
 /// Run `launch` ONLY when `actual` matches `expected`. This is the single
 /// decision point between "a file was downloaded" and "a file is executed":
 /// a mismatch returns `HashMismatch` without ever invoking the launcher
-/// (unit-tested with an injected launcher that records the call).
-pub fn verify_and_launch(
+/// (unit-tested with an injected launcher that records the call). The launch
+/// error type is the caller's: the host distinguishes a declined UAC prompt
+/// from a failed install, while the tests use plain strings.
+pub fn verify_and_launch<E>(
     expected: &str,
     actual: &str,
-    launch: impl FnOnce() -> Result<(), String>,
-) -> Result<LaunchDecision, String> {
+    launch: impl FnOnce() -> Result<(), E>,
+) -> Result<LaunchDecision, E> {
     if !sha256_matches(expected, actual) {
         return Ok(LaunchDecision::HashMismatch);
     }
@@ -484,7 +486,7 @@ mod tests {
     #[test]
     fn mismatch_never_reaches_the_launcher() {
         let mut launched = false;
-        let decision = verify_and_launch(ABC_HASH, &"0".repeat(64), || {
+        let decision = verify_and_launch(ABC_HASH, &"0".repeat(64), || -> Result<(), String> {
             launched = true;
             Ok(())
         })
@@ -496,7 +498,7 @@ mod tests {
     #[test]
     fn match_reaches_the_launcher_and_propagates_its_error() {
         let mut launched = false;
-        let decision = verify_and_launch(ABC_HASH, ABC_HASH, || {
+        let decision = verify_and_launch(ABC_HASH, ABC_HASH, || -> Result<(), String> {
             launched = true;
             Ok(())
         })
