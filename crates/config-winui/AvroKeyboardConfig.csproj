@@ -89,7 +89,11 @@
     <ItemGroup>
       <ToolkitPri Include="$(NuGetPackageRoot)communitytoolkit.winui.controls.settingscontrols\*\lib\net9.0-windows10.0.19041\CommunityToolkit.WinUI.Controls.SettingsControls.pri" />
     </ItemGroup>
+    <!-- The glob is version-wildcarded: fail loudly if a future Toolkit
+         version drops the net9 asset instead of silently skipping the copy
+         (a missing .pri means a startup crash). -->
     <Copy SourceFiles="@(ToolkitPri)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Error Condition="'@(ToolkitPri)' == ''" Text="ToolkitPri matched nothing - check the SettingsControls package layout" />
   </Target>
 
 </Project>
