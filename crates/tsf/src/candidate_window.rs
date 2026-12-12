@@ -1084,6 +1084,11 @@ const PILL_CLASS_NAME: &str = "AvroKeyboardModePillW";
 /// derived from the crate `WM_APP` constant, never `WM_USER`).
 const WM_APP_PILL_TOGGLE: u32 = WM_APP + 1;
 
+/// Deferred #24 re-probe: OnPopContext can fire before the pop completes,
+/// so the editable-context probe is re-run after this message is dispatched
+/// (the stack has settled by then). Same deferral shape as the toggle.
+const WM_APP_PILL_PROBE: u32 = WM_APP + 3;
+
 /// Closed (Latin) pill background — slate, matching the lang-bar closed
 /// icon (`lang_bar::make_icon`). Open uses the theme selection accent.
 const PILL_BG_CLOSED: COLORREF = COLORREF(0x00606060);
@@ -1257,6 +1262,20 @@ extern "system" fn pill_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                 let svc = &*state.svc;
                 svc.toggle_openclose();
                 crate::alog!("pill: click toggled compartment");
+            }
+            LRESULT(0)
+        },
+        // #24: the deferred editable-context re-probe (posted from
+        // OnPopContext, where the pop may not have completed yet). Same
+        // GWLP_USERDATA contract as the toggle arm above.
+        WM_APP_PILL_PROBE => unsafe {
+            let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+            if p != 0 {
+                // SAFETY: GWLP_USERDATA holds the PillState box set at window creation; the service owns the pill and destroys it at Deactivate before release, so the pointer is valid for the window's lifetime.
+                let state = &*(p as *const PillState);
+                let svc = &*state.svc;
+                svc.update_pill_editable_context();
+                svc.sync_mode_pill_visibility();
             }
             LRESULT(0)
         },
@@ -1530,6 +1549,15 @@ impl ModePill {
                 let _ = InvalidateRect(Some(self.hwnd), None, true);
             }
         }
+    }
+
+    /// #24: post the deferred editable-context re-probe to this pill's
+    /// message loop (OnPopContext can fire before the pop completes; the
+    /// message is dispatched after the stack settles). A failed post only
+    /// loses one refresh - the next focus transition re-probes.
+    pub(crate) fn post_probe(&self) -> bool {
+        // SAFETY: Win32 message post to our own window; failure reported to the caller.
+        unsafe { PostMessageW(Some(self.hwnd), WM_APP_PILL_PROBE, WPARAM(0), LPARAM(0)).is_ok() }
     }
 
     /// Anchor next to the candidate strip (right side, top-aligned; flips

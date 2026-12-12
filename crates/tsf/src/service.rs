@@ -1000,20 +1000,42 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
         // another OnSetFocus. Re-probe against the pushed context (the new
         // top) so a stale "editable" never survives over a non-text
         // surface; the probe is skipped when it is the context already
-        // probed (see probe_pill_editable_context).
-        self.probe_pill_editable_context(pic.ok().ok());
+        // probed (see probe_pill_editable_context). Pushes are ordered
+        // AFTER the stack update (the context is already the top), so the
+        // pushed context is a valid probe target inline.
+        self.probe_pill_editable_context(pic.ok().ok(), false);
         self.sync_mode_pill_visibility();
         Ok(())
     }
-    fn OnPopContext(&self, _pic: Ref<ITfContext>) -> Result<()> {
-        // The popped context is no longer focused - re-probe the remaining
-        // top of the focused document, not the context being popped.
+    fn OnPopContext(&self, pic: Ref<ITfContext>) -> Result<()> {
+        // MSDN does not document whether the pop has completed when this
+        // callback fires, and the TSF manager calls the sink BEFORE the
+        // stack update (the Wine/ReactOS document manager removes the
+        // context after notifying sinks), so GetTop() here can still return
+        // the context being popped. Never probe or cache that answer.
+        let popped = pic.ok().ok();
         let dim = self.last_dim.borrow().clone();
         let ctx = dim.as_ref().and_then(|dim| {
             // SAFETY: read-only document-manager query on the interface stored at OnSetFocus; out is an owned interface ref.
             unsafe { dim.GetTop().ok() }
         });
-        self.probe_pill_editable_context(ctx.as_ref());
+        if ctx.as_ref().is_some_and(|top| {
+            popped
+                .as_ref()
+                .is_some_and(|p| Self::same_com_object(top, p))
+        }) {
+            // Pop still pending: re-probe on the next message-loop turn of
+            // our pill window (a wndproc-context edit session inside the pop
+            // frame is the re-entry shape that panicked hosts - the
+            // WM_APP_PILL_TOGGLE precedent). With no pill window there is
+            // nothing to show: just forget the cached answer so the next
+            // event re-probes.
+            if !self.post_deferred_pill_probe() {
+                *self.pill_probed_ctx.borrow_mut() = None;
+            }
+            return Ok(());
+        }
+        self.probe_pill_editable_context(ctx.as_ref(), false);
         self.sync_mode_pill_visibility();
         Ok(())
     }
@@ -2004,7 +2026,7 @@ impl TextService_Impl {
     /// context with no editable range leaves the gate closed. Called on
     /// document focus changes (ITfThreadMgrEventSink::OnSetFocus) and on
     /// context push/pop, before re-applying the pill rule.
-    fn update_pill_editable_context(&self) {
+    pub(crate) fn update_pill_editable_context(&self) {
         // Clone the interface OUT of the RefCell before the probe: the
         // RequestEditSession below re-enters this host synchronously
         // (DoEditSession on this thread), and OnSetFocus starts with a
@@ -2015,25 +2037,36 @@ impl TextService_Impl {
             // SAFETY: read-only document-manager query on the interface stored at OnSetFocus; out is an owned interface ref.
             unsafe { dim.GetTop().ok() }
         });
-        self.probe_pill_editable_context(ctx.as_ref());
+        // #24 review: a document can flip read-only while it stays focused
+        // (no push/pop, no focus event between), so a same-context skip on a
+        // FOCUS transition would keep a stale gate. We always pay the probe
+        // here; the push/pop paths keep the skip because they fire for every
+        // transitory context and are not focus changes. A flip with no TSF
+        // event at all is not observable without an app-implemented
+        // ITfStatusSink - accepted: the pill is cosmetic and the gate fails
+        // closed at the next probe.
+        self.probe_pill_editable_context(ctx.as_ref(), true);
     }
 
     /// Probe `ctx` for an editable text range and store the gate answer.
     /// Shared by OnSetFocus and context push/pop (focus can move between
     /// contexts inside one document without another OnSetFocus, so a stale
     /// "editable" must not survive over a non-text surface). `None` (no
-    /// focused document) closes the gate. Skips ONLY when `ctx` is the
-    /// context already probed - never merely because the pill does not
-    /// exist (that skip was tried and broke a test: a pill created later
-    /// would inherit a stale gate).
-    fn probe_pill_editable_context(&self, ctx: Option<&ITfContext>) {
+    /// focused document) closes the gate. With `force` false, skips ONLY
+    /// when `ctx` is the context already probed - never merely because the
+    /// pill does not exist (that skip was tried and broke a test: a pill
+    /// created later would inherit a stale gate); focus transitions pass
+    /// `force` true (see update_pill_editable_context).
+    fn probe_pill_editable_context(&self, ctx: Option<&ITfContext>, force: bool) {
         if let Some(ctx) = ctx {
-            let probed = self.pill_probed_ctx.borrow();
-            if probed
-                .as_ref()
-                .is_some_and(|prev| std::ptr::eq(prev.as_raw(), ctx.as_raw()))
-            {
-                return; // same context: the answer cannot have changed
+            if !force {
+                let probed = self.pill_probed_ctx.borrow();
+                if probed
+                    .as_ref()
+                    .is_some_and(|prev| Self::same_com_object(prev, ctx))
+                {
+                    return; // same context: skipped on push/pop only (see `force`)
+                }
             }
         }
         let editable = ctx
@@ -2041,6 +2074,25 @@ impl TextService_Impl {
         self.pill_editable_context.set(editable);
         *self.pill_probed_ctx.borrow_mut() = ctx.cloned();
         crate::alog!("pill: editable text context={}", editable);
+    }
+
+    /// COM identity compare for TSF contexts: a context is ONE COM object
+    /// and TSF hands out the same interface pointer for it on this thread,
+    /// so raw pointer equality answers "is this the context already
+    /// probed". A false negative (different pointer, same context) costs
+    /// one extra probe - the fail-safe direction; a false positive would
+    /// need two live contexts at one address, impossible while both are
+    /// held (the cached one and the argument).
+    fn same_com_object(a: &ITfContext, b: &ITfContext) -> bool {
+        std::ptr::eq(a.as_raw(), b.as_raw())
+    }
+
+    /// #24: defer an editable-context re-probe to our pill window's message
+    /// loop (see OnPopContext - the pop may not have completed when the
+    /// callback runs). Returns false when no pill window exists.
+    fn post_deferred_pill_probe(&self) -> bool {
+        let pill = *self.mode_pill.borrow();
+        pill.is_some_and(|pill| pill.post_probe())
     }
 
     /// S1: apply the foreground rule to this thread's pill (`pill_visible` —
@@ -3320,6 +3372,43 @@ mod tests {
                 sink.OnPopContext(&plain_ctx).unwrap();
                 assert!(svc.pill_editable_context.get());
             }
+        }
+
+        #[test]
+        fn focus_transition_reprobes_the_pill_gate_even_for_the_same_context() {
+            // A document can flip read-only while it stays focused: the
+            // focus path must not trust the same-context skip.
+            let svc = TextService::with_autocorrect(avro_keyboard_parser::Autocorrect::empty())
+                .into_object();
+            let (ctx, state) = test_context();
+            let dim: ITfDocumentMgr = TestDocMgr { top: ctx }.into_object().to_interface();
+            let sink: ITfThreadMgrEventSink = svc.to_interface();
+            unsafe {
+                sink.OnSetFocus(&dim, None).unwrap();
+                sink.OnSetFocus(&dim, None).unwrap();
+            }
+            assert_eq!(state.requests.borrow().len(), 2);
+        }
+
+        #[test]
+        fn pending_pop_is_deferred_not_probed_against_the_popped_context() {
+            // OnPopContext fires BEFORE the stack update (Wine/ReactOS
+            // document manager), so GetTop() still returns the popped
+            // context. Probing it inline would cache the wrong answer.
+            let svc = TextService::with_autocorrect(avro_keyboard_parser::Autocorrect::empty())
+                .into_object();
+            let (ctx, state) = test_context();
+            let dim: ITfDocumentMgr = TestDocMgr { top: ctx.clone() }.into_object().to_interface();
+            let sink: ITfThreadMgrEventSink = svc.to_interface();
+            unsafe {
+                sink.OnSetFocus(&dim, None).unwrap();
+                let before = state.requests.borrow().len();
+                sink.OnPopContext(&ctx).unwrap();
+                assert_eq!(state.requests.borrow().len(), before, "no inline probe");
+            }
+            // No pill window in a test: the cached answer is dropped and the
+            // next event re-probes.
+            assert!(svc.pill_probed_ctx.borrow().is_none());
         }
 
         #[test]

@@ -280,13 +280,24 @@ pub(crate) fn context_is_editable(client_id: u32, ctx: &ITfContext) -> bool {
             false
         }
         Ok(hr) => {
-            // TSF reports refusals (TF_E_SYNCHRONOUS, TF_E_LOCKED,
-            // TS_E_READONLY) in phrSession, not as Err: log them, or a
-            // silently hidden pill is undebuggable.
+            // TSF reports the remaining refusals (TF_E_SYNCHRONOUS,
+            // TF_E_LOCKED) in phrSession, not as Err: log them, or a
+            // silently hidden pill is undebuggable. TS_E_READONLY never
+            // reaches this arm - it is decided in its own arm above.
             if hr.0 != 0 {
                 crate::alog!(
                     "pill gate: edit session not granted hr=0x{:08X} editable={:?} - hidden",
                     hr.0,
+                    editable.get()
+                );
+            } else {
+                // Granted: the read-only decision rested entirely on
+                // phrSession (a READWRITE request returns TS_E_READONLY and
+                // never runs DoEditSession), so a granted session means the
+                // document was writable and DoEditSession's answer is the
+                // range-readability verdict.
+                crate::alog!(
+                    "pill gate: granted, read-only decided in phrSession editable={:?}",
                     editable.get()
                 );
             }
