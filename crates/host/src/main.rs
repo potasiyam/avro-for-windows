@@ -6,6 +6,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::cell::Cell;
 use std::os::windows::ffi::OsStrExt;
 use std::time::Duration;
 
@@ -1407,14 +1408,48 @@ impl Host {
 
 static mut HOST: Option<Host> = None;
 
+thread_local! {
+    /// True while a `&mut Host` borrow is live on this thread. Modal loops
+    /// inside the borrow (TrackPopupMenu, MessageBoxW) pump messages, so a
+    /// nested wndproc call would otherwise create a second live `&mut Host`.
+    static HOST_BORROWED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `f` only when no Host borrow is already live on this thread. A
+/// nested call is logged and refused instead of aliasing the outer borrow.
+fn with_borrow_guard<R>(f: impl FnOnce() -> R) -> Option<R> {
+    if HOST_BORROWED.with(|b| b.replace(true)) {
+        probe("host: re-entrant HOST borrow ignored");
+        return None;
+    }
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            HOST_BORROWED.with(|b| b.set(false));
+        }
+    }
+    let _guard = Guard;
+    Some(f())
+}
+
 fn with_host<R>(f: impl FnOnce(&mut Host) -> R) -> Option<R> {
-    #[allow(static_mut_refs)]
-    // SAFETY: HOST is a process-wide static initialized before the window exists; every wndproc callback runs on the single UI thread that created it, so the mutable access is exclusive.
-    unsafe { HOST.as_mut() }.map(f)
+    with_borrow_guard(|| {
+        #[allow(static_mut_refs)]
+        // SAFETY: HOST is a process-wide static initialized before the window exists; every access runs on the single UI thread that created it, and `with_borrow_guard` refuses a nested borrow while a modal loop pumps messages.
+        let host = unsafe { HOST.as_mut() };
+        host.map(f)
+    })
+    .flatten()
 }
 
 // SAFETY: host window wndproc: HOST (below) is set before window creation and this is the process's only UI thread; every branch handles one message with locals — never unwraps, never re-enters TSF (the TIP posts WM_APP_BADGE here instead).
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // A modal loop inside a live HOST borrow pumps messages back here. Never
+    // re-enter the Host (two &mut would alias): let DefWindowProc handle it.
+    if HOST_BORROWED.with(Cell::get) {
+        probe(&format!("host: re-entrant message 0x{msg:04x} ignored"));
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    }
     match msg {
         WM_HOTKEY if wparam.0 as i32 == HOTKEY_ID => {
             with_host(|h| {
@@ -1694,6 +1729,33 @@ mod wait_branch_tests {
         assert!(badge_truth(&tids, 999, 0x0409, 42));
         // No leg matches a different process/thread.
         assert!(!badge_truth(&tids, 8, 0x0409, 43));
+    }
+
+    /// A modal loop inside a `&mut Host` borrow pumps messages back into the
+    /// wndproc; the nested dispatch must not obtain a second `&mut Host`.
+    #[test]
+    fn nested_host_borrow_is_refused_and_released() {
+        let outer = with_borrow_guard(|| {
+            assert!(
+                with_borrow_guard(|| ()).is_none(),
+                "nested borrow must be refused"
+            );
+            7
+        });
+        assert_eq!(outer, Some(7));
+        assert_eq!(
+            with_borrow_guard(|| 8),
+            Some(8),
+            "guard must be released after the outer call"
+        );
+    }
+
+    /// A panic inside the borrow still drops the guard (no poisoned state).
+    #[test]
+    fn host_borrow_guard_releases_on_panic() {
+        let r = std::panic::catch_unwind(|| with_borrow_guard(|| panic!("boom")));
+        assert!(r.is_err());
+        assert_eq!(with_borrow_guard(|| 9), Some(9));
     }
 }
 
