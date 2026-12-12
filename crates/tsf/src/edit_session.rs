@@ -197,7 +197,6 @@ impl ITfEditSession_Impl for RangeTextSession_Impl {
 #[implement(ITfEditSession)]
 pub(crate) struct EditableContextSession {
     context: ITfContext,
-    client_id: u32,
     /// One-shot answer: `None` = the session never ran (request refused).
     editable: Rc<Cell<Option<bool>>>,
 }
@@ -222,14 +221,12 @@ impl ITfEditSession_Impl for EditableContextSession_Impl {
             let mut cch = 0u32;
             // SAFETY: reads at most one UTF-16 unit from the session's own focused range into a local buffer.
             unsafe { range.GetText(ec, 0, &mut buf, &mut cch)? };
-            // A READWRITE request on a writable document yields a write
-            // cookie; a read-only document gets a downgraded one. A host
-            // that cannot answer fails OPEN (the granted session and the
-            // focused text range already prove a text context).
-            // SAFETY: read-only lock-rights query for this client; out is a local BOOL.
-            Ok(unsafe { ctx.InWriteSession(self.client_id) }
-                .map(|b| b.as_bool())
-                .unwrap_or(true))
+            // The granted session plus a readable focused range prove a
+            // text context. Read-only documents never reach here: the
+            // READWRITE request returns TS_E_READONLY in phrSession
+            // (MSDN), so DoEditSession does not run - see
+            // `context_is_editable`.
+            Ok(true)
         })()
         .unwrap_or(false);
         self.editable.set(Some(editable));
@@ -243,16 +240,45 @@ impl ITfEditSession_Impl for EditableContextSession_Impl {
 /// unreadable answer is `false` — fail CLOSED for visibility (a missing pill
 /// is recoverable; a stuck overlay over a non-text app is the reported bug).
 /// Same approved deviation as the input-scope read: no async retry.
+///
+/// Cost: one synchronous edit session per focus change / context push or
+/// pop. That is a document-lock round-trip on the TIP thread, but it runs
+/// only on focus transitions (never per keystroke), and the mode-pill gate
+/// is the only consumer. Acceptable: hiding a floating overlay on every
+/// non-text surface is worth one short lock per focus move, and the
+/// push/pop re-probe is skipped when the context is unchanged
+/// (`service::TextService_Impl::probe_pill_editable_context`).
 pub(crate) fn context_is_editable(client_id: u32, ctx: &ITfContext) -> bool {
     let editable = Rc::new(Cell::new(None));
     let session = EditableContextSession {
         context: ctx.clone(),
-        client_id,
         editable: editable.clone(),
     };
     let session: ITfEditSession = session.into_object().into_interface();
+    // TF_ES_READWRITE, not TF_ES_READ (review probe): the session only
+    // READS, but the read-only signal depends on the write request. MSDN
+    // RequestEditSession: "If the TF_ES_READWRITE flag is specified and the
+    // document is read-only, [phrSession] receives TS_E_READONLY." A
+    // TF_ES_READ request is granted on a read-only document too, so the
+    // pill would show over a read-only surface - the maintainer's decision
+    // is to hide it. Likewise MSDN InWriteSession is FALSE during any
+    // read-only session ("Receives zero if the client does not have an edit
+    // session or has a read-only edit session"), so a read lock cannot
+    // distinguish writable from read-only either. A read lock is less
+    // contentious, but it drops exactly the signal this gate exists for.
     // SAFETY: session request on the live context with explicit sync read/write flags; no RefCell borrow spans the COM call (AGENTS panic-safety rule).
     match unsafe { ctx.RequestEditSession(client_id, &session, TF_ES_READWRITE | TF_ES_SYNC) } {
+        // Explicit read-only decision (maintainer): a read-only text
+        // context hides the pill - fail closed like every other refusal.
+        // TSF reports this in phrSession and never runs DoEditSession.
+        Ok(hr) if hr == TS_E_READONLY => {
+            crate::alog!(
+                "pill gate: edit session not granted hr=0x{:08X} editable={:?} - hidden",
+                hr.0,
+                editable.get()
+            );
+            false
+        }
         Ok(hr) => {
             // TSF reports refusals (TF_E_SYNCHRONOUS, TF_E_LOCKED,
             // TS_E_READONLY) in phrSession, not as Err: log them, or a

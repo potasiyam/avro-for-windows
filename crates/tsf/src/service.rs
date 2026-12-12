@@ -458,6 +458,10 @@ pub struct TextService {
     /// The mode pill's text-input gate — TSF activates on ANY hwnd focus,
     /// so foreground ownership alone is not enough to show it.
     pill_editable_context: Cell<bool>,
+    /// The context the #24 gate was last probed against. Context push/pop
+    /// re-probes skip when the focused context is unchanged, so the sync
+    /// edit session stays a focus-transition cost only.
+    pill_probed_ctx: RefCell<Option<ITfContext>>,
     /// Text-edit sink context + cookie (weasel `_InitTextEditSink`): advised
     /// on the focused document's top context; OnEndEdit closes the word when
     /// the caret moves out of the composition range (otherwise the candidate
@@ -565,6 +569,7 @@ impl TextService {
             integrated_style: Cell::new(false),
             last_dim: RefCell::new(None),
             pill_editable_context: Cell::new(false),
+            pill_probed_ctx: RefCell::new(None),
             text_edit_sink_ctx: RefCell::new(None),
             text_edit_sink_cookie: Cell::new(u32::MAX), // TF_INVALID_COOKIE
             text_layout_sink_ctx: RefCell::new(None),
@@ -888,8 +893,10 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
             crate::alog!("langbar: button removed");
         }
         *self.last_dim.borrow_mut() = None;
-        // No focused document any more: close the pill's text-input gate.
+        // No focused document any more: close the pill's text-input gate
+        // and release the remembered probe context.
         self.pill_editable_context.set(false);
+        *self.pill_probed_ctx.borrow_mut() = None;
         // Tear the mode pill down on this thread (created at Activate like
         // the candidate window; #133 Ruling C).
         if let Some(pill) = self.mode_pill.borrow_mut().take() {
@@ -988,10 +995,26 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
         self.sync_mode_pill_visibility();
         Ok(())
     }
-    fn OnPushContext(&self, _pic: Ref<ITfContext>) -> Result<()> {
+    fn OnPushContext(&self, pic: Ref<ITfContext>) -> Result<()> {
+        // #24: focus can move between contexts inside one document without
+        // another OnSetFocus. Re-probe against the pushed context (the new
+        // top) so a stale "editable" never survives over a non-text
+        // surface; the probe is skipped when it is the context already
+        // probed (see probe_pill_editable_context).
+        self.probe_pill_editable_context(pic.ok().ok());
+        self.sync_mode_pill_visibility();
         Ok(())
     }
     fn OnPopContext(&self, _pic: Ref<ITfContext>) -> Result<()> {
+        // The popped context is no longer focused - re-probe the remaining
+        // top of the focused document, not the context being popped.
+        let dim = self.last_dim.borrow().clone();
+        let ctx = dim.as_ref().and_then(|dim| {
+            // SAFETY: read-only document-manager query on the interface stored at OnSetFocus; out is an owned interface ref.
+            unsafe { dim.GetTop().ok() }
+        });
+        self.probe_pill_editable_context(ctx.as_ref());
+        self.sync_mode_pill_visibility();
         Ok(())
     }
 }
@@ -1979,8 +2002,8 @@ impl TextService_Impl {
     /// document (`last_dim`). [`crate::edit_session::context_is_editable`]
     /// runs an editable-range read under a real edit cookie; a refusal or a
     /// context with no editable range leaves the gate closed. Called on
-    /// document focus changes (ITfThreadMgrEventSink::OnSetFocus), before
-    /// re-applying the pill rule.
+    /// document focus changes (ITfThreadMgrEventSink::OnSetFocus) and on
+    /// context push/pop, before re-applying the pill rule.
     fn update_pill_editable_context(&self) {
         // Clone the interface OUT of the RefCell before the probe: the
         // RequestEditSession below re-enters this host synchronously
@@ -1988,16 +2011,35 @@ impl TextService_Impl {
         // borrow_mut of the same cell - holding the Ref across the COM call
         // would panic 'RefCell already borrowed'.
         let dim = self.last_dim.borrow().clone();
-        let editable = dim
-            .as_ref()
-            .and_then(|dim| {
-                // SAFETY: read-only document-manager query on the interface stored at OnSetFocus; out is an owned interface ref.
-                unsafe { dim.GetTop().ok() }
-            })
-            .is_some_and(|ctx| {
-                crate::edit_session::context_is_editable(self.client_id.get(), &ctx)
-            });
+        let ctx = dim.as_ref().and_then(|dim| {
+            // SAFETY: read-only document-manager query on the interface stored at OnSetFocus; out is an owned interface ref.
+            unsafe { dim.GetTop().ok() }
+        });
+        self.probe_pill_editable_context(ctx.as_ref());
+    }
+
+    /// Probe `ctx` for an editable text range and store the gate answer.
+    /// Shared by OnSetFocus and context push/pop (focus can move between
+    /// contexts inside one document without another OnSetFocus, so a stale
+    /// "editable" must not survive over a non-text surface). `None` (no
+    /// focused document) closes the gate. Skips ONLY when `ctx` is the
+    /// context already probed - never merely because the pill does not
+    /// exist (that skip was tried and broke a test: a pill created later
+    /// would inherit a stale gate).
+    fn probe_pill_editable_context(&self, ctx: Option<&ITfContext>) {
+        if let Some(ctx) = ctx {
+            let probed = self.pill_probed_ctx.borrow();
+            if probed
+                .as_ref()
+                .is_some_and(|prev| std::ptr::eq(prev.as_raw(), ctx.as_raw()))
+            {
+                return; // same context: the answer cannot have changed
+            }
+        }
+        let editable = ctx
+            .is_some_and(|ctx| crate::edit_session::context_is_editable(self.client_id.get(), ctx));
         self.pill_editable_context.set(editable);
+        *self.pill_probed_ctx.borrow_mut() = ctx.cloned();
         crate::alog!("pill: editable text context={}", editable);
     }
 
@@ -2729,8 +2771,10 @@ mod tests {
             refuse_session: Cell<bool>,
             /// #24 probe answers: no focused selection range.
             no_selection: Cell<bool>,
-            /// #24 probe answers: the granted cookie has write access.
-            write_cookie: Cell<bool>,
+            /// #24 probe answers: the READWRITE request hits a read-only
+            /// document, so phrSession is TS_E_READONLY and the session
+            /// never runs (MSDN RequestEditSession).
+            readonly_session: Cell<bool>,
         }
 
         #[implement(ITfContext, ITfSource)]
@@ -2749,6 +2793,13 @@ mod tests {
                 if self.state.refuse_session.get() {
                     return Err(windows::core::Error::from(E_UNEXPECTED));
                 }
+                if self.state.readonly_session.get() {
+                    // A READWRITE request on a read-only document: TSF
+                    // reports TS_E_READONLY in phrSession and does NOT run
+                    // the session (MSDN RequestEditSession / the reviewer's
+                    // short-circuit finding).
+                    return Ok(windows::Win32::UI::TextServices::TS_E_READONLY);
+                }
                 if let Ok(session) = pes.ok() {
                     // SAFETY: fake in-crate host granting a synchronous edit
                     // cookie (7) to the session it just received.
@@ -2757,7 +2808,10 @@ mod tests {
                 Ok(HRESULT(0))
             }
             fn InWriteSession(&self, _tid: u32) -> windows::core::Result<BOOL> {
-                Ok(BOOL(self.state.write_cookie.get() as i32))
+                // The production probe no longer consults this (read-only is
+                // signalled by TS_E_READONLY in phrSession); kept only to
+                // satisfy the interface, answering "no write lock".
+                Ok(BOOL(0))
             }
             #[allow(clippy::too_many_arguments)]
             fn GetSelection(
@@ -3196,10 +3250,11 @@ mod tests {
         #[test]
         fn editable_context_probe_grants_only_a_writable_text_range() {
             let (ctx, state) = test_context();
-            state.write_cookie.set(true);
             assert!(crate::edit_session::context_is_editable(123, &ctx));
             // The probe asks for a synchronous READ/WRITE lock (it never
-            // writes) under the registered client id.
+            // writes) under the registered client id: TF_ES_READ would be
+            // granted on a read-only document too, losing the TS_E_READONLY
+            // signal the gate relies on (see context_is_editable).
             assert_eq!(
                 state.requests.borrow()[0],
                 (123, TF_ES_READWRITE | TF_ES_SYNC)
@@ -3207,10 +3262,13 @@ mod tests {
         }
 
         #[test]
-        fn editable_context_probe_rejects_a_read_only_cookie() {
-            // A read-only document gets a downgraded cookie, not a write one.
+        fn editable_context_probe_rejects_a_read_only_document() {
+            // Maintainer decision: a read-only text context hides the pill
+            // (fail closed). TSF answers TS_E_READONLY in phrSession for a
+            // READWRITE request on a read-only document and never runs the
+            // session, so the gate must close from the phrSession code.
             let (ctx, state) = test_context();
-            state.write_cookie.set(false);
+            state.readonly_session.set(true);
             assert!(!crate::edit_session::context_is_editable(123, &ctx));
         }
 
@@ -3219,7 +3277,6 @@ mod tests {
             // TSF activates on any hwnd focus; a non-text surface has no
             // focused range to read.
             let (ctx, state) = test_context();
-            state.write_cookie.set(true);
             state.no_selection.set(true);
             assert!(!crate::edit_session::context_is_editable(123, &ctx));
         }
@@ -3229,17 +3286,47 @@ mod tests {
             // The host refused the synchronous lock: fail closed for
             // visibility (no async retry, same as the input-scope read).
             let (ctx, state) = test_context();
-            state.write_cookie.set(true);
             state.refuse_session.set(true);
             assert!(!crate::edit_session::context_is_editable(123, &ctx));
+        }
+
+        #[test]
+        fn context_push_pop_reprobes_the_pill_gate() {
+            let svc = TextService::with_autocorrect(avro_keyboard_parser::Autocorrect::empty())
+                .into_object();
+            let (editable_ctx, editable_state) = test_context();
+            let (plain_ctx, plain_state) = test_context();
+            // The pushed non-text context: no focused range.
+            plain_state.no_selection.set(true);
+            let dim: ITfDocumentMgr = TestDocMgr {
+                top: editable_ctx.clone(),
+            }
+            .into_object()
+            .to_interface();
+            let sink: ITfThreadMgrEventSink = svc.to_interface();
+            unsafe {
+                sink.OnSetFocus(&dim, None).unwrap();
+                assert!(svc.pill_editable_context.get());
+                let probed = editable_state.requests.borrow().len();
+                // Pushing the SAME context: already probed, no new session.
+                sink.OnPushContext(&editable_ctx).unwrap();
+                assert_eq!(editable_state.requests.borrow().len(), probed);
+                // Pushing a different (non-text) context: re-probe, gate closes.
+                sink.OnPushContext(&plain_ctx).unwrap();
+                assert!(!svc.pill_editable_context.get());
+                assert_eq!(plain_state.requests.borrow().len(), 1);
+                // Popping it: the fake document's top is the editable context
+                // again, so the gate re-opens (a stale "hidden" would not).
+                sink.OnPopContext(&plain_ctx).unwrap();
+                assert!(svc.pill_editable_context.get());
+            }
         }
 
         #[test]
         fn document_focus_updates_the_pill_text_input_gate() {
             let svc = TextService::with_autocorrect(avro_keyboard_parser::Autocorrect::empty())
                 .into_object();
-            let (ctx, state) = test_context();
-            state.write_cookie.set(true);
+            let (ctx, _state) = test_context();
             let dim: ITfDocumentMgr = TestDocMgr { top: ctx }.into_object().to_interface();
             let sink: ITfThreadMgrEventSink = svc.to_interface();
             unsafe {
