@@ -14,10 +14,11 @@
          virtualizing StackLayout inside this page's ScrollViewer gets a 0-px
          effective viewport at the moment the expand storyboard runs, so it
          realizes 0/few rows. The Expander then measures header + 16-px min
-         content while the rows draw at full height afterwards, and the NEXT
-         SettingsExpander is stacked inside this one's content (repro: expand
-         Experimental and Compatibility - Compatibility's header renders over
-         Experimental's rows). Not DPI-specific; 125% just makes it obvious.
+         content while the rows draw at full height afterwards - so the rows
+         spill out of the measured box and the NEXT sibling SettingsExpander
+         is arranged on top of them (repro: expand Experimental and
+         Compatibility - Compatibility's header renders over Experimental's
+         rows). Not DPI-specific; 125% just makes it obvious.
          ItemsHeader is measured eagerly, so the section always reports its
          real height. Card attributes mirror the Toolkit's
          DefaultSettingsExpanderItemStyle (MinHeight 52, Padding 58,8,44,8,

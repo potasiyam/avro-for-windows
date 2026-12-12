@@ -3,10 +3,11 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
-    <!-- Toast pill, bottom-right (clear of the nav pane and the content's
-         leading edge). ok = green severity check, auto-dismiss 1.7 s;
-         error = danger, sticky with close. -->
-    <Grid VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="0,0,16,16">
+    <!-- Toast pill, bottom-right. Right margin clears the page scrollbar
+         (~9-21 px from the window edge): 16 put the pill's edge under it.
+         ok = green severity check, auto-dismiss 1.7 s; error = danger,
+         sticky with close. -->
+    <Grid VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="0,0,28,16">
         <InfoBar
             x:Name="Bar"
             IsOpen="False"
