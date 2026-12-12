@@ -4,7 +4,7 @@
 //! spec (classic has no injection); off-switch tests pin classic behavior.
 
 use avro_keyboard_parser::bangla::{B_AA, B_AAKAR, B_IKAR, B_M, B_R};
-use avro_keyboard_parser::{Engine, EngineOptions, PhoneticMode, WordDb};
+use avro_keyboard_parser::{Engine, EngineOptions, LanguageModel, PhoneticMode, WordDb};
 
 fn db_path() -> std::path::PathBuf {
     let baked = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/Database.db3");
@@ -141,4 +141,64 @@ fn restore_requires_save_candidate_to_be_on() {
 
     assert_eq!(out, ami());
     assert!(!e.last_candidates().contains(&saved));
+}
+
+/// Deterministic LM that scores exactly one word above everything else.
+struct PreferLm {
+    top: String,
+}
+
+impl LanguageModel for PreferLm {
+    fn unigram(&self, w: &str) -> u32 {
+        if w == self.top {
+            1_000_000
+        } else {
+            0
+        }
+    }
+    fn bigram(&self, _prev: &str, _w: &str) -> u32 {
+        0
+    }
+    fn successors(&self, _ctx: &[&str], _k: usize) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// SmartRank is a PRODUCT default (ON): a remembered pick must still win the
+/// selection when LM ordering is active. The CandidateDict override sits on
+/// top of the LM row-0 default, so the memory must beat the LM's preferred
+/// row, not just the classic one.
+#[test]
+fn remembered_pick_wins_selection_when_lm_ordering_is_active() {
+    let mut e = Engine::new(EngineOptions {
+        phonetic_mode: PhoneticMode::Dict,
+        save_candidate: true,
+        restore_saved_candidate: true,
+        smart_rank: true, // the product default
+        ..Default::default()
+    });
+    e.attach_db(WordDb::open(&db_path()).expect("real db"));
+    // The LM prefers আমি, the classic first row, over everything else.
+    e.attach_lm(std::sync::Arc::new(PreferLm { top: ami() }));
+
+    let saved = amra();
+    e.with_candidate_dict(std::iter::once(("ami".to_string(), saved.clone())).collect());
+
+    let mut out = String::new();
+    for c in "ami".chars() {
+        out = e.translate(c);
+    }
+
+    assert_eq!(out, saved, "the remembered pick wins over the LM's row 0");
+    let list = e.last_candidates();
+    assert_eq!(
+        list[0],
+        ami(),
+        "LM ordering is active: row 0 is the LM's pick"
+    );
+    assert_eq!(
+        list.iter().position(|c| *c == saved),
+        e.selected_index(),
+        "the selected index points at the remembered pick"
+    );
 }

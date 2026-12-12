@@ -5,18 +5,22 @@
 //! Real-DB facts (committed Database.db3): `ekta` classic list is
 //! [এক্টা, একতা, একটা, ekta] (issue #25 shows the same four rows in a
 //! different tie order) with the default selection on row 1 though the LM
-//! has never seen row 0. Verified unigrams: একটা=79599, একতা=396, এক্টা=0.
+//! has never seen row 0. Verified unigrams, measured from the real data/lm
+//! pack (lm-pack-v1): একটা=79599, একতা=396, এক্টা=0 — the numbers the
+//! hardcoded TestLm below reproduces.
 //!
-//! Needs the real DB (loud skip otherwise); the LM is a local test model so
-//! no LM pack is required.
+//! Needs the real DB (loud skip otherwise). The order tests use a local
+//! TestLm so no LM pack is required; the real-LM variant skips loudly
+//! without data/lm (require_real_lm!).
 
 use std::path::{Path, PathBuf};
 
 use avro_keyboard_parser::bangla::{
-    B_AA, B_AAKAR, B_B, B_E, B_HASANTA, B_I, B_IIKAR, B_IKAR, B_K, B_M, B_T, B_TT, B_UKAR,
+    B_AA, B_AAKAR, B_B, B_E, B_HASANTA, B_I, B_IIKAR, B_IKAR, B_K, B_M, B_S, B_SH, B_T, B_TT,
+    B_UKAR,
 };
 use avro_keyboard_parser::{
-    Autocorrect, Engine, EngineOptions, LanguageModel, PhoneticMode, WordDb,
+    Autocorrect, Engine, EngineOptions, FstLm, LanguageModel, PhoneticMode, WordDb,
 };
 
 fn repo_data(name: &str) -> PathBuf {
@@ -36,6 +40,18 @@ macro_rules! require_real_db {
                 "SKIP: data/Database.db3 is missing/0-byte on this clone; \
                  the #25 candidate-order test needs the real DB"
             );
+            return;
+        }
+    };
+}
+
+/// Loud skip for the real-LM variant (same convention as
+/// `require_real_lm!` in word_completion.rs): data/lm is MSI-build-time
+/// fetched only, so test/CI runners may never see it.
+macro_rules! require_real_lm {
+    () => {
+        if FstLm::open(&repo_data("lm")).is_none() {
+            eprintln!("SKIP: no lm blobs at data/lm — the real-LM variant needs them");
             return;
         }
     };
@@ -243,4 +259,63 @@ fn lm_ties_keep_classic_relative_order() {
         "stable sort: ties keep classic order"
     );
     assert_eq!(e.selected_index(), Some(0), "LM mode still selects row 0");
+}
+
+/// The same `ekta` order with the REAL LM: the TestLm scores above are this
+/// pack's measured unigrams, so the shipped model must agree row for row.
+#[test]
+fn ekta_is_lm_ordered_with_the_real_lm() {
+    require_real_db!();
+    require_real_lm!();
+    let (ekta, ekta_alt, ekta_half) = ekta_rows();
+    let mut e = Engine::new(EngineOptions {
+        phonetic_mode: PhoneticMode::Dict,
+        smart_rank: true,
+        ..Default::default()
+    });
+    e.attach_db(WordDb::open(&repo_data("Database.db3")).expect("open Database.db3"));
+    e.with_autocorrect(Autocorrect::load(&repo_data("autodict.dct")));
+    e.attach_lm(std::sync::Arc::new(
+        FstLm::open(&repo_data("lm")).expect("lm blobs checked by require_real_lm!"),
+    ));
+
+    let committed = typed(&mut e, "ekta");
+    assert_eq!(
+        e.last_candidates(),
+        &[ekta.clone(), ekta_alt, ekta_half, "ekta".to_string()],
+        "the shipped LM reproduces the TestLm order (79599 > 396 > 0)"
+    );
+    assert_eq!(committed, ekta, "row 0 is the default selection");
+    assert_eq!(e.selected_index(), Some(0));
+}
+
+/// Single letter: `mid_len == 1` keeps classic `SelectFirstItem = T1` even
+/// when the LM ranks a dictionary row higher (the `mid_len > 1` carve-out).
+#[test]
+fn single_letter_keeps_classic_t1_selection_with_lm() {
+    require_real_db!();
+    let t1 = B_S.to_string(); // স
+    let sh = B_SH.to_string(); // শ
+    let mut e = engine(true, Some(TestLm::new(&[(&sh, 999_999)])));
+    let committed = typed(&mut e, "s");
+    assert_eq!(committed, t1, "mid_len == 1 keeps SelectFirstItem = T1");
+    assert_eq!(e.selected_index(), Some(0));
+    assert_eq!(
+        e.last_candidates()[0],
+        t1,
+        "the single-letter list is not reranked"
+    );
+
+    // The LM preference is real: ranking the same rows WOULD put শ first.
+    let bengali_rows = e.last_candidates()[..e.last_candidates().len() - 1].to_vec();
+    let ranked = avro_keyboard_parser::engine::smartrank_rank(
+        &TestLm::new(&[(&sh, 999_999)]),
+        None,
+        1.0,
+        bengali_rows,
+    );
+    assert_eq!(
+        ranked[0], sh,
+        "sanity: the LM outranks T1 when ranking runs"
+    );
 }
