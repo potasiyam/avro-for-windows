@@ -4,7 +4,7 @@
 //! `TextService` on the host UI thread. Presentation only — the semantic
 //! layer (list contents, selection order, persistence) lives in the engine.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::{Mutex, Once};
 
 use windows::core::{implement, ComObject, ComObjectInner, Interface, Result, BOOL, PCWSTR, PWSTR};
@@ -1183,25 +1183,40 @@ pub(crate) fn foreground_owner() -> (u32, u32) {
     }
 }
 
-/// The foreground window's executable file name, lowercased (e.g.
-/// "notepad.exe") — the key the per-app pill opt-out list stores. `None`
-/// when neither the foreground process nor our own module is readable.
-pub(crate) fn foreground_exe_name() -> Option<String> {
+/// The foreground executable's (lowercased match key, raw file name) pair,
+/// captured when the pill menu is invoked: the foreground can change while
+/// the posted menu message waits in the queue, so the handler must target
+/// the app that was actually right-clicked, and the label shows its real
+/// casing (matching stays case-insensitive on the key).
+fn foreground_exe_identity() -> Option<(String, String)> {
     let (_, pid) = foreground_owner();
-    if pid != 0 {
-        if let Some(name) = process_exe_name(pid) {
-            return Some(name);
-        }
-    }
-    // Fallback: the pill only shows while the foreground belongs to THIS
-    // process (pill_visible's tid/pid legs), so our own module name is the
-    // same app when the foreground query is refused (protected processes).
-    own_exe_name()
+    let path = exe_path_for_pid(pid)?;
+    Some((exe_file_name(&path), exe_display_name(&path)))
 }
 
-/// File name of one process's executable, lowercased. `None` when the
-/// process cannot be opened or queried.
-fn process_exe_name(pid: u32) -> Option<String> {
+/// File name of one process's executable, lowercased. `pid` is the
+/// foreground owner the caller already read (0 = unreadable).
+fn exe_name_for_pid(pid: u32) -> Option<String> {
+    exe_path_for_pid(pid).map(|path| exe_file_name(&path))
+}
+
+/// Full executable path for a foreground pid, falling back to our own
+/// module: the pill only shows while the foreground belongs to THIS process
+/// (pill_visible's tid/pid legs), so our module is the same app when the
+/// foreground query is refused (protected processes). UWP frames report
+/// ApplicationFrameHost.exe, not the hosted app (accepted caveat).
+fn exe_path_for_pid(pid: u32) -> Option<String> {
+    if pid != 0 {
+        if let Some(path) = process_exe_path(pid) {
+            return Some(path);
+        }
+    }
+    own_exe_path()
+}
+
+/// Full executable path of one process. `None` when the process cannot be
+/// opened or queried.
+fn process_exe_path(pid: u32) -> Option<String> {
     // SAFETY: read-only process query; the handle is closed on every path and the path buffer is a local out-buffer.
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
@@ -1218,28 +1233,32 @@ fn process_exe_name(pid: u32) -> Option<String> {
         if !ok || len == 0 {
             return None;
         }
-        Some(exe_file_name(&String::from_utf16_lossy(
-            &buf[..len as usize],
-        )))
+        Some(String::from_utf16_lossy(&buf[..len as usize]))
     }
 }
 
-/// This DLL host process's executable file name, lowercased.
-fn own_exe_name() -> Option<String> {
+/// This DLL host process's full executable path.
+fn own_exe_path() -> Option<String> {
     // SAFETY: local path buffer; the API writes at most the buffer length passed.
     unsafe {
         let mut buf = [0u16; 512];
         let len = GetModuleFileNameW(None, &mut buf) as usize;
-        (len > 0).then(|| exe_file_name(&String::from_utf16_lossy(&buf[..len])))
+        (len > 0).then(|| String::from_utf16_lossy(&buf[..len]))
     }
 }
 
 /// Last path component, lowercased ("C:\\X\\Notepad.EXE" -> "notepad.exe").
 fn exe_file_name(path: &str) -> String {
+    exe_display_name(path).to_lowercase()
+}
+
+/// Last path component with its original casing ("C:\\X\\Notepad.EXE" ->
+/// "Notepad.EXE") — what the pill menu's label shows.
+fn exe_display_name(path: &str) -> String {
     path.rsplit(['\\', '/'])
         .next()
         .unwrap_or_default()
-        .to_lowercase()
+        .to_string()
 }
 
 /// Per-app opt-out decision (unit-tested): the pill is hidden when the
@@ -1249,16 +1268,20 @@ pub(crate) fn pill_hidden_for_app(hidden_apps: &[String], exe: &str) -> bool {
     !exe.is_empty() && hidden_apps.iter().any(|a| a.eq_ignore_ascii_case(exe))
 }
 
-/// Per-app opt-out for the pill, read live: true when the foreground
-/// executable is in the persisted hidden list. The hive is read per
+/// Per-app opt-out for the pill, read live: true when the executable of the
+/// foreground process is in the persisted hidden list. The hive is read per
 /// evaluation (foreground/focus events, not keystrokes) so a right-click
 /// menu flip or a settings-app edit applies without a restart.
-pub(crate) fn pill_hidden_for_foreground() -> bool {
+///
+/// `fg_pid` is the foreground owner the caller already read for
+/// `pill_visible`: taking it (instead of querying the foreground again)
+/// keeps the veto attributed to the same app that passed the visibility rule.
+pub(crate) fn pill_hidden_for_foreground_pid(fg_pid: u32) -> bool {
     let apps = crate::settings::load_touch_pill_hidden_apps();
     if apps.is_empty() {
         return false;
     }
-    foreground_exe_name().is_some_and(|exe| pill_hidden_for_app(&apps, &exe))
+    exe_name_for_pid(fg_pid).is_some_and(|exe| pill_hidden_for_app(&apps, &exe))
 }
 
 struct PillState {
@@ -1284,6 +1307,48 @@ thread_local! {
     /// candidate window).
     static PILL_SVC: RefCell<*const crate::service::TextService_Impl> =
         const { RefCell::new(std::ptr::null()) };
+    /// The app captured at WM_RBUTTONUP for the deferred menu:
+    /// (lowercased match key, raw file name for the label). The foreground
+    /// can change while the posted message waits, so the handler must not
+    /// re-query and attribute the choice to a different app.
+    static PILL_MENU_TARGET: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
+    /// True while the pill's modal menu loop is running (see
+    /// `MenuOpenGuard`); the visibility sync defers while it is set.
+    static PILL_MENU_OPEN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// True while the pill's modal right-click menu is up. The visibility sync
+/// defers while it is: hiding the owner would dismiss the menu the user is
+/// interacting with (TrackPopupMenu's loop dispatches queued probes and
+/// foreground WinEvents to this same thread).
+pub(crate) fn pill_menu_open() -> bool {
+    PILL_MENU_OPEN.with(Cell::get)
+}
+
+/// RAII re-entrancy guard for the pill's right-click menu.
+/// `TrackPopupMenu` runs a modal message loop that dispatches queued
+/// messages back into the same wndproc: a second `WM_APP_PILL_MENU` (fast
+/// double right-click) would nest a second menu. Dropped when the loop
+/// returns, on every path.
+struct MenuOpenGuard;
+
+impl MenuOpenGuard {
+    /// `None` when a menu is already open on this thread.
+    fn enter() -> Option<Self> {
+        PILL_MENU_OPEN.with(|open| {
+            if open.replace(true) {
+                None
+            } else {
+                Some(MenuOpenGuard)
+            }
+        })
+    }
+}
+
+impl Drop for MenuOpenGuard {
+    fn drop(&mut self) {
+        PILL_MENU_OPEN.with(|open| open.set(false));
+    }
 }
 
 // SAFETY: EVENT_SYSTEM_FOREGROUND callback (WINEVENT_OUTOFCONTEXT) is delivered on the registering TIP thread's pump; the TLS slot it reads belongs to that same thread and holds the service pointer only while the hook is alive (unhooked at WM_DESTROY before the slot clears). Never unwraps (COM-callback panic rule).
@@ -1348,6 +1413,10 @@ extern "system" fn pill_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
             LRESULT(0)
         },
         WM_RBUTTONUP => unsafe {
+            // Capture the clicked app NOW: the menu handler runs when the
+            // posted message is dispatched, and the foreground may have
+            // changed by then (it must never target a different app).
+            PILL_MENU_TARGET.with(|target| *target.borrow_mut() = foreground_exe_identity());
             // Same deferral for the per-app opt-out menu.
             // SAFETY: Win32 message post to our own window; result ignored by design (a lost post loses one click).
             let _ = PostMessageW(Some(hwnd), WM_APP_PILL_MENU, WPARAM(0), LPARAM(0));
@@ -1411,35 +1480,46 @@ extern "system" fn pill_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
     }
 }
 
-// SAFETY: same hwnd/GWLP_USERDATA contract as pill_wnd_proc; shows the per-app opt-out menu and applies the choice.
+// SAFETY: same hwnd/GWLP_USERDATA contract as pill_wnd_proc; shows the per-app opt-out menu and applies the choice. Holds MenuOpenGuard for the modal loop, so a re-entrant dispatch is a no-op.
 unsafe fn show_pill_app_menu(hwnd: HWND) -> LRESULT {
     // SAFETY: GWLP_USERDATA holds the PillState box set at window creation; a non-null read always dereferences a valid allocation.
     unsafe {
+        // One menu per pill: TrackPopupMenu's modal loop re-enters this
+        // wndproc (queued second right-click, probe, foreground WinEvent).
+        let Some(guard) = MenuOpenGuard::enter() else {
+            return LRESULT(0);
+        };
         let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
         if p == 0 {
             return LRESULT(0);
         }
         let state = &*(p as *const PillState);
-        let Some(exe) = foreground_exe_name() else {
+        // Captured at WM_RBUTTONUP (see there): never re-query here, or a
+        // foreground change between click and dispatch would target a
+        // different app than the one the user right-clicked.
+        let Some((exe, display)) = PILL_MENU_TARGET.with(|target| target.borrow_mut().take())
+        else {
             return LRESULT(0); // no app to attribute the choice to
         };
-        let hidden = crate::settings::load_touch_pill_hidden_apps();
-        let is_hidden = pill_hidden_for_app(&hidden, &exe);
-        let label = if is_hidden {
-            format!("Show in {exe}")
-        } else {
-            format!("Hide in {exe}")
-        };
+        // An app in the hidden list has its pill hidden, so it cannot be
+        // right-clicked: this menu only ever offers to hide.
+        let label = format!("Hide in {display}");
         let Ok(menu) = CreatePopupMenu() else {
             return LRESULT(0); // no menu this click; the next right-click retries
         };
         let label: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
-        let _ = AppendMenuW(
+        if AppendMenuW(
             menu,
             MENU_ITEM_FLAGS(0),
             PILL_MENU_TOGGLE_APP,
             PCWSTR(label.as_ptr()),
-        );
+        )
+        .is_err()
+        {
+            // An itemless popup would show an empty menu: drop it instead.
+            let _ = DestroyMenu(menu);
+            return LRESULT(0);
+        }
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         // Classic dismissal recipe (host tray menu): foreground the owner
@@ -1457,12 +1537,14 @@ unsafe fn show_pill_app_menu(hwnd: HWND) -> LRESULT {
         );
         let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
-        if chosen.0 as usize == PILL_MENU_TOGGLE_APP {
-            let now_hidden = !is_hidden;
-            if crate::settings::set_touch_pill_hidden_app(&exe, now_hidden) {
-                crate::alog!("pill: app opt-out hidden={}", now_hidden);
-                (&*state.svc).sync_mode_pill_visibility();
-            }
+        // The modal loop is over: release the guard so the sync below (and
+        // any probe it deferred) can run again.
+        drop(guard);
+        if chosen.0 as usize == PILL_MENU_TOGGLE_APP
+            && crate::settings::set_touch_pill_hidden_app(&exe, true)
+        {
+            crate::alog!("pill: app opt-out hidden={}", true);
+            (&*state.svc).sync_mode_pill_visibility();
         }
         LRESULT(0)
     }
@@ -2167,6 +2249,38 @@ mod tests {
         );
         assert_eq!(exe_file_name("chrome.exe"), "chrome.exe");
         assert_eq!(exe_file_name(""), "");
+    }
+
+    #[test]
+    fn exe_display_name_keeps_the_original_casing() {
+        // The menu label shows the real file name; matching uses the
+        // lowercased key, so casing never affects the opt-out decision.
+        assert_eq!(
+            exe_display_name(r"C:\Program Files\Notepad.EXE"),
+            "Notepad.EXE"
+        );
+        assert_eq!(exe_display_name("chrome.exe"), "chrome.exe");
+        assert_eq!(exe_display_name(""), "");
+    }
+
+    #[test]
+    fn menu_guard_admits_one_menu_at_a_time() {
+        // TrackPopupMenu's modal loop re-enters the wndproc: the second
+        // WM_APP_PILL_MENU must be refused, and the flag must clear only
+        // when the first menu's loop returns.
+        let first = MenuOpenGuard::enter();
+        assert!(first.is_some());
+        assert!(pill_menu_open());
+        assert!(MenuOpenGuard::enter().is_none());
+        assert!(pill_menu_open()); // the refused entry did not clear it
+        drop(first);
+        assert!(!pill_menu_open());
+        // After the loop returns the next right-click opens again.
+        let second = MenuOpenGuard::enter();
+        assert!(second.is_some());
+        assert!(pill_menu_open());
+        drop(second);
+        assert!(!pill_menu_open());
     }
 
     #[test]
