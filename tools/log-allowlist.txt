@@ -91,7 +91,7 @@ host: NIM_MODIFY balloon failed
 host: popup menu creation failed — click ignored
 host: re-armed
 host: re-entrant HOST borrow ignored
-host: re-entrant message 0x{msg:04x} ignored
+host: re-entrant message 0x{msg:04x} dropped (deferred queue full)
 host: repeat while held ignored (release-gate)
 host: second instance — signaled, exiting
 host: show settings — signaled the running config app

@@ -6,7 +6,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::os::windows::ffi::OsStrExt;
 use std::time::Duration;
 
@@ -55,8 +56,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MENU_ITEM_FLAGS, MF_CHECKED, MSG, MSGFLT_ALLOW, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT,
     SM_CXSMICON, SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE,
     WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_LBUTTONUP,
-    WM_NULL, WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW,
-    WS_OVERLAPPED, WTS_CONSOLE_CONNECT, WTS_REMOTE_CONNECT, WTS_SESSION_LOGON, WTS_SESSION_UNLOCK,
+    WM_NULL, WM_PAINT, WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE,
+    WNDCLASSW, WS_OVERLAPPED, WTS_CONSOLE_CONNECT, WTS_REMOTE_CONNECT, WTS_SESSION_LOGON,
+    WTS_SESSION_UNLOCK,
 };
 
 mod activation_sink;
@@ -1413,6 +1415,73 @@ thread_local! {
     /// inside the borrow (TrackPopupMenu, MessageBoxW) pump messages, so a
     /// nested wndproc call would otherwise create a second live `&mut Host`.
     static HOST_BORROWED: Cell<bool> = const { Cell::new(false) };
+    /// Messages dispatched while [`HOST_BORROWED`] is set, waiting for the
+    /// outermost borrow guard to release before they are re-posted.
+    static DEFERRED: RefCell<DeferredQueue> = RefCell::new(DeferredQueue::default());
+}
+
+/// Bound on [`DEFERRED`]: a process spamming our window must not grow the
+/// queue without limit. Anything beyond this is dropped with a probe line.
+const DEFERRED_CAP: usize = 64;
+
+/// A message held back during a modal loop, with the window it was sent to.
+#[derive(Clone, Copy, Debug)]
+struct DeferredMsg {
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+}
+
+/// Must a message dispatched while a HOST borrow is live be deferred?
+/// WM_TIMER and WM_PAINT are coalesced/recomputed by the system, so dropping
+/// one loses nothing. Everything else carries state (WM_APP_BADGE's tid set,
+/// update-install completion, WM_HOTKEY) and is redelivered instead.
+fn defer_while_borrowed(msg: u32) -> bool {
+    !matches!(msg, WM_TIMER | WM_PAINT)
+}
+
+/// FIFO of [`DeferredMsg`], bounded by [`DEFERRED_CAP`]. Pure data so the
+/// decide/queue/cap/drain logic is unit-testable without a window.
+#[derive(Default)]
+struct DeferredQueue {
+    entries: VecDeque<DeferredMsg>,
+}
+
+impl DeferredQueue {
+    /// Queue one message; false when full (the message is then dropped).
+    fn push(&mut self, m: DeferredMsg) -> bool {
+        if self.entries.len() >= DEFERRED_CAP {
+            return false;
+        }
+        self.entries.push_back(m);
+        true
+    }
+
+    /// Oldest queued message (FIFO redelivery order).
+    fn drain_one(&mut self) -> Option<DeferredMsg> {
+        self.entries.pop_front()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// Re-post every message deferred during the borrow, now that the `&mut Host`
+/// is gone. PostMessageW (not SendMessageW) keeps redelivery asynchronous and
+/// outside this drop; a dead hwnd makes it fail harmlessly.
+fn drain_deferred() {
+    loop {
+        let Some(m) = DEFERRED.with(|q| q.borrow_mut().drain_one()) else {
+            break;
+        };
+        // SAFETY: Win32 call with the message's own hwnd/wparam/lparam; a
+        // destroyed window simply makes PostMessageW return an error.
+        unsafe {
+            let _ = PostMessageW(Some(m.hwnd), m.msg, m.wparam, m.lparam);
+        }
+    }
 }
 
 /// Runs `f` only when no Host borrow is already live on this thread. A
@@ -1426,6 +1495,9 @@ fn with_borrow_guard<R>(f: impl FnOnce() -> R) -> Option<R> {
     impl Drop for Guard {
         fn drop(&mut self) {
             HOST_BORROWED.with(|b| b.set(false));
+            // The &mut Host is gone now: redeliver what the modal loop pumped
+            // in while it was live.
+            drain_deferred();
         }
     }
     let _guard = Guard;
@@ -1445,9 +1517,25 @@ fn with_host<R>(f: impl FnOnce(&mut Host) -> R) -> Option<R> {
 // SAFETY: host window wndproc: HOST (below) is set before window creation and this is the process's only UI thread; every branch handles one message with locals — never unwraps, never re-enters TSF (the TIP posts WM_APP_BADGE here instead).
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // A modal loop inside a live HOST borrow pumps messages back here. Never
-    // re-enter the Host (two &mut would alias): let DefWindowProc handle it.
+    // re-enter the Host (two &mut would alias). TIMER/PAINT are system-
+    // coalesced and may be dropped; every other message carries state and is
+    // queued for redelivery when the outermost borrow guard is released.
     if HOST_BORROWED.with(Cell::get) {
-        probe(&format!("host: re-entrant message 0x{msg:04x} ignored"));
+        if defer_while_borrowed(msg) {
+            let queued = DEFERRED.with(|q| {
+                q.borrow_mut().push(DeferredMsg {
+                    hwnd,
+                    msg,
+                    wparam,
+                    lparam,
+                })
+            });
+            if !queued {
+                probe(&format!(
+                    "host: re-entrant message 0x{msg:04x} dropped (deferred queue full)"
+                ));
+            }
+        }
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
     match msg {
@@ -1749,6 +1837,70 @@ mod wait_branch_tests {
         let r = std::panic::catch_unwind(|| with_borrow_guard(|| panic!("boom")));
         assert!(r.is_err());
         assert_eq!(with_borrow_guard(|| 9), Some(9));
+    }
+
+    fn dummy_msg(n: usize) -> DeferredMsg {
+        DeferredMsg {
+            hwnd: HWND(std::ptr::null_mut()),
+            msg: WM_APP_BADGE,
+            wparam: WPARAM(n),
+            lparam: LPARAM(0),
+        }
+    }
+
+    /// TIMER/PAINT are system-coalesced and may be dropped; every state-
+    /// carrying message must be deferred instead.
+    #[test]
+    fn timer_and_paint_are_dropped_everything_else_deferred() {
+        assert!(!defer_while_borrowed(WM_TIMER));
+        assert!(!defer_while_borrowed(WM_PAINT));
+        for msg in [
+            WM_HOTKEY,
+            WM_APP_BADGE,
+            WM_APP_TRAY,
+            WM_APP_UPDATE_INSTALLED,
+            WM_APP_UPDATE_INSTALL_FAILED,
+            WM_SETTINGCHANGE,
+            WM_CLOSE,
+        ] {
+            assert!(defer_while_borrowed(msg), "0x{msg:04x} must be deferred");
+        }
+    }
+
+    /// Redelivery preserves arrival order (FIFO): a badge insert must not
+    /// overtake the remove it followed.
+    #[test]
+    fn deferred_messages_drain_in_fifo_order() {
+        let mut q = DeferredQueue::default();
+        assert!(q.push(dummy_msg(1)));
+        assert!(q.push(dummy_msg(2)));
+        assert!(q.push(dummy_msg(3)));
+        assert_eq!(q.drain_one().unwrap().wparam.0, 1);
+        assert_eq!(q.drain_one().unwrap().wparam.0, 2);
+        assert_eq!(q.drain_one().unwrap().wparam.0, 3);
+        assert!(q.drain_one().is_none());
+    }
+
+    /// The cap bounds the queue; draining frees a slot again.
+    #[test]
+    fn deferred_queue_cap_holds_and_frees_on_drain() {
+        let mut q = DeferredQueue::default();
+        for i in 0..DEFERRED_CAP {
+            assert!(q.push(dummy_msg(i)), "entry {i} is within the cap");
+        }
+        assert!(!q.push(dummy_msg(999)), "the cap must reject overflow");
+        assert!(q.drain_one().is_some());
+        assert!(q.push(dummy_msg(999)), "draining makes room again");
+    }
+
+    #[test]
+    fn deferred_queue_is_empty_after_drain() {
+        let mut q = DeferredQueue::default();
+        for i in 0..5 {
+            q.push(dummy_msg(i));
+        }
+        while q.drain_one().is_some() {}
+        assert!(q.is_empty());
     }
 }
 
