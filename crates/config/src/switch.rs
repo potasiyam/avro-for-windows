@@ -114,6 +114,32 @@ const SHELL_PROCESS_CLASSES: &[&str] = &[
     "XamlExplorerHostIslandWindow",
 ];
 
+/// Processes that host shell UI surfaces: Start, Search, the notification
+/// center / flyouts. Their windows must be shell even when their class is
+/// shared with real apps. explorer.exe is deliberately NOT listed: it also
+/// owns real text windows (file-manager views), so it stays gated by the
+/// shell-pid + class check.
+const SHELL_HOST_EXES: &[&str] = &[
+    "StartMenuExperienceHost.exe",
+    "SearchHost.exe",
+    "ShellHost.exe",
+    "ShellExperienceHost.exe",
+    "TextInputHost.exe",
+];
+
+/// Does this image path belong to a shell-host process? (Case-insensitive,
+/// file name only.)
+fn exe_is_shell_host(path: &str) -> bool {
+    let name = path
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(path)
+        .to_ascii_lowercase();
+    SHELL_HOST_EXES
+        .iter()
+        .any(|e| e.eq_ignore_ascii_case(&name))
+}
+
 fn class_is_shell(class: &str) -> bool {
     SHELL_CLASSES.iter().any(|c| class.eq_ignore_ascii_case(c))
 }
@@ -126,20 +152,23 @@ fn class_is_shell_process(class: &str) -> bool {
 
 /// Pure classifier core (unit-testable): the shell window itself, a strong
 /// shell class, a window whose ROOT ancestor is one (taskbar-hosted
-/// buttons/XAML islands are children of `Shell_TrayWnd`), or a shell-owned
-/// surface of a class the shell shares with real apps.
+/// buttons/XAML islands are children of `Shell_TrayWnd`), a shell-owned
+/// surface of a class the shell shares with real apps, or a window hosted by
+/// one of the shell-host processes (Start/Search/ShellHost/...).
 fn shell_verdict(
     shell_hwnd: isize,
     hwnd: isize,
     class: &str,
     root_class: &str,
     same_process_as_shell: bool,
+    shell_host_process: bool,
 ) -> bool {
     (shell_hwnd != 0 && hwnd == shell_hwnd)
         || class_is_shell(class)
         || class_is_shell(root_class)
         || (same_process_as_shell
             && (class_is_shell_process(class) || class_is_shell_process(root_class)))
+        || shell_host_process
 }
 
 fn window_class(hwnd: HWND) -> String {
@@ -175,12 +204,16 @@ pub fn is_shell_window(hwnd: HWND) -> bool {
             windows::Win32::UI::WindowsAndMessaging::GA_ROOT,
         );
         let shell_pid = window_pid(shell);
+        let shell_host = process_image_name(window_pid(hwnd))
+            .map(|name| exe_is_shell_host(&name))
+            .unwrap_or(false);
         shell_verdict(
             shell.0 as isize,
             hwnd.0 as isize,
             &window_class(hwnd),
             &window_class(root),
             shell_pid != 0 && shell_pid == window_pid(hwnd),
+            shell_host,
         )
     }
 }
@@ -302,31 +335,38 @@ fn process_image_name(pid: u32) -> Option<String> {
 }
 
 /// Identity check for a remembered window (pure, unit-testable): HWNDs are
-/// RECYCLED, so the hwnd alone is never trusted at use time.
+/// RECYCLED, so the hwnd alone is never trusted at use time. tid+pid covers
+/// input identity (HKL/focus are per-thread); the class adds a cheap check
+/// against same-thread recycling.
+#[allow(clippy::too_many_arguments)]
 fn identity_ok(
     is_window: bool,
     live_tid: u32,
     live_pid: u32,
     want_tid: u32,
     want_pid: u32,
+    class_matches: bool,
     shell: bool,
 ) -> bool {
-    is_window && !shell && live_tid == want_tid && live_pid == want_pid
+    is_window && !shell && class_matches && live_tid == want_tid && live_pid == want_pid
 }
 
 /// The remembered last non-shell text window. HWNDs are recycled, so every
-/// use revalidates `(hwnd, tid, pid)` and re-reads the live focus/HKL.
-#[derive(Clone, Copy, Debug)]
+/// use revalidates `(hwnd, tid, pid, class)` and re-reads the live HKL.
+#[derive(Clone, Debug)]
 pub struct TextTarget {
     pub hwnd: isize,
     pub tid: u32,
     pub pid: u32,
-    pub focus: isize,
+    /// Class name at capture time: an extra identity bit for HWND recycling
+    /// within the same process AND thread.
+    pub class: String,
 }
 
 impl TextTarget {
-    /// Capture a foreground window as the target. Rejects the shell and our
-    /// own windows (host, mode pill, settings app).
+    /// Capture a foreground window as the target. Rejects the shell (incl.
+    /// shell-hosted processes) and our own windows (host, mode pill,
+    /// settings app).
     pub fn capture(hwnd: HWND) -> Option<Self> {
         if hwnd.is_invalid() || is_shell_window(hwnd) || is_own_window(hwnd) {
             return None;
@@ -336,16 +376,16 @@ impl TextTarget {
             hwnd: state.hwnd,
             tid: state.tid,
             pid: state.pid,
-            focus: state.focus,
+            class: window_class(hwnd),
         })
     }
 
-    pub fn hwnd(self) -> HWND {
+    pub fn hwnd(&self) -> HWND {
         HWND(self.hwnd as *mut _)
     }
 
-    /// Still the SAME window/thread/process (and not the shell)?
-    pub fn validate(self) -> bool {
+    /// Still the SAME window/thread/process/class (and not the shell)?
+    pub fn validate(&self) -> bool {
         let hwnd = self.hwnd();
         // SAFETY: IsWindow/GetWindowThreadProcessId on a possibly-dead handle are safe queries.
         let (is_window, live_tid, live_pid) = unsafe {
@@ -361,25 +401,38 @@ impl TextTarget {
             live_pid,
             self.tid,
             self.pid,
+            window_class(hwnd) == self.class,
             is_shell_window(hwnd),
         )
     }
+}
 
-    /// The thread's focus window RIGHT NOW (it can move after capture).
-    pub fn focus_now(self) -> isize {
-        focus_of(self.tid)
+/// Pure source-selection core (unit-testable): a VALIDATED remembered target
+/// wins even while the shell is foreground; the shell NEVER contributes;
+/// with no valid target only a real foreground is used.
+fn text_source(
+    target: Option<&TextTarget>,
+    target_valid: bool,
+    foreground_is_shell: bool,
+    foreground: Option<HWND>,
+) -> Option<HWND> {
+    match target {
+        Some(t) if target_valid => Some(t.hwnd()),
+        _ if foreground_is_shell => None,
+        _ => foreground,
     }
 }
 
 /// The ONE input source for badge, tooltip and toggle: the remembered text
 /// window when it is still valid, else the foreground ONLY if that is a
 /// real (non-shell, non-own) window. The shell never contributes.
-pub fn input_state(target: Option<TextTarget>) -> Option<InputState> {
-    let hwnd = match target {
-        Some(t) if t.validate() => t.hwnd(),
-        _ if foreground_is_shell() => return None,
-        _ => foreground_window()?,
-    };
+pub fn input_state(target: Option<&TextTarget>) -> Option<InputState> {
+    let hwnd = text_source(
+        target,
+        target.map(TextTarget::validate).unwrap_or(false),
+        foreground_is_shell(),
+        foreground_window(),
+    )?;
     if is_shell_window(hwnd) || is_own_window(hwnd) {
         return None;
     }
@@ -393,32 +446,23 @@ pub fn input_state(target: Option<TextTarget>) -> Option<InputState> {
 /// every call (never cached: it is a live global preference). It is
 /// REPORTED, not used to choose the activation scope: see [`switch_flags`].
 pub fn per_window_input() -> bool {
-    thread_local_from(|| {
-        use windows::Win32::UI::WindowsAndMessaging::{
-            SystemParametersInfoW, SPI_GETTHREADLOCALINPUTSETTINGS,
-            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-        };
-        let mut on = windows::core::BOOL(0);
-        let pv = (&mut on as *mut windows::core::BOOL).cast();
-        // SAFETY: SystemParametersInfoW with a local out-buffer for a GET action; no user input.
-        unsafe {
-            SystemParametersInfoW(
-                SPI_GETTHREADLOCALINPUTSETTINGS,
-                0,
-                Some(pv),
-                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-            )
-            .ok()
-            .map(|()| on.as_bool())
-            .unwrap_or(false)
-        }
-    })
-}
-
-/// Pure policy adapter (mockable SPI getter for tests): anything but an
-/// explicit TRUE means session-wide, the default Windows install.
-fn thread_local_from(spi: impl FnOnce() -> bool) -> bool {
-    spi()
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPI_GETTHREADLOCALINPUTSETTINGS, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    };
+    let mut on = windows::core::BOOL(0);
+    let pv = (&mut on as *mut windows::core::BOOL).cast();
+    // SAFETY: SystemParametersInfoW with a local out-buffer for a GET action; no user input.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETTHREADLOCALINPUTSETTINGS,
+            0,
+            Some(pv),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .ok()
+        .map(|()| on.as_bool())
+        .unwrap_or(false)
+    }
 }
 
 /// The `ActivateProfile` scope for one user-facing switch: ALWAYS
@@ -436,7 +480,7 @@ fn thread_local_from(spi: impl FnOnce() -> bool) -> bool {
 /// our session default in both Windows scopes: with per-window input ON the
 /// post moves the target thread; OFF, FORSESSION moves everything and the
 /// post is harmless.
-pub fn switch_flags(_per_window: bool) -> u32 {
+pub fn switch_flags() -> u32 {
     TF_IPPMF_FORSESSION
 }
 
@@ -498,18 +542,13 @@ pub fn achieved_mode() -> Option<bool> {
 ///    is what stays correct after Win+Space, which fires no foreground event;
 /// 2. otherwise the last ACHIEVED mode;
 /// 3. else the session default profile.
-pub fn mode_truth_at(target: Option<TextTarget>) -> Option<bool> {
+pub fn mode_truth_at(target: Option<&TextTarget>) -> Option<bool> {
     let observed = input_state(target).map(|s| s.bangla());
     let adopted = reconcile(None, observed);
     if let Some(b) = adopted {
         adopt_mode(b);
     }
     adopted.or_else(achieved_mode)
-}
-
-/// [`mode_truth_at`] for the current foreground window.
-pub fn mode_truth() -> Option<bool> {
-    mode_truth_at(None)
 }
 
 /// Initialize COM on the calling thread if not already done (idempotent for
@@ -765,15 +804,6 @@ pub fn foreground_input() -> Option<InputState> {
     window_input(foreground_window()?)
 }
 
-/// Badge truth for a REAL text window: its foreground HKL is the live
-/// signal (the session default can disagree with the per-thread input,
-/// §two-level-activation). Callers must first exclude the shell
-/// (`foreground_is_shell`) — the shell's HKL is never input truth. Bangla =
-/// LANG_BENGALI low byte 0x45 (the Avro TIP and its base Bengali layout).
-pub fn foreground_is_bangla() -> Option<bool> {
-    foreground_hkl().map(|(_, langid, _)| langid_is_bangla(langid))
-}
-
 /// Compact one-line profile dump for the probe log (`avro_config.log`).
 fn fmt_profile(p: &TF_INPUTPROCESSORPROFILE) -> String {
     format!(
@@ -854,12 +884,14 @@ fn window_langid(hwnd: HWND) -> Option<u16> {
     }
 }
 
-/// What the target's input actually reads after an attempt. The remembered
-/// window is revalidated and read LIVE (Win+Space moves its HKL with no
-/// foreground event, so a cached answer would be stale); without one, the
-/// foreground is read ONLY if it is a real text window (the shell's HKL is
-/// never input truth).
-fn target_observed(target: Option<TextTarget>) -> Option<bool> {
+/// HKL leg of the target's input after an attempt. The remembered window is
+/// revalidated and read LIVE (Win+Space moves its HKL with no foreground
+/// event, so a cached answer would be stale); without one, the foreground is
+/// read ONLY if it is a real text window (the shell's HKL is never input
+/// truth). This is the HKL leg only: `toggle` judges on the caller's
+/// combined truth first (HKL + TIP announce), because a successful Bangla
+/// switch in a TSF app leaves this leg at EN.
+fn target_observed(target: Option<&TextTarget>) -> Option<bool> {
     match target {
         Some(t) if t.validate() => window_langid(t.hwnd()).map(langid_is_bangla),
         _ if foreground_is_shell() => None,
@@ -871,16 +903,21 @@ fn target_observed(target: Option<TextTarget>) -> Option<bool> {
 /// ACHIEVED mode. `target` is the host's remembered last non-shell text
 /// window (tray clicks leave the shell foreground; the shell is never the
 /// direction source or the target). `current` is the caller's combined truth
-/// for that target (HKL leg + TIP announce); when absent the same ladder is
-/// evaluated here. Safe from any thread (initializes its own COM apartment).
+/// for that target (HKL leg + TIP announce); `observe` re-reads that same
+/// combined truth after each attempt so the retry/status judgement is not
+/// HKL-only. Safe from any thread (initializes its own COM apartment).
 ///
 /// Direction never comes from the shell. A switch that cannot take is
 /// REPORTED in the status line and the probe log, never retried silently,
 /// and a failed attempt never displaces the last achieved state (the badge
 /// must never show an unachieved mode).
-pub fn toggle(target: Option<TextTarget>, current: Option<bool>) -> ToggleOutcome {
+pub fn toggle(
+    target: Option<&TextTarget>,
+    current: Option<bool>,
+    observe: impl Fn() -> Option<bool>,
+) -> ToggleOutcome {
     let per_window = per_window_input();
-    let flags = switch_flags(per_window);
+    let flags = switch_flags();
     let switching_to_bangla = !current.or_else(|| mode_truth_at(target)).unwrap_or(false);
     let target_hwnd = target.filter(|t| t.validate()).map(|t| t.hwnd());
     crate::probe(&format!(
@@ -889,6 +926,9 @@ pub fn toggle(target: Option<TextTarget>, current: Option<bool>) -> ToggleOutcom
         target_hwnd.map(|h| h.0 as isize),
         target.map(|t| t.tid)
     ));
+    // Combined truth (HKL + TIP announce) when the caller can provide it;
+    // the HKL leg is the fallback. Never the shell.
+    let judged = || observe().or_else(|| target_observed(target));
     let mut status = if switching_to_bangla {
         switch_to_bangla_at(target_hwnd, flags)
     } else {
@@ -896,12 +936,12 @@ pub fn toggle(target: Option<TextTarget>, current: Option<bool>) -> ToggleOutcom
     };
     for attempt in 1..=3 {
         std::thread::sleep(std::time::Duration::from_millis(120));
-        match (switching_to_bangla, target_observed(target)) {
+        match (switching_to_bangla, judged()) {
             (_, None) => break, // no truth yet — accept the session answer
             (want, Some(got)) if want == got => break,
             (_, Some(got)) => {
                 crate::probe(&format!(
-                    "toggle: retry {attempt} - wanted {} observed {}; re-posting",
+                    "toggle: retry {attempt} - wanted {} combined-observed {}; re-posting",
                     if switching_to_bangla { "BN" } else { "EN" },
                     if got { "BN" } else { "EN" }
                 ));
@@ -915,7 +955,7 @@ pub fn toggle(target: Option<TextTarget>, current: Option<bool>) -> ToggleOutcom
             }
         }
     }
-    let observed = target_observed(target);
+    let observed = judged();
     if let Some(b) = reconcile(Some(switching_to_bangla), observed) {
         adopt_mode(b);
     }
@@ -925,7 +965,7 @@ pub fn toggle(target: Option<TextTarget>, current: Option<bool>) -> ToggleOutcom
     let status = match observed {
         Some(got) if got != switching_to_bangla => {
             crate::probe(&format!(
-                "toggle: NOT achieved - wanted {} observed {} last_achieved={:?}",
+                "toggle: NOT achieved - wanted {} combined-observed {} last_achieved={:?}",
                 if switching_to_bangla { "BN" } else { "EN" },
                 if got { "BN" } else { "EN" },
                 last_achieved()
@@ -1265,7 +1305,9 @@ mod tests {
     #[test]
     fn shell_classifier_knows_the_shell_and_rejects_text_windows() {
         // The shell window itself.
-        assert!(shell_verdict(0x100, 0x100, "Progman", "Progman", false));
+        assert!(shell_verdict(
+            0x100, 0x100, "Progman", "Progman", false, false
+        ));
         // Every strong shell surface, even when GetShellWindow reports another hwnd.
         for class in [
             "Shell_TrayWnd",
@@ -1281,7 +1323,7 @@ mod tests {
             "Shell_InputSwitchTopLevelWindow",
         ] {
             assert!(
-                shell_verdict(0x100, 0x200, class, class, false),
+                shell_verdict(0x100, 0x200, class, class, false, false),
                 "{class} must be the shell"
             );
         }
@@ -1292,14 +1334,24 @@ mod tests {
             "Windows.UI.Composition.DesktopWindowContentBridge",
         ] {
             assert!(
-                shell_verdict(0x100, 0x300, class, class, true),
+                shell_verdict(0x100, 0x300, class, class, true, false),
                 "{class} owned by the shell process must be shell"
             );
             assert!(
-                !shell_verdict(0x100, 0x300, class, class, false),
+                !shell_verdict(0x100, 0x300, class, class, false, false),
                 "{class} in a real app must NOT be shell"
             );
         }
+        // Shell-host processes (Start/Search/ShellHost/flyouts) are shell
+        // even when explorer.exe is not their owner.
+        assert!(shell_verdict(
+            0x100,
+            0x300,
+            "Windows.UI.Core.CoreWindow",
+            "",
+            false,
+            true
+        ));
         // Taskbar-hosted child: its own class is generic, but its ROOT is
         // the taskbar (Win11 XAML islands / tray buttons).
         assert!(shell_verdict(
@@ -1307,22 +1359,27 @@ mod tests {
             0x300,
             "Windows.UI.Core.CoreWindow",
             "Shell_TrayWnd",
+            false,
             false
         ));
         // Real text windows are NOT shell, even in explorer.exe.
-        assert!(!shell_verdict(0x100, 0x400, "Edit", "Notepad", false));
+        assert!(!shell_verdict(
+            0x100, 0x400, "Edit", "Notepad", false, false
+        ));
         assert!(!shell_verdict(
             0x100,
             0x500,
             "CabinetWClass",
             "CabinetWClass",
-            true
+            true,
+            false
         ));
         assert!(!shell_verdict(
             0x100,
             0x600,
             "CASCADIA_HOSTING_WINDOW_CLASS",
             "CASCADIA_HOSTING_WINDOW_CLASS",
+            false,
             false
         ));
         // No shell window (logon/secure desktop): class evidence still works.
@@ -1331,21 +1388,48 @@ mod tests {
             0x700,
             "Shell_TrayWnd",
             "Shell_TrayWnd",
+            false,
             false
         ));
     }
 
     #[test]
+    fn shell_host_processes_are_shell_but_real_apps_are_not() {
+        for exe in [
+            "StartMenuExperienceHost.exe",
+            "SearchHost.exe",
+            "ShellHost.exe",
+            "ShellExperienceHost.exe",
+            "TextInputHost.exe",
+        ] {
+            assert!(
+                exe_is_shell_host(&format!(r"C:\Windows\SystemApps\x\{exe}")),
+                "{exe} hosts shell UI"
+            );
+            // Case-insensitive, forward slashes too.
+            assert!(exe_is_shell_host(&format!("/c/windows/{exe}")));
+        }
+        for exe in [
+            r"C:\Windows\explorer.exe",
+            r"C:\Program Files\Notepad++\notepad++.exe",
+            r"C:\Program Files\Microsoft VS Code\Code.exe",
+        ] {
+            assert!(!exe_is_shell_host(exe), "{exe} is a real app");
+        }
+    }
+
+    #[test]
     fn remembered_target_identity_rejects_recycled_hwnds() {
-        // The happy path: same live window/thread/process, not shell.
-        assert!(identity_ok(true, 100, 200, 100, 200, false));
+        // The happy path: same live window/thread/process/class, not shell.
+        assert!(identity_ok(true, 100, 200, 100, 200, true, false));
         // HWND died.
-        assert!(!identity_ok(false, 100, 200, 100, 200, false));
-        // HWND recycled into another thread/process.
-        assert!(!identity_ok(true, 101, 200, 100, 200, false));
-        assert!(!identity_ok(true, 100, 201, 100, 200, false));
+        assert!(!identity_ok(false, 100, 200, 100, 200, true, false));
+        // HWND recycled into another thread/process/class.
+        assert!(!identity_ok(true, 101, 200, 100, 200, true, false));
+        assert!(!identity_ok(true, 100, 201, 100, 200, true, false));
+        assert!(!identity_ok(true, 100, 200, 100, 200, false, false));
         // The shell is never a target even if the handle matches.
-        assert!(!identity_ok(true, 100, 200, 100, 200, true));
+        assert!(!identity_ok(true, 100, 200, 100, 200, true, true));
     }
 
     #[test]
@@ -1365,14 +1449,41 @@ mod tests {
     }
 
     #[test]
-    fn per_window_policy_is_mirrored_but_never_selects_the_scope() {
-        // The SPI answer is read live and reported...
-        assert!(thread_local_from(|| true));
-        assert!(!thread_local_from(|| false));
-        // ...but ActivateProfile is ALWAYS session-scoped: no flag can
-        // target another window's thread (FORTHREADONLY does not exist; a
-        // scope-less flag would target the CALLING host thread).
-        assert_eq!(switch_flags(true), TF_IPPMF_FORSESSION);
-        assert_eq!(switch_flags(false), TF_IPPMF_FORSESSION);
+    fn input_state_source_never_contributes_the_shell() {
+        // A text target, standing in for a remembered window handle.
+        let target = TextTarget {
+            hwnd: 0x1234,
+            tid: 42,
+            pid: 24,
+            class: "Edit".into(),
+        };
+        let fg = Some(HWND(0x5678 as *mut _));
+        // A validated remembered target wins even while the shell is
+        // foreground (the tray-click case).
+        assert_eq!(
+            text_source(Some(&target), true, true, fg).map(|h| h.0 as isize),
+            Some(0x1234)
+        );
+        // No valid target + shell foreground: the shell NEVER contributes.
+        assert_eq!(text_source(None, false, true, fg), None);
+        assert_eq!(text_source(Some(&target), false, true, fg), None);
+        // No valid target + real foreground: the foreground is used.
+        assert_eq!(
+            text_source(None, false, false, fg).map(|h| h.0 as isize),
+            Some(0x5678)
+        );
+        assert_eq!(
+            text_source(Some(&target), false, false, fg).map(|h| h.0 as isize),
+            Some(0x5678)
+        );
+        // Nothing foreground at all.
+        assert_eq!(text_source(None, false, false, None), None);
+    }
+
+    #[test]
+    fn activation_scope_is_always_session_wide() {
+        // No flag can target another window's thread: FORTHREADONLY does not
+        // exist and a scope-less flag would target the CALLING host thread.
+        assert_eq!(switch_flags(), TF_IPPMF_FORSESSION);
     }
 }

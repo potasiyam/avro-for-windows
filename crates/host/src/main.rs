@@ -611,11 +611,12 @@ struct Host {
     /// The last NON-shell text window (the fg WinEvent hook fills it): the
     /// tray click leaves the shell foreground, so this is the window a
     /// toggle must target and the only place a per-window HKL may come from.
-    /// Stored as an IDENTITY (hwnd, tid, pid, focus) because HWNDs recycle.
+    /// Stored as an IDENTITY (hwnd, tid, pid, class) because HWNDs recycle.
     last_text_target: Option<switch::TextTarget>,
     /// Re-entrancy guard: the language sink also fires inside our own
-    /// `ActivateProfile`; badge evaluation is skipped while a toggle runs.
-    switching: bool,
+    /// `ActivateProfile`; badge evaluation is deferred while a toggle runs.
+    /// A COUNTER (nested toggles) managed by `SwitchGuard`.
+    switching: u32,
     /// Release page of the version announced in the tray balloon. Set only
     /// after the URL passes the `RELEASE_PAGE_PREFIX` guard; a balloon click
     /// opens this (Details), never a string straight from the API response.
@@ -660,13 +661,31 @@ fn wts_event_needs_republish(event: u32) -> bool {
     )
 }
 
+/// Re-entrancy guard for [`Host::switching`]: a COUNTER (nested toggles)
+/// decremented on drop, so a panic cannot leave the badge permanently
+/// deferred and a nested toggle cannot clear the outer guard.
+struct SwitchGuard<'a>(&'a mut u32);
+
+impl<'a> SwitchGuard<'a> {
+    fn enter(counter: &'a mut u32) -> Self {
+        *counter += 1;
+        Self(counter)
+    }
+}
+
+impl Drop for SwitchGuard<'_> {
+    fn drop(&mut self) {
+        *self.0 = self.0.saturating_sub(1);
+    }
+}
+
 impl Host {
     /// The badge's OBSERVED truth from the ONE input source: the remembered
     /// text window (identity-revalidated) while the shell is foreground,
     /// else the foreground text window. The shell is never input truth.
     /// HKL leg + TIP announce are combined by `badge_truth`.
     fn observed_bangla(&self) -> Option<bool> {
-        let state = switch::input_state(self.last_text_target)?;
+        let state = switch::input_state(self.last_text_target.as_ref())?;
         Some(badge_truth(
             &self.active_tids,
             state.tid,
@@ -780,11 +799,21 @@ impl Host {
 
     fn toggle(&mut self) {
         // One source for the badge and the toggle: the same observed truth
-        // (remembered text window, live HKL + TIP announce) feeds both.
+        // (remembered text window, live HKL + TIP announce) feeds both, and
+        // the same closure re-reads it for the retry/status judgement.
         let current = self.observed_bangla();
-        self.switching = true;
-        let outcome = switch::toggle(self.last_text_target, current);
-        self.switching = false;
+        let outcome = {
+            // Field-disjoint borrows: the guard owns `switching`, the
+            // closure reads the remembered target and the announced tids.
+            let target = self.last_text_target.as_ref();
+            let tids = &self.active_tids;
+            let observe = move || {
+                let st = switch::input_state(target)?;
+                Some(badge_truth(tids, st.tid, st.langid, st.pid))
+            };
+            let _guard = SwitchGuard::enter(&mut self.switching);
+            switch::toggle(target, current, observe)
+        };
         probe(&format!("host toggle: {}", outcome.status));
         // Badge from the ACHIEVED state only; a failed switch keeps the last
         // achieved mode on screen instead of showing the requested one.
@@ -1268,7 +1297,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         .map(|s| (s.hwnd, s.tid, s.langid, s.pid, s.focus)),
                     switch::foreground_is_shell(),
                     h.active_tids.len(),
-                    h.last_text_target.map(|t| (t.hwnd, t.tid)),
+                    h.last_text_target.as_ref().map(|t| (t.hwnd, t.tid)),
                     match bangla {
                         Some(true) => "BN",
                         Some(false) => "EN",
@@ -1278,7 +1307,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         None => "no text input — keep achieved",
                     }
                 ));
-                if h.switching {
+                if h.switching > 0 {
                     // Self-induced callback from our own ActivateProfile:
                     // the toggle reconciles the badge when it finishes.
                     probe("host badge: self-induced during toggle — deferred");
@@ -1876,7 +1905,7 @@ fn main() {
             // Seed from the current foreground so the first tray click has a
             // target even before the first fg-hook wake.
             last_text_target: switch::foreground_window().and_then(switch::TextTarget::capture),
-            switching: false,
+            switching: 0,
             update_url: None,
             pending_update: None,
             update_install_running: false,
