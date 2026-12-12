@@ -111,6 +111,12 @@ const MENU_TOUCH_KEYBOARD: u32 = 6;
 /// Present only while a newer release with a setup bundle + sidecar is known.
 const MENU_INSTALL_UPDATE: u32 = 7;
 
+/// Tray Exit confirmation. User-initiated Exit only: the post-install exit and
+/// the WM_CLOSE teardown keep their silent, deterministic path.
+const EXIT_CONFIRM_TITLE: &str = "Avro Keyboard";
+const EXIT_CONFIRM_TEXT: &str =
+    "Exit Avro Keyboard? The keyboard will stop and the tray icon will disappear.";
+
 /// Failure codes a finished install worker reports back (wparam of
 /// `WM_APP_UPDATE_INSTALL_FAILED`); the UI thread maps them to text.
 const INSTALL_FAILED_DOWNLOAD: usize = 1;
@@ -1274,6 +1280,27 @@ impl Host {
         }
     }
 
+    /// Ask before a user-initiated Exit. Yes = exit, No (or a dismissed box)
+    /// = nothing happens. Owner is the host window, so the prompt cannot hide
+    /// behind another app. The post-install exit and WM_CLOSE teardown never
+    /// come through here.
+    fn confirm_exit(&self) -> bool {
+        let text = wide(EXIT_CONFIRM_TEXT);
+        let title = wide(EXIT_CONFIRM_TITLE);
+        // SAFETY: MessageBoxW with local wide buffers and our own hwnd; a
+        // declined prompt is a no-op. MB_DEFBUTTON2 keeps Enter on "No" for
+        // this destructive Yes/No question (same style as install_update).
+        let answer = unsafe {
+            MessageBoxW(
+                Some(self.hwnd),
+                PCWSTR(text.as_ptr()),
+                PCWSTR(title.as_ptr()),
+                MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+            )
+        };
+        answer == IDYES
+    }
+
     fn spawn_settings(&mut self) {
         // Single instance first (#65): if the WinUI settings app already
         // holds its mutex, reveal the existing window via its show event
@@ -1519,7 +1546,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     MENU_INSTALL_UPDATE => h.install_update(),
                     MENU_TOUCH_KEYBOARD => h.toggle_touch_keyboard(),
                     MENU_ABOUT => h.show_about(),
-                    MENU_EXIT => h.exit(),
+                    MENU_EXIT if h.confirm_exit() => h.exit(),
                     _ => {}
                 });
             }
@@ -1767,6 +1794,23 @@ mod tray_icon_tests {
         assert_eq!(tray_icon(true, false, 8).0, 16);
         assert_eq!(tray_icon(true, false, 64).0, 32);
         assert_eq!(tray_icon(true, false, 0).0, 16); // degenerate metric still renders
+    }
+}
+
+#[cfg(test)]
+mod tray_extras_tests {
+    use super::*;
+
+    /// The Exit prompt is user copy: sentence case, no en/em dash, and it
+    /// names both consequences so "Yes" is never a surprise.
+    #[test]
+    fn exit_confirmation_copy_is_plain_and_complete() {
+        assert_eq!(EXIT_CONFIRM_TITLE, "Avro Keyboard");
+        assert!(EXIT_CONFIRM_TEXT.starts_with("Exit Avro Keyboard?"));
+        assert!(EXIT_CONFIRM_TEXT.contains("keyboard will stop"));
+        assert!(EXIT_CONFIRM_TEXT.contains("tray icon will disappear"));
+        assert!(!EXIT_CONFIRM_TEXT.contains('—'));
+        assert!(!EXIT_CONFIRM_TEXT.contains('–'));
     }
 }
 
