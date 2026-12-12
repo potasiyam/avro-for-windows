@@ -1444,16 +1444,28 @@ struct DeferredMsg {
 /// DefWindowProcW handle it a second time would dereference a dangling
 /// pointer, so sent messages are handled once, now, and never queued.
 ///
-/// WM_TIMER and WM_PAINT are coalesced/recomputed by the system, so dropping
-/// one loses nothing. Posted state-carrying messages (WM_APP_BADGE's tid set,
-/// update-install completion, WM_HOTKEY) are redelivered instead.
-///
-/// A sent WM_SETTINGCHANGE is therefore not re-posted: the palette/badge
-/// re-resolve on the next broadcast or WM_THEMECHANGED. Menu tracking floods
-/// the queue with sent WM_MENUSELECT/WM_ENTERIDLE/WM_ACTIVATE messages, which
-/// this rule keeps out so they cannot push out the WM_APP_* state messages.
+/// The not-sent-by-another-thread guard alone is not enough: messages sent by
+/// *our own* thread report ISMEX_NOSEND, indistinguishable from posted ones.
+/// Menu tracking (TrackPopupMenu runs on this thread inside the borrow) sends
+/// WM_MENUSELECT/WM_ENTERIDLE/WM_ACTIVATE through this wndproc, so a
+/// hover-heavy menu could fill the 64-entry queue and evict the state-carrying
+/// WM_APP_* messages deferral exists to protect (and the menu messages would
+/// get a duplicate DefWindowProcW pass). Deferral is therefore a whitelist of
+/// messages that are state-carrying, pointer-free and meaningful to this
+/// hidden host window: the app-private WM_APP..=0xBFFF range (badge, tray,
+/// update-install/check results, pill...), WM_HOTKEY (posted by the OS), and
+/// the value-only WM_WTSSESSION_CHANGE/WM_DISPLAYCHANGE. Everything else -
+/// WM_TIMER/WM_PAINT (coalesced/recomputed, so dropping one loses nothing),
+/// menu tracking, WM_SETTINGCHANGE, WM_CLOSE, WM_NCCALCSIZE,
+/// WM_GETMINMAXINFO - falls through to exactly one DefWindowProcW as before.
+/// A sent WM_SETTINGCHANGE is not re-posted: the palette/badge re-resolve on
+/// the next broadcast or WM_THEMECHANGED. The whitelist is pointer-free by
+/// construction, so re-posting cannot dangle, and the bounded queue stays
+/// meaningful because only genuine state messages can occupy it.
 fn defer_while_borrowed(msg: u32, is_sent_by_other_thread: bool) -> bool {
-    !matches!(msg, WM_TIMER | WM_PAINT) && !is_sent_by_other_thread
+    !is_sent_by_other_thread
+        && ((WM_APP..=0xBFFF).contains(&msg)
+            || matches!(msg, WM_HOTKEY | WM_WTSSESSION_CHANGE | WM_DISPLAYCHANGE))
 }
 
 /// FIFO of [`DeferredMsg`], bounded by [`DEFERRED_CAP`]. Pure data so the
@@ -1532,12 +1544,13 @@ fn with_host<R>(f: impl FnOnce(&mut Host) -> R) -> Option<R> {
 // SAFETY: host window wndproc: HOST (below) is set before window creation and this is the process's only UI thread; every branch handles one message with locals — never unwraps, never re-enters TSF (the TIP posts WM_APP_BADGE here instead).
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // A modal loop inside a live HOST borrow pumps messages back here. Never
-    // re-enter the Host (two &mut would alias). TIMER/PAINT are system-
-    // coalesced and may be dropped; posted state-carrying messages are queued
-    // for redelivery when the outermost borrow guard is released. Messages
-    // *sent* by another thread are not queued: their lparam may point at
-    // sender-owned memory that dies with the send, so they get DefWindowProcW
-    // exactly once (see `defer_while_borrowed`).
+    // re-enter the Host (two &mut would alias). Only whitelisted state-carrying
+    // pointer-free messages (WM_APP range, WM_HOTKEY, WM_WTSSESSION_CHANGE,
+    // WM_DISPLAYCHANGE) are queued for redelivery when the outermost borrow
+    // guard is released. Messages *sent* by another thread are not queued:
+    // their lparam may point at sender-owned memory that dies with the send,
+    // so they get DefWindowProcW exactly once; menu tracking, TIMER/PAINT and
+    // everything else likewise fall through once (see `defer_while_borrowed`).
     if HOST_BORROWED.with(Cell::get) {
         // SAFETY: InSendMessageEx only reads this thread's current-message
         // state; lpreserved is reserved and must be NULL.
@@ -1870,9 +1883,10 @@ mod wait_branch_tests {
         }
     }
 
-    /// Queued (posted) state-carrying messages are redelivered; anything *sent*
-    /// by another thread is handled once by DefWindowProcW and never re-posted
-    /// (its lparam may point at memory that dies with the send).
+    /// Posted state-carrying messages on the whitelist are redelivered. A
+    /// future state-carrying posted message must be added to
+    /// `defer_while_borrowed`'s whitelist (and to this test), or it will be
+    /// handled once by DefWindowProcW and lost.
     #[test]
     fn posted_state_messages_are_deferred() {
         for msg in [
@@ -1881,8 +1895,8 @@ mod wait_branch_tests {
             WM_APP_TRAY,
             WM_APP_UPDATE_INSTALLED,
             WM_APP_UPDATE_INSTALL_FAILED,
-            WM_SETTINGCHANGE,
-            WM_CLOSE,
+            WM_WTSSESSION_CHANGE,
+            WM_DISPLAYCHANGE,
         ] {
             assert!(
                 defer_while_borrowed(msg, false),
@@ -1891,16 +1905,47 @@ mod wait_branch_tests {
         }
     }
 
-    /// Sent messages carry sender-owned lparams: never queue them. Menu
-    /// tracking sends a flood of these, which must not evict WM_APP_* state.
+    /// Anything *sent* by another thread is handled once by DefWindowProcW
+    /// and never re-posted (its lparam may point at memory that dies with the
+    /// send) - even a whitelisted message.
     #[test]
     fn sent_messages_are_never_deferred() {
-        use windows::Win32::UI::WindowsAndMessaging::{WM_MENUSELECT, WM_NCCALCSIZE};
-        for msg in [WM_SETTINGCHANGE, WM_NCCALCSIZE, WM_MENUSELECT, WM_APP_BADGE] {
+        use windows::Win32::UI::WindowsAndMessaging::WM_NCCALCSIZE;
+        for msg in [
+            WM_APP_BADGE,
+            WM_HOTKEY,
+            WM_WTSSESSION_CHANGE,
+            WM_DISPLAYCHANGE,
+            WM_SETTINGCHANGE,
+            WM_NCCALCSIZE,
+        ] {
             assert!(
                 !defer_while_borrowed(msg, true),
                 "sent 0x{msg:04x} must not be deferred"
             );
+        }
+    }
+
+    /// Menu tracking sends a flood of these from our own thread
+    /// (ISMEX_NOSEND, indistinguishable from posted), and WM_SETTINGCHANGE /
+    /// WM_CLOSE are not pointer-free state: never queue them, whatever their
+    /// origin, so they cannot evict WM_APP_* state.
+    #[test]
+    fn non_whitelisted_messages_are_never_deferred() {
+        use windows::Win32::UI::WindowsAndMessaging::{WM_ACTIVATE, WM_MENUSELECT, WM_NCCALCSIZE};
+        for msg in [
+            WM_SETTINGCHANGE,
+            WM_NCCALCSIZE,
+            WM_MENUSELECT,
+            WM_ACTIVATE,
+            WM_CLOSE,
+        ] {
+            for sent in [false, true] {
+                assert!(
+                    !defer_while_borrowed(msg, sent),
+                    "0x{msg:04x} (sent={sent}) must not be deferred"
+                );
+            }
         }
     }
 
