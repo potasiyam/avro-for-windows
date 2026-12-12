@@ -16,8 +16,11 @@
             MaxWidth="480"
             Margin="0">
             <!-- Message lives in Content (not Message) so it can wrap: a long
-                 toast at the 420 px minimum window width must not clip. -->
-            <TextBlock x:Name="BarMessage" TextWrapping="Wrap" />
+                 toast at the 420 px minimum window width must not clip. The
+                 margins restore the insets the InfoBar template drops for a
+                 custom Content (measured: text ended 5 px from the right edge
+                 vs 20 px left; bottom ~12 px vs ~24 px top). -->
+            <TextBlock x:Name="BarMessage" TextWrapping="Wrap" Margin="0,0,15,10" />
         </InfoBar>
     </Grid>
 </UserControl>
