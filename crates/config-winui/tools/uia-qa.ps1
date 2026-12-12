@@ -49,6 +49,13 @@ function Refresh-Root {
   if ($null -eq $script:root) { $script:root = (AppRoots | Select-Object -First 1) }
   return $script:root
 }
+function Find-Expandable($root, $name) {
+  $c = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name)
+  foreach ($el in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $c)) {
+    try { $null = $el.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern); return $el } catch { }
+  }
+  return $null
+}
 function Find-ById($root, $id) {
   $c = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, $id)
   return $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $c)
@@ -171,13 +178,46 @@ try {
   Assert ($tab.Current.IsEnabled) 'T4b preview on re-enables rows' "enabled=$($tab.Current.IsEnabled)"
 } catch { $script:failCount++; Fail 'T4' $_.Exception.Message }
 
-# ---- T5: experimental toggles ------------------------------------------------
-# NOT AUTOMATABLE: the Toolkit SettingsExpander realizes its items only after a
-# real expansion gesture — UIA patterns can't reach it; toggles share T1/T2's
-# AppState.Apply path, so verify manually.
-Log "SKIP T5 (expander virtualization — manual check)"
-Log "SKIP T5b"
-Log "SKIP T5c"
+# ---- T5: experimental/compatibility toggles -----------------------------------
+# Automatable since the cards moved from SettingsExpander.Items (an
+# ItemsRepeater that realizes nothing inside the page ScrollViewer) to
+# ItemsHeader (an eager ContentPresenter) - see TypingPage.xaml.
+try {
+  (ExpandOf (Find-Expandable $root 'Experimental')).Expand()
+  Start-Sleep -Milliseconds 600
+  $t = Find-ById $root 'SmartRankToggle'
+  if ($null -eq $t) { throw 'SmartRankToggle not found after expanding Experimental' }
+  $before = RegVal 'SmartRank'
+  (ToggleOf $t).Toggle()
+  Start-Sleep -Milliseconds 600
+  Assert ((RegVal 'SmartRank') -ne $before) 'T5 smart-rank toggle persists' "$before -> $(RegVal 'SmartRank')"
+  (ToggleOf $t).Toggle()
+  Start-Sleep -Milliseconds 400
+} catch { $script:failCount++; Fail 'T5' $_.Exception.Message }
+
+try {
+  $t = Find-ById $root 'PredictToggle'
+  if ($null -eq $t) { throw 'PredictToggle not found' }
+  $before = RegVal 'Predict'
+  (ToggleOf $t).Toggle()
+  Start-Sleep -Milliseconds 600
+  Assert ((RegVal 'Predict') -ne $before) 'T5b next-word toggle persists' "$before -> $(RegVal 'Predict')"
+  (ToggleOf $t).Toggle()
+  Start-Sleep -Milliseconds 400
+} catch { $script:failCount++; Fail 'T5b' $_.Exception.Message }
+
+try {
+  (ExpandOf (Find-Expandable $root 'Compatibility')).Expand()
+  Start-Sleep -Milliseconds 600
+  $t = Find-ById $root 'LatinToggle'
+  if ($null -eq $t) { throw 'LatinToggle not found after expanding Compatibility' }
+  $before = RegVal 'LatinPreedit'
+  (ToggleOf $t).Toggle()
+  Start-Sleep -Milliseconds 600
+  Assert ((RegVal 'LatinPreedit') -ne $before) 'T5c latin-preview toggle persists' "$before -> $(RegVal 'LatinPreedit')"
+  (ToggleOf $t).Toggle()
+  Start-Sleep -Milliseconds 400
+} catch { $script:failCount++; Fail 'T5c' $_.Exception.Message }
 
 # ---- T6: dictionary add/save/delete via dialog --------------------------------------------
 try {
