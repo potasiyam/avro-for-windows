@@ -16,12 +16,16 @@ winresource = "0.1"
 
 [dependencies]
 avro-keyboard-config = { path = "../config" }
+# SHA-256 of the downloaded setup bundle before it is ever executed (the
+# workspace already pins 0.10 via crates/parser).
+sha2 = "0.10"
 windows = { version = "0.62.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Networking_WinHttp",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
     "Win32_System_RemoteDesktop",
     "Win32_System_Threading",
     "Win32_Storage_FileSystem",

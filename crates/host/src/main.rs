@@ -14,13 +14,13 @@ use windows::core::{w, BOOL, PCWSTR};
 use avro_keyboard_config::hotkey::{parse_mods, parse_vk};
 use avro_keyboard_config::{badge, persist, probe, reload, single, switch};
 use windows::Win32::Foundation::{
-    CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WAIT_EVENT, WAIT_OBJECT_0, WPARAM,
+    CloseHandle, ERROR_CANCELLED, HANDLE, HWND, LPARAM, LRESULT, WAIT_EVENT, WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
     CreateBitmap, CreateDIBSection, DeleteObject, DIB_RGB_COLORS, HBITMAP,
 };
 use windows::Win32::Storage::FileSystem::{
-    GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+    GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, FILE_SHARE_READ,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::RemoteDesktop::{
@@ -28,7 +28,8 @@ use windows::Win32::System::RemoteDesktop::{
 };
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::{
-    OpenProcess, ResetEvent, WaitForSingleObject, INFINITE, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetExitCodeProcess, OpenProcess, ResetEvent, WaitForSingleObject, INFINITE,
+    PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Accessibility::SetWinEventHook;
 use windows::Win32::UI::HiDpi::{
@@ -39,8 +40,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetDoubleClickTime, RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS,
 };
 use windows::Win32::UI::Shell::{
-    ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIM_ADD,
-    NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK, NOTIFYICONDATAW,
+    ShellExecuteExW, ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP,
+    NIM_ADD, NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK, NOTIFYICONDATAW,
+    SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, ChangeWindowMessageFilterEx, CreateIconIndirect, CreatePopupMenu, CreateWindowExW,
@@ -48,12 +50,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetWindowThreadProcessId, IsWindow, KillTimer, MessageBoxW,
     MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW,
     SetForegroundWindow, SetTimer, TrackPopupMenu, TranslateMessage, EVENT_SYSTEM_FOREGROUND,
-    HICON, ICONINFO, MB_ICONINFORMATION, MB_OK, MENU_ITEM_FLAGS, MF_CHECKED, MSG, MSGFLT_ALLOW,
-    MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SM_CXSMICON, SW_SHOWNORMAL, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE,
-    WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_QUIT, WM_RBUTTONUP,
-    WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_OVERLAPPED,
-    WTS_CONSOLE_CONNECT, WTS_REMOTE_CONNECT, WTS_SESSION_LOGON, WTS_SESSION_UNLOCK,
+    HICON, ICONINFO, IDYES, MB_DEFBUTTON2, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO,
+    MENU_ITEM_FLAGS, MF_CHECKED, MSG, MSGFLT_ALLOW, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT,
+    SM_CXSMICON, SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE,
+    WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_LBUTTONUP,
+    WM_NULL, WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW,
+    WS_OVERLAPPED, WTS_CONSOLE_CONNECT, WTS_REMOTE_CONNECT, WTS_SESSION_LOGON, WTS_SESSION_UNLOCK,
 };
 
 mod activation_sink;
@@ -66,6 +68,10 @@ const WM_APP_TRAY: u32 = WM_APP + 1;
 /// Badge re-sync request: the WinEvent hook posts it on focus changes, the
 /// input-profile activation sink on profile switches.
 const WM_APP_BADGE: u32 = WM_APP + 2;
+/// Worker-thread outcomes of an install attempt (posted to the UI thread).
+/// WM_APP + 3 is `badge::WM_APP_UPDATE_CHECK` (settings About page).
+const WM_APP_UPDATE_INSTALLED: u32 = WM_APP + 4;
+const WM_APP_UPDATE_INSTALL_FAILED: u32 = WM_APP + 5;
 
 /// The hidden window's handle for the WinEvent callback (fn pointer, no
 /// closures). Set once after window creation.
@@ -101,6 +107,20 @@ const MENU_EXIT: u32 = 3;
 const MENU_ABOUT: u32 = 4;
 const MENU_CHECK_UPDATES: u32 = 5;
 const MENU_TOUCH_KEYBOARD: u32 = 6;
+/// Present only while a newer release with a setup bundle + sidecar is known.
+const MENU_INSTALL_UPDATE: u32 = 7;
+
+/// Failure codes a finished install worker reports back (wparam of
+/// `WM_APP_UPDATE_INSTALL_FAILED`); the UI thread maps them to text.
+const INSTALL_FAILED_DOWNLOAD: usize = 1;
+const INSTALL_FAILED_CHECKSUM: usize = 2;
+const INSTALL_FAILED_HASH: usize = 3;
+const INSTALL_FAILED_LAUNCH: usize = 4;
+/// The installer started but exited unsuccessfully (its own exit code is
+/// logged, never shown).
+const INSTALL_FAILED_INSTALLER: usize = 5;
+/// The user declined the UAC prompt: nothing ran, nothing is wrong.
+const INSTALL_CANCELLED: usize = 6;
 
 /// Timer id for the jittered automatic update check (one timer, rescheduled
 /// after every check so backoff and the 24 h + jitter interval take effect).
@@ -248,6 +268,217 @@ mod about_tests {
     }
 }
 
+// ---- auto-update phase 2-3: verified download + install --------------------
+
+/// Unique per run: a second attempt (or a stale file from a crashed one)
+/// can never clobber this download.
+fn update_temp_path() -> std::path::PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    std::env::temp_dir().join(format!("avro-setup-{}-{nanos}.exe", std::process::id()))
+}
+
+/// User-facing text for a failed install attempt (never a raw error: the
+/// log gate keeps network details out of the UI).
+fn install_failure_text(code: usize) -> &'static str {
+    match code {
+        INSTALL_FAILED_DOWNLOAD => {
+            "Could not download the update. Check your connection and try again from the tray menu."
+        }
+        INSTALL_FAILED_CHECKSUM => {
+            "This release does not publish a valid checksum, so the update was not installed."
+        }
+        INSTALL_FAILED_HASH => {
+            "The downloaded installer failed verification and was deleted. Nothing was installed."
+        }
+        INSTALL_FAILED_INSTALLER => {
+            "The installer did not complete. Nothing was changed; you can retry from the tray menu."
+        }
+        INSTALL_CANCELLED => "The update was cancelled. Nothing was installed.",
+        _ => "The installer could not be started.",
+    }
+}
+
+/// Download, verify and launch one pending update on a worker thread.
+/// The error is an `INSTALL_FAILED_*` (or `INSTALL_CANCELLED`) code.
+fn run_update_install(pending: &PendingUpdate) -> Result<(), usize> {
+    // Checksum first: a missing/unreachable sidecar aborts before the
+    // (large) bundle download.
+    let sidecar = fetch::fetch_asset_text(&pending.tag, &pending.sha256_asset)
+        .map_err(|_| INSTALL_FAILED_CHECKSUM)?;
+    let expected = update::parse_sha256_asset(&sidecar).ok_or(INSTALL_FAILED_CHECKSUM)?;
+
+    let path = update_temp_path();
+    let result = download_verify_launch(pending, &expected, &path);
+    // The installer has exited by the time this runs (the launch waits for
+    // it), so the bundle is not in use on either path: remove it now.
+    let _ = std::fs::remove_file(&path);
+    result
+}
+
+/// The security-critical middle: download with a write handle, CLOSE it,
+/// then reopen read-only with FileShare.Read and hash THAT handle. The
+/// handle stays open across the launch (FileShare.Read denies writers), so
+/// the bytes executed are the bytes verified. The write handle must be gone
+/// first: Windows refuses to map an executable image while any handle holds
+/// WRITE access (ShellExecuteW then fails with SE_ERR_SHARE).
+fn download_verify_launch(
+    pending: &PendingUpdate,
+    expected: &str,
+    path: &std::path::Path,
+) -> Result<(), usize> {
+    use std::io::Write;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    // Phase 1: download. Scoped so the write handle is closed before the
+    // re-open below.
+    {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(|_| INSTALL_FAILED_DOWNLOAD)?;
+        fetch::download_asset_to_file(&pending.tag, &pending.setup_asset, &mut file)
+            .map_err(|_| INSTALL_FAILED_DOWNLOAD)?;
+        file.flush().map_err(|_| INSTALL_FAILED_DOWNLOAD)?;
+    }
+
+    // Phase 2: reopen read-only. FileShare.Read keeps every other opener
+    // read-limited while this handle lives, so no writer can swap the bytes
+    // between the hash and the launch.
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ.0)
+        .open(path)
+        .map_err(|_| INSTALL_FAILED_DOWNLOAD)?;
+    hash_and_launch(&mut file, expected, || launch_installer(path))
+}
+
+/// Hash an ALREADY-OPEN read-only handle and run `launch` only on a match.
+/// Split out from `download_verify_launch` so a test can assert that the
+/// launcher runs while the handle's share mode still denies writers.
+fn hash_and_launch(
+    file: &mut std::fs::File,
+    expected: &str,
+    launch: impl FnOnce() -> Result<(), usize>,
+) -> Result<(), usize> {
+    let actual = update::sha256_hex_of(file).map_err(|_| INSTALL_FAILED_HASH)?;
+    match update::verify_and_launch(expected, &actual, launch) {
+        Ok(update::LaunchDecision::Launched) => Ok(()),
+        Ok(update::LaunchDecision::HashMismatch) => Err(INSTALL_FAILED_HASH),
+        Err(code) => Err(code),
+    }
+}
+
+/// Start the verified Burn bundle and wait for it to exit.
+///
+/// The bundle requests elevation itself, so a plain "open" is enough.
+/// `ShellExecuteExW` (not the plain `W`) is used because it distinguishes a
+/// declined UAC prompt (ERROR_CANCELLED) from a real failure and hands back
+/// a process handle to wait on. On success the host exits: the setup
+/// replaces its files, and the MSI's CloseApplication sends us WM_CLOSE if
+/// we are still alive. On failure or cancel the host STAYS alive and reports
+/// through the tray instead of dying silently.
+fn launch_installer(path: &std::path::Path) -> Result<(), usize> {
+    let file = wide(&path.to_string_lossy());
+    let dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = wide(&dir.to_string_lossy());
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: w!("open"),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpDirectory: PCWSTR(dir.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // SAFETY: SHELLEXECUTEINFOW points at local wide buffers that outlive the
+    // call; hProcess is validated before use and closed exactly once.
+    unsafe {
+        if let Err(e) = ShellExecuteExW(&mut info) {
+            // A declined UAC prompt is a user decision, not an error.
+            if e.code() == windows::core::HRESULT::from_win32(ERROR_CANCELLED.0) {
+                return Err(INSTALL_CANCELLED);
+            }
+            return Err(INSTALL_FAILED_LAUNCH);
+        }
+        if info.hProcess.is_invalid() {
+            // SEE_MASK_NOCLOSEPROCESS normally guarantees a handle; without
+            // one there is nothing to observe, so keep the old exit path.
+            return Ok(());
+        }
+        // Wait on the worker thread: a successful install closes this host
+        // through the MSI's CloseApplication, while a failed one is caught
+        // here and reported by the still-running tray.
+        let wait = WaitForSingleObject(info.hProcess, INFINITE);
+        let mut code = 0u32;
+        let have_code =
+            wait == WAIT_OBJECT_0 && GetExitCodeProcess(info.hProcess, &mut code).is_ok();
+        let _ = CloseHandle(info.hProcess);
+        if !have_code {
+            return Err(INSTALL_FAILED_INSTALLER);
+        }
+        // Burn/MSI success codes: 0, 3010 (reboot required), 1641 (reboot
+        // initiated).
+        match code {
+            0 | 3010 | 1641 => Ok(()),
+            other => {
+                probe(&format!("host update: installer exited with {other}"));
+                Err(INSTALL_FAILED_INSTALLER)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod update_install_tests {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    /// B1 regression: the launcher must run while the held handle is
+    /// read-only with FileShare.Read, so a writer attempt from INSIDE the
+    /// launcher fails. (Windows also refuses to map an executable image
+    /// while a WRITE handle is open, which is why the download handle is
+    /// closed first.)
+    #[test]
+    fn launcher_runs_while_the_held_handle_denies_writers() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!(
+            "avro-host-hash-launch-test-{}-{nanos}.bin",
+            std::process::id()
+        ));
+        std::fs::write(&path, b"abc").unwrap();
+        let mut known = std::io::Cursor::new(b"abc".to_vec());
+        let expected = update::sha256_hex_of(&mut known).unwrap();
+
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0)
+            .open(&path)
+            .unwrap();
+        let mut writer_blocked = false;
+        let result = hash_and_launch(&mut file, &expected, || {
+            writer_blocked = std::fs::OpenOptions::new().write(true).open(&path).is_err();
+            Ok(())
+        });
+        assert_eq!(result, Ok(()));
+        assert!(
+            writer_blocked,
+            "the launcher ran while a writer could still open the file"
+        );
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
 /// RGBA raster → premultiplied-BGRA HICON built at the raster's own
 /// `side` (the size guard rejects any mismatch).
 // SAFETY: pure GDI pixel push: rgba is a caller-owned slice, CreateDIBSection writes into memory the OS returns; failures map to None.
@@ -342,6 +573,16 @@ fn tray_icon_side() -> u32 {
     }
 }
 
+/// A newer release the tray can install: the tag plus the two asset NAMES
+/// (never URLs) published in the same release. Built only when the release
+/// carries both the setup bundle and its `.sha256` sidecar.
+#[derive(Clone)]
+struct PendingUpdate {
+    tag: String,
+    setup_asset: String,
+    sha256_asset: String,
+}
+
 struct Host {
     hwnd: HWND,
     nid: NOTIFYICONDATAW,
@@ -369,6 +610,13 @@ struct Host {
     /// after the URL passes the `RELEASE_PAGE_PREFIX` guard; a balloon click
     /// opens this (Details), never a string straight from the API response.
     update_url: Option<String>,
+    /// The installable release behind the tray's "Install update" item.
+    /// `None` when no newer release is known, or when it publishes no
+    /// verified setup bundle (the balloon's Details link remains).
+    pending_update: Option<PendingUpdate>,
+    /// One install attempt at a time: the worker thread downloads, verifies
+    /// and launches while the menu item is hidden.
+    update_install_running: bool,
     /// #188 one-shot latch: the TKB layout preference was pushed for the
     /// CURRENT Bangla stretch (reset on every English leg so the next
     /// Bangla entry re-syncs — steady state stays churn-free).
@@ -570,14 +818,32 @@ impl Host {
                 let _ = persist::set_last_update_check(now);
                 if update::is_newer(&release.tag, HOST_VERSION) {
                     if release.html_url.starts_with(fetch::RELEASE_PAGE_PREFIX) {
-                        self.update_url = Some(release.html_url);
+                        self.update_url = Some(release.html_url.clone());
                     } else {
                         self.update_url = None;
                         probe("host update: release URL failed the prefix guard");
                     }
+                    // Install is offered only for a release that publishes
+                    // BOTH the setup bundle and its checksum sidecar; the
+                    // balloon's Details link covers every other case.
+                    self.pending_update = match (
+                        release.setup_asset.clone(),
+                        release.setup_sha256_asset.clone(),
+                    ) {
+                        (Some(setup_asset), Some(sha256_asset)) => Some(PendingUpdate {
+                            tag: release.tag.clone(),
+                            setup_asset,
+                            sha256_asset,
+                        }),
+                        _ => None,
+                    };
+                    if self.pending_update.is_none() {
+                        probe("host update: release has no verified setup bundle");
+                    }
                     self.show_update_balloon(&release.tag, &release.summary);
                     probe(&format!("host update: newer release {}", release.tag));
                 } else {
+                    self.pending_update = None;
                     probe("host update: up to date");
                     if manual {
                         self.info_box("Avro Keyboard update", "You are up to date.");
@@ -609,7 +875,9 @@ impl Host {
             return;
         }
         let title = wide("Avro Keyboard update available");
-        let text = wide(&format!("{tag}: {summary}\nClick for details."));
+        let text = wide(&format!(
+            "{tag}: {summary}\nClick for details, or right-click the tray to install."
+        ));
         let n = (text.len() - 1).min(255);
         self.nid.szInfo[..n].copy_from_slice(&text[..n]);
         self.nid.szInfo[n] = 0;
@@ -650,6 +918,60 @@ impl Host {
                 SW_SHOWNORMAL,
             );
         }
+    }
+
+    /// Tray "Install update <version>": ask for consent, then hand the
+    /// download + hash + launch to a worker thread so the tray keeps
+    /// pumping. The worker reports back with `WM_APP_UPDATE_INSTALLED`
+    /// (host exits) or `WM_APP_UPDATE_INSTALL_FAILED` (code in wparam; the
+    /// host stays alive and shows why).
+    fn install_update(&mut self) {
+        if self.update_install_running {
+            return;
+        }
+        let Some(pending) = self.pending_update.clone() else {
+            return;
+        };
+        // Re-check the gate at the last moment: never install something the
+        // running build already matches or outranks.
+        if !update::should_offer_update(&pending.tag, HOST_VERSION) {
+            return;
+        }
+        let body = wide(&format!(
+            "Download and install Avro Keyboard {}?\n\n\
+             The installer's SHA-256 checksum is verified against the release \
+             before it runs. The host closes while the installer works.",
+            pending.tag
+        ));
+        let title = wide("Avro Keyboard update");
+        // SAFETY: MessageBoxW with local wide buffers and our own hwnd; a
+        // declined prompt is a no-op. MB_DEFBUTTON2 keeps Enter on "No" for
+        // this destructive Yes/No question.
+        let answer = unsafe {
+            MessageBoxW(
+                Some(self.hwnd),
+                PCWSTR(body.as_ptr()),
+                PCWSTR(title.as_ptr()),
+                MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+            )
+        };
+        if answer != IDYES {
+            return;
+        }
+        self.update_install_running = true;
+        // HWND is not Send: pass its raw value and rebuild it on the worker.
+        let hwnd = self.hwnd.0 as usize;
+        std::thread::spawn(move || {
+            let (msg, code) = match run_update_install(&pending) {
+                Ok(()) => (WM_APP_UPDATE_INSTALLED, 0),
+                Err(code) => (WM_APP_UPDATE_INSTALL_FAILED, code),
+            };
+            // SAFETY: PostMessageW to the host window; if the host is gone
+            // the call fails harmlessly.
+            unsafe {
+                let _ = PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(code), LPARAM(0));
+            }
+        });
     }
 
     /// Re-arm the single WM_TIMER. With no recorded check the delay collapses
@@ -941,6 +1263,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     MENU_TOGGLE => h.toggle(),
                     MENU_SETTINGS => h.spawn_settings(),
                     MENU_CHECK_UPDATES => h.check_and_reschedule(true),
+                    MENU_INSTALL_UPDATE => h.install_update(),
                     MENU_TOUCH_KEYBOARD => h.toggle_touch_keyboard(),
                     MENU_ABOUT => h.show_about(),
                     MENU_EXIT => h.exit(),
@@ -959,6 +1282,26 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                 });
             }
+            LRESULT(0)
+        }
+        WM_APP_UPDATE_INSTALLED => {
+            // The worker launched the installer and observed it succeed:
+            // the host exits so the setup can replace its files (if the MSI
+            // did not already close it through CloseApplication).
+            with_host(|h| {
+                h.update_install_running = false;
+                probe("host update: installer succeeded — exiting host");
+                h.exit();
+            });
+            LRESULT(0)
+        }
+        WM_APP_UPDATE_INSTALL_FAILED => {
+            let code = wparam.0;
+            with_host(|h| {
+                h.update_install_running = false;
+                probe(&format!("host update: install failed (code={code})"));
+                h.info_box("Avro Keyboard update", install_failure_text(code));
+            });
             LRESULT(0)
         }
         WM_WTSSESSION_CHANGE => {
@@ -1198,6 +1541,20 @@ impl Host {
             MENU_CHECK_UPDATES as usize,
             PCWSTR(wide("Check for updates").as_ptr()),
         );
+        // Actionable update (phase 2-3): only while a verified setup bundle
+        // is known and no install is already running.
+        if let Some(pending) = self
+            .pending_update
+            .as_ref()
+            .filter(|_| !self.update_install_running)
+        {
+            let _ = AppendMenuW(
+                menu,
+                MENU_ITEM_FLAGS(0),
+                MENU_INSTALL_UPDATE as usize,
+                PCWSTR(wide(&format!("Install update {}", pending.tag)).as_ptr()),
+            );
+        }
         // #188 presence: checked iff the user opted in AND the input pane
         // reports showing. Setting OFF skips the COM query entirely — a
         // plain, unchecked item.
@@ -1465,6 +1822,8 @@ fn main() {
             activation: None,
             active_tids: std::collections::HashMap::new(),
             update_url: None,
+            pending_update: None,
+            update_install_running: false,
             tabtip_synced_for_bangla: false,
         });
         with_host(|h| h.load_combo());

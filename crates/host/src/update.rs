@@ -138,6 +138,85 @@ pub fn is_newer(remote: &str, local: &str) -> bool {
     compare_tags(remote, local) == Ordering::Greater
 }
 
+/// The install gate (phase 2-3): a release may be offered for download and
+/// install only when its tag is strictly newer than the running build — the
+/// same ordering the notify-only check already uses.
+pub fn should_offer_update(remote_tag: &str, local_version: &str) -> bool {
+    is_newer(remote_tag, local_version)
+}
+
+/// Parse the hex digest out of a `.sha256` sidecar. Both formats the release
+/// pipeline emits are accepted: `<hash>  <name>` (sha256sum) and a bare
+/// `<hash>`. The digest is normalized to lowercase; anything that is not
+/// exactly 64 hex characters is rejected (fail closed: no checksum, no run).
+pub fn parse_sha256_asset(text: &str) -> Option<String> {
+    let token = text.split_whitespace().next()?;
+    if token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(token.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+/// Case-insensitive digest comparison with both sides validated as 64 hex
+/// characters. A malformed expected or actual digest never matches.
+pub fn sha256_matches(expected: &str, actual: &str) -> bool {
+    let expected = expected.trim().to_ascii_lowercase();
+    let actual = actual.trim().to_ascii_lowercase();
+    let well_formed = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    well_formed(&expected) && expected == actual
+}
+
+/// SHA-256 of everything `reader` yields, lowercase hex. Used on the SAME
+/// open file handle that is later executed (FileShare.Read denies writers),
+/// so there is no verify-then-execute path swap.
+pub fn sha256_hex_of(reader: &mut impl std::io::Read) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(64);
+    use std::fmt::Write;
+    for byte in digest {
+        let _ = write!(out, "{byte:02x}");
+    }
+    Ok(out)
+}
+
+/// What `verify_and_launch` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaunchDecision {
+    /// The hashes matched and `launch` succeeded.
+    Launched,
+    /// The hashes did not match: `launch` was never called.
+    HashMismatch,
+}
+
+/// Run `launch` ONLY when `actual` matches `expected`. This is the single
+/// decision point between "a file was downloaded" and "a file is executed":
+/// a mismatch returns `HashMismatch` without ever invoking the launcher
+/// (unit-tested with an injected launcher that records the call). The launch
+/// error type is the caller's: the host distinguishes a declined UAC prompt
+/// from a failed install, while the tests use plain strings.
+pub fn verify_and_launch<E>(
+    expected: &str,
+    actual: &str,
+    launch: impl FnOnce() -> Result<(), E>,
+) -> Result<LaunchDecision, E> {
+    if !sha256_matches(expected, actual) {
+        return Ok(LaunchDecision::HashMismatch);
+    }
+    launch()?;
+    Ok(LaunchDecision::Launched)
+}
+
 /// Delay after `consecutive_failures` (1-based): 1 h, 6 h, then capped at 24 h.
 /// 0 is treated as the first rung so a corrupt counter never shortens the wait.
 pub fn backoff_after_failure(consecutive_failures: u32) -> Duration {
@@ -309,5 +388,134 @@ mod tests {
         assert!(!is_due(10_000 + day.as_secs() - 1, 10_000, day));
         assert!(!is_due(5, 10, day)); // backwards clock step
         assert!(is_due(u64::MAX, 0, day));
+    }
+
+    // ---- phase 2-3: checksum parsing, hashing, verified launch ----------
+
+    const ABC_HASH: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    #[test]
+    fn sha256_asset_parses_both_published_formats() {
+        // sha256sum form: '<hash>  <name>'.
+        assert_eq!(
+            parse_sha256_asset(&format!("{ABC_HASH}  AvroKeyboardSetup-0.1.0.exe")),
+            Some(ABC_HASH.to_string())
+        );
+        // Bare hash (with surrounding whitespace/newline).
+        assert_eq!(
+            parse_sha256_asset(&format!("  {ABC_HASH}\n")),
+            Some(ABC_HASH.to_string())
+        );
+        // Uppercase normalizes to lowercase.
+        assert_eq!(
+            parse_sha256_asset(&ABC_HASH.to_ascii_uppercase()),
+            Some(ABC_HASH.to_string())
+        );
+    }
+
+    #[test]
+    fn sha256_asset_rejects_malformed_sidecars() {
+        assert_eq!(parse_sha256_asset(""), None);
+        assert_eq!(parse_sha256_asset("not a hash"), None);
+        // 63 hex chars: one short.
+        assert_eq!(parse_sha256_asset(&ABC_HASH[..63]), None);
+        // 64 chars but not hex.
+        assert_eq!(parse_sha256_asset(&"z".repeat(64)), None);
+        // A name-only line (hash missing) must not be read as a digest.
+        assert_eq!(parse_sha256_asset("AvroKeyboardSetup-0.1.0.exe"), None);
+    }
+
+    #[test]
+    fn sha256_of_a_reader_matches_the_known_vector() {
+        let mut input = std::io::Cursor::new(b"abc".to_vec());
+        assert_eq!(sha256_hex_of(&mut input).unwrap(), ABC_HASH);
+        // Empty input: the well-known empty-string digest.
+        let mut empty = std::io::Cursor::new(Vec::<u8>::new());
+        assert_eq!(
+            sha256_hex_of(&mut empty).unwrap(),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        // Chunk-boundary independence: 200 KiB of zeros hashes the same
+        // however the reader splits it (the buffer is 64 KiB).
+        let zeros = vec![0u8; 200 * 1024];
+        let whole = sha256_hex_of(&mut std::io::Cursor::new(zeros.clone())).unwrap();
+        let chunked = sha256_hex_of(&mut Chunked::new(&zeros, 7)).unwrap();
+        assert_eq!(whole, chunked);
+    }
+
+    /// A reader yielding at most `step` bytes per `read` call.
+    struct Chunked<'a> {
+        data: &'a [u8],
+        step: usize,
+    }
+
+    impl<'a> Chunked<'a> {
+        fn new(data: &'a [u8], step: usize) -> Self {
+            Self { data, step }
+        }
+    }
+
+    impl std::io::Read for Chunked<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.data.len().min(buf.len()).min(self.step);
+            buf[..n].copy_from_slice(&self.data[..n]);
+            self.data = &self.data[n..];
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn digest_match_is_exact_and_case_insensitive() {
+        assert!(sha256_matches(ABC_HASH, ABC_HASH));
+        assert!(sha256_matches(&ABC_HASH.to_ascii_uppercase(), ABC_HASH));
+        // Sidecar TEXT is not a digest: it must go through
+        // parse_sha256_asset first, so the raw line never matches.
+        assert!(!sha256_matches(
+            &format!("{ABC_HASH}  AvroKeyboardSetup-0.1.0.exe"),
+            ABC_HASH
+        ));
+        // One nibble different: mismatch.
+        let mut wrong = ABC_HASH.to_string();
+        wrong.replace_range(..1, if ABC_HASH.starts_with('b') { "c" } else { "b" });
+        assert!(!sha256_matches(ABC_HASH, &wrong));
+        // Malformed sides never match, even against themselves.
+        assert!(!sha256_matches("", ""));
+        assert!(!sha256_matches(&"z".repeat(64), &"z".repeat(64)));
+    }
+
+    #[test]
+    fn mismatch_never_reaches_the_launcher() {
+        let mut launched = false;
+        let decision = verify_and_launch(ABC_HASH, &"0".repeat(64), || -> Result<(), String> {
+            launched = true;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(decision, LaunchDecision::HashMismatch);
+        assert!(!launched, "a hash mismatch must never run the installer");
+    }
+
+    #[test]
+    fn match_reaches_the_launcher_and_propagates_its_error() {
+        let mut launched = false;
+        let decision = verify_and_launch(ABC_HASH, ABC_HASH, || -> Result<(), String> {
+            launched = true;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(decision, LaunchDecision::Launched);
+        assert!(launched);
+
+        let err =
+            verify_and_launch(ABC_HASH, ABC_HASH, || Err("spawn failed".to_string())).unwrap_err();
+        assert_eq!(err, "spawn failed");
+    }
+
+    #[test]
+    fn install_gate_reuses_the_version_ordering() {
+        assert!(should_offer_update("v0.0.1-alpha.5", "0.0.1-alpha.4"));
+        assert!(should_offer_update("v0.0.1", "0.0.1-alpha.4"));
+        assert!(!should_offer_update("v0.0.1-alpha.5", "0.0.1-alpha.5"));
+        assert!(!should_offer_update("v0.0.0", "0.0.1-alpha.4"));
     }
 }

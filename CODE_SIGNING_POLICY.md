@@ -38,6 +38,12 @@ Get-AuthenticodeSignature .\AvroKeyboard-<version>.msi | Format-List
 Get-FileHash .\AvroKeyboard-<version>.msi -Algorithm SHA256
 ```
 
+The published SHA-256 sidecar guards against download corruption and
+man-in-the-middle tampering; it does not protect against compromise of the
+release itself, because the artifact and its hash come from the same
+release. Authenticode signature verification is the user-verification path
+once release signing exists.
+
 ## Reporting a problem
 
 If you believe a signed release was not produced by this project's build,

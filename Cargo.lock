@@ -54,6 +54,7 @@ name = "avro-keyboard-host"
 version = "0.0.1-alpha.4"
 dependencies = [
  "avro-keyboard-config",
+ "sha2",
  "windows",
  "windows-core",
  "winresource",
