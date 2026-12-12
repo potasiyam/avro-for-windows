@@ -599,8 +599,8 @@ impl Engine {
         list.push(self.english.clone());
 
         // SmartRank (default OFF, issue #6): with an LM attached, rank the
-        // WHOLE Bengali preview
-        // list by LM weight and make row 0 the default selection (#25).
+        // WHOLE Bengali preview list by LM weight and make row 0 the default
+        // selection (#25).
         // The raw-English row never ranks (it stays last), and a single
         // letter keeps classic SelectFirstItem = T1 (:1242). Off or no LM →
         // classic order and the classic precedence table stay
