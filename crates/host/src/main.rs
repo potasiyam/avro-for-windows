@@ -49,16 +49,16 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, ChangeWindowMessageFilterEx, CreateIconIndirect, CreatePopupMenu, CreateWindowExW,
     DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, EnumWindows,
-    GetCursorPos, GetWindowThreadProcessId, IsWindow, KillTimer, MessageBoxW,
+    GetCursorPos, GetWindowThreadProcessId, InSendMessageEx, IsWindow, KillTimer, MessageBoxW,
     MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW,
     SetForegroundWindow, SetTimer, TrackPopupMenu, TranslateMessage, EVENT_SYSTEM_FOREGROUND,
-    HICON, ICONINFO, IDYES, MB_DEFBUTTON2, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO,
-    MENU_ITEM_FLAGS, MF_CHECKED, MSG, MSGFLT_ALLOW, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT,
-    SM_CXSMICON, SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE,
-    WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_LBUTTONUP,
-    WM_NULL, WM_PAINT, WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE,
-    WNDCLASSW, WS_OVERLAPPED, WTS_CONSOLE_CONNECT, WTS_REMOTE_CONNECT, WTS_SESSION_LOGON,
-    WTS_SESSION_UNLOCK,
+    HICON, ICONINFO, IDYES, ISMEX_CALLBACK, ISMEX_NOTIFY, ISMEX_SEND, MB_DEFBUTTON2,
+    MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO, MENU_ITEM_FLAGS, MF_CHECKED, MSG,
+    MSGFLT_ALLOW, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SM_CXSMICON, SW_SHOWNORMAL,
+    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT, WM_APP,
+    WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_PAINT, WM_QUIT,
+    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_OVERLAPPED,
+    WTS_CONSOLE_CONNECT, WTS_REMOTE_CONNECT, WTS_SESSION_LOGON, WTS_SESSION_UNLOCK,
 };
 
 mod activation_sink;
@@ -1434,11 +1434,26 @@ struct DeferredMsg {
 }
 
 /// Must a message dispatched while a HOST borrow is live be deferred?
+///
+/// Only a message that came from the queue (posted) may be re-posted. A
+/// message *sent* by another thread carries an lparam that points at
+/// sender-owned memory valid only for the duration of the original call
+/// (WM_SETTINGCHANGE's string, WM_NCCALCSIZE's NCCALCSIZE_PARAMS*,
+/// WM_GETMINMAXINFO's MINMAXINFO*, WM_WINDOWPOSCHANGING's WINDOWPOS*,
+/// WM_COPYDATA, WM_DPICHANGED's RECT*, WM_SETTEXT). Re-posting it and letting
+/// DefWindowProcW handle it a second time would dereference a dangling
+/// pointer, so sent messages are handled once, now, and never queued.
+///
 /// WM_TIMER and WM_PAINT are coalesced/recomputed by the system, so dropping
-/// one loses nothing. Everything else carries state (WM_APP_BADGE's tid set,
-/// update-install completion, WM_HOTKEY) and is redelivered instead.
-fn defer_while_borrowed(msg: u32) -> bool {
-    !matches!(msg, WM_TIMER | WM_PAINT)
+/// one loses nothing. Posted state-carrying messages (WM_APP_BADGE's tid set,
+/// update-install completion, WM_HOTKEY) are redelivered instead.
+///
+/// A sent WM_SETTINGCHANGE is therefore not re-posted: the palette/badge
+/// re-resolve on the next broadcast or WM_THEMECHANGED. Menu tracking floods
+/// the queue with sent WM_MENUSELECT/WM_ENTERIDLE/WM_ACTIVATE messages, which
+/// this rule keeps out so they cannot push out the WM_APP_* state messages.
+fn defer_while_borrowed(msg: u32, is_sent_by_other_thread: bool) -> bool {
+    !matches!(msg, WM_TIMER | WM_PAINT) && !is_sent_by_other_thread
 }
 
 /// FIFO of [`DeferredMsg`], bounded by [`DEFERRED_CAP`]. Pure data so the
@@ -1518,10 +1533,17 @@ fn with_host<R>(f: impl FnOnce(&mut Host) -> R) -> Option<R> {
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // A modal loop inside a live HOST borrow pumps messages back here. Never
     // re-enter the Host (two &mut would alias). TIMER/PAINT are system-
-    // coalesced and may be dropped; every other message carries state and is
-    // queued for redelivery when the outermost borrow guard is released.
+    // coalesced and may be dropped; posted state-carrying messages are queued
+    // for redelivery when the outermost borrow guard is released. Messages
+    // *sent* by another thread are not queued: their lparam may point at
+    // sender-owned memory that dies with the send, so they get DefWindowProcW
+    // exactly once (see `defer_while_borrowed`).
     if HOST_BORROWED.with(Cell::get) {
-        if defer_while_borrowed(msg) {
+        // SAFETY: InSendMessageEx only reads this thread's current-message
+        // state; lpreserved is reserved and must be NULL.
+        let is_sent_by_other_thread =
+            unsafe { InSendMessageEx(None) } & (ISMEX_SEND | ISMEX_NOTIFY | ISMEX_CALLBACK) != 0;
+        if defer_while_borrowed(msg, is_sent_by_other_thread) {
             let queued = DEFERRED.with(|q| {
                 q.borrow_mut().push(DeferredMsg {
                     hwnd,
@@ -1848,12 +1870,11 @@ mod wait_branch_tests {
         }
     }
 
-    /// TIMER/PAINT are system-coalesced and may be dropped; every state-
-    /// carrying message must be deferred instead.
+    /// Queued (posted) state-carrying messages are redelivered; anything *sent*
+    /// by another thread is handled once by DefWindowProcW and never re-posted
+    /// (its lparam may point at memory that dies with the send).
     #[test]
-    fn timer_and_paint_are_dropped_everything_else_deferred() {
-        assert!(!defer_while_borrowed(WM_TIMER));
-        assert!(!defer_while_borrowed(WM_PAINT));
+    fn posted_state_messages_are_deferred() {
         for msg in [
             WM_HOTKEY,
             WM_APP_BADGE,
@@ -1863,7 +1884,32 @@ mod wait_branch_tests {
             WM_SETTINGCHANGE,
             WM_CLOSE,
         ] {
-            assert!(defer_while_borrowed(msg), "0x{msg:04x} must be deferred");
+            assert!(
+                defer_while_borrowed(msg, false),
+                "posted 0x{msg:04x} must be deferred"
+            );
+        }
+    }
+
+    /// Sent messages carry sender-owned lparams: never queue them. Menu
+    /// tracking sends a flood of these, which must not evict WM_APP_* state.
+    #[test]
+    fn sent_messages_are_never_deferred() {
+        use windows::Win32::UI::WindowsAndMessaging::{WM_MENUSELECT, WM_NCCALCSIZE};
+        for msg in [WM_SETTINGCHANGE, WM_NCCALCSIZE, WM_MENUSELECT, WM_APP_BADGE] {
+            assert!(
+                !defer_while_borrowed(msg, true),
+                "sent 0x{msg:04x} must not be deferred"
+            );
+        }
+    }
+
+    /// TIMER/PAINT are system-coalesced and dropped whatever their origin.
+    #[test]
+    fn timer_and_paint_are_never_deferred() {
+        for sent in [false, true] {
+            assert!(!defer_while_borrowed(WM_TIMER, sent));
+            assert!(!defer_while_borrowed(WM_PAINT, sent));
         }
     }
 
