@@ -6,31 +6,12 @@
 use avro_keyboard_parser::database::WordDb;
 use avro_keyboard_parser::{Autocorrect, Engine, EngineOptions, PhoneticMode};
 
-fn db_path() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/Database.db3")
-}
-
-/// The real 150k-row DB is gitignored; clones carry a 0-byte placeholder.
-fn real_db_available() -> bool {
-    matches!(std::fs::metadata(db_path()), Ok(m) if m.len() > 0)
-}
+#[macro_use]
+mod common;
 
 fn real_db() -> WordDb {
-    WordDb::open(&db_path()).expect("repo data/Database.db3 must exist for integration goldens")
-}
-
-/// Loud skip guard for the real-DB goldens (a silent pass would hide a
-/// wrong expectation): a missing or garbage DB must SKIP loudly, never pass.
-macro_rules! require_real_db {
-    () => {
-        if !real_db_available() {
-            eprintln!(
-                "SKIP: data/Database.db3 is missing/0-byte on this clone; \
-                 golden needs the real gitignored DB"
-            );
-            return;
-        }
-    };
+    WordDb::open(&common::db_path())
+        .expect("repo data/Database.db3 must exist for integration goldens")
 }
 
 fn dict_engine() -> Engine {

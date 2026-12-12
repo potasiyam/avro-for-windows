@@ -798,7 +798,7 @@ impl Engine {
 /// `ln(uni+1) + β·ln(bi+1)`; equal scores keep the input (classic) order via
 /// the stable sort. The engine calls it with the whole Bengali preview list
 /// (the raw-English row is excluded by the caller). The G3 benchmark
-/// (tier0_benchmark.rs) calls it directly on scan-stage results and on a
+/// (`tests/tier0_benchmark.rs`) calls it directly on scan-stage results and on a
 /// 1000-row stress slice, so that benchmark measures THIS rank function's
 /// cost on candidate sets of realistic size — it does not reproduce the
 /// shipped list composition (completions, restored rows, T1/T2 dedupe).
