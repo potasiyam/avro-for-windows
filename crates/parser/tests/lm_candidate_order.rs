@@ -120,6 +120,33 @@ fn ekta_is_lm_ordered_with_row_zero_selected() {
     assert_eq!(e.selected_index(), Some(0));
 }
 
+/// The raw English row is excluded from ranking even when the LM scores it
+/// HIGHEST: it is popped before the sort and re-appended last, so a
+/// high-scoring latin string can never become row 0 (which the default
+/// selection would then commit).
+#[test]
+fn english_row_stays_last_even_when_the_lm_scores_it_highest() {
+    require_real_db!();
+    let (ekta, ekta_alt, ekta_half) = ekta_rows();
+    let mut e = engine(
+        true,
+        Some(TestLm::new(&[
+            (&ekta, 79599),
+            (&ekta_alt, 396),
+            (&ekta_half, 0),
+            (&"ekta".to_string(), 999_999),
+        ])),
+    );
+    let committed = typed(&mut e, "ekta");
+    assert_eq!(
+        e.last_candidates(),
+        &[ekta.clone(), ekta_alt, ekta_half, "ekta".to_string()],
+        "the raw English row stays last despite the top LM score"
+    );
+    assert_eq!(committed, ekta, "row 0 stays a Bengali candidate");
+    assert_eq!(e.selected_index(), Some(0));
+}
+
 /// SmartRank OFF keeps the classic order and the classic default selection
 /// (row 1 for ekta) even with an LM attached.
 #[test]
