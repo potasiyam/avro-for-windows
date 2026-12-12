@@ -54,8 +54,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MENU_ITEM_FLAGS, MF_CHECKED, MSG, MSGFLT_ALLOW, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT,
     SM_CXSMICON, SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE,
     WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_LBUTTONUP,
-    WM_NULL, WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW,
-    WS_OVERLAPPED, WTS_CONSOLE_CONNECT, WTS_REMOTE_CONNECT, WTS_SESSION_LOGON, WTS_SESSION_UNLOCK,
+    WM_MBUTTONUP, WM_NULL, WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE,
+    WNDCLASSW, WS_OVERLAPPED, WTS_CONSOLE_CONNECT, WTS_REMOTE_CONNECT, WTS_SESSION_LOGON,
+    WTS_SESSION_UNLOCK,
 };
 
 mod activation_sink;
@@ -1521,6 +1522,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     MENU_EXIT => h.exit(),
                     _ => {}
                 });
+            }
+            if mouse == WM_MBUTTONUP {
+                // Middle click is a shortcut to Settings; no debounce needed.
+                with_host(|h| h.spawn_settings());
             }
             if mouse == WM_LBUTTONUP {
                 with_host(|h| {
