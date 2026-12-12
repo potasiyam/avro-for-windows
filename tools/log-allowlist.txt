@@ -133,6 +133,7 @@ mode pill: created
 mode pill: destroyed
 openclose compartment: {}
 openclose: advised (initial {})
+pill gate: edit session not granted hr=0x{:08X} editable={:?} - hidden
 pill gate: edit session refused hr={:?} - hidden
 pill: click toggled compartment
 pill: editable text context={}

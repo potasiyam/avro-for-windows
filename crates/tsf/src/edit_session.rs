@@ -253,7 +253,19 @@ pub(crate) fn context_is_editable(client_id: u32, ctx: &ITfContext) -> bool {
     let session: ITfEditSession = session.into_object().into_interface();
     // SAFETY: session request on the live context with explicit sync read/write flags; no RefCell borrow spans the COM call (AGENTS panic-safety rule).
     match unsafe { ctx.RequestEditSession(client_id, &session, TF_ES_READWRITE | TF_ES_SYNC) } {
-        Ok(_) => editable.get().unwrap_or(false),
+        Ok(hr) => {
+            // TSF reports refusals (TF_E_SYNCHRONOUS, TF_E_LOCKED,
+            // TS_E_READONLY) in phrSession, not as Err: log them, or a
+            // silently hidden pill is undebuggable.
+            if hr.0 != 0 {
+                crate::alog!(
+                    "pill gate: edit session not granted hr=0x{:08X} editable={:?} - hidden",
+                    hr.0,
+                    editable.get()
+                );
+            }
+            editable.get().unwrap_or(false)
+        }
         Err(e) => {
             crate::alog!("pill gate: edit session refused hr={:?} - hidden", e.code());
             false

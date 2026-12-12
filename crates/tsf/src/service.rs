@@ -1982,9 +1982,13 @@ impl TextService_Impl {
     /// document focus changes (ITfThreadMgrEventSink::OnSetFocus), before
     /// re-applying the pill rule.
     fn update_pill_editable_context(&self) {
-        let editable = self
-            .last_dim
-            .borrow()
+        // Clone the interface OUT of the RefCell before the probe: the
+        // RequestEditSession below re-enters this host synchronously
+        // (DoEditSession on this thread), and OnSetFocus starts with a
+        // borrow_mut of the same cell - holding the Ref across the COM call
+        // would panic 'RefCell already borrowed'.
+        let dim = self.last_dim.borrow().clone();
+        let editable = dim
             .as_ref()
             .and_then(|dim| {
                 // SAFETY: read-only document-manager query on the interface stored at OnSetFocus; out is an owned interface ref.
