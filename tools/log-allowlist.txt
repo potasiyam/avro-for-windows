@@ -72,9 +72,13 @@ host toggle: {result}
 host touch keyboard: toggle FAILED
 host touch keyboard: toggled
 host update: check failed (failures={failures})
+host update: install failed (code={code})
+host update: installer exited with {other}
+host update: installer succeeded — exiting host
 host update: message filter setup failed
 host update: newer release {}
 host update: NIM_MODIFY balloon failed
+host update: release has no verified setup bundle
 host update: release URL failed the prefix guard
 host update: SetTimer failed — automatic checks suspended
 host update: up to date
