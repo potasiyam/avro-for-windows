@@ -624,6 +624,10 @@ struct Host {
     /// WO2.1/B failure-episode latch: a failed mode switch balloons ONCE;
     /// the next successful switch re-arms it (no spam on every click).
     switch_failure_ballooned: bool,
+    /// Click target of the balloon currently on screen: NIN_BALLOONUSERCLICK
+    /// carries no balloon id, so only the update balloon may open the
+    /// release page (a click on the switch-failure balloon does nothing).
+    balloon_opens_release: bool,
 }
 
 /// The badge truth for one foreground reading — pure, unit-testable. The
@@ -670,8 +674,12 @@ fn shortcut_label(vk_hex: &str, mods_dec: &str) -> String {
     let Some(vk) = parse_vk(vk_hex) else {
         return "the Avro shortcut".to_string();
     };
-    // TF_MOD_*/MOD_* share values: Alt=1, Ctrl=2, Shift=4, Win=8.
-    let mods = parse_mods(mods_dec).unwrap_or(0);
+    // TF_MOD_*/MOD_* share values: Alt=1, Ctrl=2, Shift=4, Win=8. A corrupt
+    // mods value must not degrade to a bare key name (the host never
+    // registered that combo), so fall back to the generic label too.
+    let Some(mods) = parse_mods(mods_dec) else {
+        return "the Avro shortcut".to_string();
+    };
     let mut parts: Vec<String> = Vec::new();
     if mods & 2 != 0 {
         parts.push("Ctrl".into());
@@ -745,6 +753,8 @@ mod tray_feedback_tests {
         assert_eq!(shortcut_label("0x41", "4"), "Shift+A");
         // Unparsable VK: a generic label, never a dangling modifier.
         assert_eq!(shortcut_label("nonsense", "2"), "the Avro shortcut");
+        // Unparsable mods: generic too (the host never registered a bare key).
+        assert_eq!(shortcut_label("0x7B", "nonsense"), "the Avro shortcut");
     }
 
     #[test]
@@ -829,10 +839,12 @@ impl Host {
             self.last_badge = Some(key);
             // Tooltip: the current mode plus the action a click performs.
             let tip = wide(&tray_tooltip(is_bangla));
-            // szTip holds 128 WCHARs; keep the text within 127 UTF-16 units
-            // INCLUDING the terminator so the shell never sees a truncated
-            // multi-byte tail.
-            let n = (tip.len() - 1).min(126);
+            // szTip holds 128 WCHARs: 127 text units + the terminator is the
+            // exact budget. Never cut a surrogate pair in half either.
+            let mut n = (tip.len() - 1).min(127);
+            if n > 0 && (0xD800..0xDC00).contains(&tip[n - 1]) {
+                n -= 1;
+            }
             self.nid.szTip[..n].copy_from_slice(&tip[..n]);
             self.nid.szTip[n] = 0;
             if self.tray_added && !Shell_NotifyIconW(NIM_MODIFY, &self.nid).as_bool() {
@@ -882,19 +894,37 @@ impl Host {
         self.last_version = reload::settings_version();
     }
 
-    fn toggle(&mut self) {
-        let status = switch::toggle_status();
-        probe(&format!("host toggle: {} (ok={})", status.text, status.ok));
-        if let Some(b) = self.host_bangla(switch::foreground_hkl()) {
+    fn toggle(&mut self, session: bool) {
+        let before = self.host_bangla(switch::foreground_hkl());
+        let status = if session {
+            // Tray click / tray menu: the foreground is the shell or our own
+            // hidden window, so its HKL cannot judge the switch.
+            switch::toggle_status_session()
+        } else {
+            switch::toggle_status()
+        };
+        probe(&format!(
+            "host toggle: {} (ok={} failure={:?})",
+            status.text, status.ok, status.failure
+        ));
+        let after = self.host_bangla(switch::foreground_hkl());
+        if let Some(b) = after {
             self.apply_badge(b);
         }
         // A swallowed switch used to die in the log; tell the user ONCE per
-        // failure episode, naming their own shortcut.
-        if should_balloon_switch_failure(&mut self.switch_failure_ballooned, status.ok) {
+        // failure episode, naming their own shortcut. The HKL-only verdict is
+        // blind to TSF windows (their TIP runs on a worker thread whose HKL
+        // never moves), so a mode that actually flipped on the badge truth
+        // counts as success no matter what the HKL said.
+        let ok = status.ok || matches!((before, after), (Some(b), Some(a)) if a != b);
+        if should_balloon_switch_failure(&mut self.switch_failure_ballooned, ok) {
             let (vk, mods) = persist::load_mode_switch_key();
             let message = switch_failure_message(&shortcut_label(&vk, &mods));
             probe("host toggle: switch failed - showing balloon");
-            self.show_balloon("Avro Keyboard", &message, NIIF_ERROR);
+            if !self.show_balloon("Avro Keyboard", &message, NIIF_ERROR, false) {
+                // Nothing reached the screen: don't eat this episode's balloon.
+                self.switch_failure_ballooned = false;
+            }
         }
     }
 
@@ -1012,15 +1042,27 @@ impl Host {
             "Avro Keyboard update available",
             &format!("{tag}: {summary}\nClick for details, or right-click the tray to install."),
             NIIF_NONE,
+            true,
         );
     }
 
     /// Fill and show one tray balloon. `flags` picks the icon (NIIF_ERROR for
-    /// a real failure, NIIF_NONE for news). A headless host (no tray icon)
-    /// silently skips it.
-    fn show_balloon(&mut self, title: &str, text: &str, flags: NOTIFY_ICON_INFOTIP_FLAGS) {
+    /// a real failure, NIIF_NONE for news) and `opens_release` marks the
+    /// balloon whose click is a Details action. A headless host (no tray
+    /// icon) silently skips it. Returns whether the shell took the balloon,
+    /// so a caller that latches on show can retry instead of losing it.
+    fn show_balloon(
+        &mut self,
+        title: &str,
+        text: &str,
+        flags: NOTIFY_ICON_INFOTIP_FLAGS,
+        opens_release: bool,
+    ) -> bool {
+        // Only the newest balloon is on screen: its click target replaces
+        // the previous one's (NIN_BALLOONUSERCLICK carries no balloon id).
+        self.balloon_opens_release = opens_release;
         if !self.tray_added {
-            return;
+            return false;
         }
         let title = wide(title);
         let text = wide(text);
@@ -1032,15 +1074,20 @@ impl Host {
         self.nid.szInfoTitle[t] = 0;
         self.nid.dwInfoFlags = flags;
         self.nid.uFlags |= NIF_INFO;
-        // SAFETY: NOTIFYICONDATA is owned by this Host (written at NIM_ADD); only handle values and local wide buffers cross the call.
-        unsafe {
-            if !Shell_NotifyIconW(NIM_MODIFY, &self.nid).as_bool() {
-                probe("host: NIM_MODIFY balloon failed");
-            }
-        }
+        let shown =
+            // SAFETY: NOTIFYICONDATA is owned by this Host (written at NIM_ADD); only handle values and local wide buffers cross the call.
+            unsafe {
+                if Shell_NotifyIconW(NIM_MODIFY, &self.nid).as_bool() {
+                    true
+                } else {
+                    probe("host: NIM_MODIFY balloon failed");
+                    false
+                }
+            };
         // The flag stays latched in `nid`; a later badge NIM_MODIFY would
         // re-show this balloon. Shell_NotifyIcon copied the data, so clear it.
         self.nid.uFlags &= !NIF_INFO;
+        shown
     }
 
     /// Details action: open the release page in the default browser. The URL
@@ -1326,7 +1373,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     return;
                 }
                 h.armed = false;
-                h.toggle();
+                h.toggle(false);
             });
             LRESULT(0)
         }
@@ -1389,8 +1436,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_APP_TRAY => {
             let mouse = lparam.0 as u32 & 0xFFFF;
             if mouse == NIN_BALLOONUSERCLICK {
-                // Balloon-tip "Details": open the validated release page.
-                with_host(|h| h.open_release_url());
+                // Balloon-tip "Details": only the update balloon opens the
+                // validated release page; the failure balloon has no target.
+                with_host(|h| {
+                    if h.balloon_opens_release {
+                        h.open_release_url();
+                    }
+                });
             }
             if mouse == WM_RBUTTONUP {
                 // Classic dismissal recipe: foreground the owner before
@@ -1407,7 +1459,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
                 }
                 with_host(|h| match chosen {
-                    MENU_TOGGLE => h.toggle(),
+                    MENU_TOGGLE => h.toggle(true),
                     MENU_SETTINGS => h.spawn_settings(),
                     MENU_CHECK_UPDATES => h.check_and_reschedule(true),
                     MENU_INSTALL_UPDATE => h.install_update(),
@@ -1423,7 +1475,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     if now - h.last_click_ms >= click_debounce_ms() {
                         h.last_click_ms = now;
                         probe("host: tray left-click toggling");
-                        h.toggle();
+                        h.toggle(true);
                     } else {
                         probe("host: tray left-click within debounce — ignored");
                     }
@@ -1973,6 +2025,7 @@ fn main() {
             update_install_running: false,
             tabtip_synced_for_bangla: false,
             switch_failure_ballooned: false,
+            balloon_opens_release: false,
         });
         with_host(|h| h.load_combo());
         // #170: bring up Settings alongside the tray on a clean startup.
