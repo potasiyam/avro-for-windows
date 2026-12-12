@@ -68,7 +68,8 @@ host settings launch: AvroKeyboardConfig.exe not found
 host startup: CreateWindowExW attempt {attempt} failed: {}
 host startup: CreateWindowExW failed 10x — exiting
 host startup: GetModuleHandleW(None) failed — exiting
-host toggle: {result}
+host toggle: {} (ok={})
+host toggle: switch failed - showing balloon
 host touch keyboard: toggle FAILED
 host touch keyboard: toggled
 host update: check failed (failures={failures})
@@ -77,7 +78,6 @@ host update: installer exited with {other}
 host update: installer succeeded — exiting host
 host update: message filter setup failed
 host update: newer release {}
-host update: NIM_MODIFY balloon failed
 host update: release has no verified setup bundle
 host update: release URL failed the prefix guard
 host update: SetTimer failed — automatic checks suspended
@@ -87,6 +87,7 @@ host: dpi awareness {name}
 host: host-signal event unavailable — settings Save will not wake us (degraded, tray stays up)
 host: hwnd=0x{:X} valid={} tray={}
 host: loop running (event-driven)
+host: NIM_MODIFY balloon failed
 host: popup menu creation failed — click ignored
 host: re-armed
 host: repeat while held ignored (release-gate)

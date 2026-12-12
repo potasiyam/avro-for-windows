@@ -334,12 +334,20 @@ fn post_change_matching(keep: impl Fn(u16) -> bool, tag: &str) -> bool {
 /// active before Avro (remembered on the way in; English fallback). Safe
 /// from any thread (initializes its own COM apartment). Returns a status
 /// line describing the new input.
+pub fn toggle() -> String {
+    toggle_status().text
+}
+
+/// [`toggle`] with the explicit outcome polarity the tray needs: `ok` is
+/// false whenever the switch did not actually take (activation error, or
+/// the foreground window kept its own input), so a silent failure can be
+/// reported instead of leaving the tray dead.
 ///
 /// FORSESSION activation can lag on the focused thread, so after the first
 /// shot the foreground HKL is the judge: up to 3 retries, 120 ms apart,
 /// re-activating until the input actually moved (which also makes the tray
 /// badge instant).
-pub fn toggle() -> String {
+pub fn toggle_status() -> SwitchStatus {
     // Direction MUST come from the foreground HKL: the session default can
     // disagree with the live input (§two-level-activation). The session
     // answer is only the fallback when no foreground truth exists.
@@ -356,9 +364,9 @@ pub fn toggle() -> String {
             .unwrap_or_else(|| "unavailable".into())
     ));
     let mut status = if switching_to_bangla {
-        switch_to_bangla()
+        switch_to_bangla_l(crate::lang::Lang::En)
     } else {
-        switch_back()
+        switch_back_status()
     };
     for _ in 0..3 {
         std::thread::sleep(std::time::Duration::from_millis(120));
@@ -377,28 +385,43 @@ pub fn toggle() -> String {
                     let _ = post_english_change();
                 }
                 status = if switching_to_bangla {
-                    switch_to_bangla()
+                    switch_to_bangla_l(crate::lang::Lang::En)
                 } else {
-                    switch_back()
+                    switch_back_status()
                 };
             }
         }
     }
     // Honest status: match the OBSERVED foreground truth, never the session
     // answer — a TSF-managed window can swallow the switch-out.
-    match crate::switch::foreground_is_bangla() {
-        Some(bangla) if bangla != switching_to_bangla => {
-            crate::probe("toggle: switch did not take effect on this window");
-            "Switch sent — this window ignored it (use Win+Space here)".to_string()
-        }
+    let observed = crate::switch::foreground_is_bangla();
+    if matches!(observed, Some(bangla) if bangla != switching_to_bangla) {
+        crate::probe("toggle: switch did not take effect on this window");
+    }
+    toggle_verdict(observed, switching_to_bangla, status)
+}
+
+/// Final toggle verdict: a readable foreground HKL that still disagrees with
+/// the target means the window swallowed the switch, even when the session
+/// activation reported success. Pure (the HKL read is the caller's).
+fn toggle_verdict(
+    observed: Option<bool>,
+    target_bangla: bool,
+    status: SwitchStatus,
+) -> SwitchStatus {
+    match observed {
+        Some(bangla) if bangla != target_bangla => SwitchStatus {
+            text: "Switch sent, but this window ignored it".to_string(),
+            ok: false,
+        },
         _ => status,
     }
 }
 
-/// Toggle-out: restore the input remembered on the way in. Falls back to an
-/// English-family layout when nothing is remembered or the remembered input
-/// no longer activates (e.g. it was removed since).
-fn switch_back() -> String {
+/// Toggle-out with polarity: restore the input remembered on the way in.
+/// Falls back to an English-family layout when nothing is remembered or the
+/// remembered input no longer activates (e.g. it was removed since).
+fn switch_back_status() -> SwitchStatus {
     let remembered = *REMEMBERED.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(r) = remembered {
         let p = r.restore();
@@ -425,14 +448,14 @@ fn switch_back() -> String {
             Ok(()) => {
                 let s = format!("Switched back to {}", describe_profile(&p));
                 crate::probe(&format!("switch_back: {s}"));
-                return s;
+                return SwitchStatus { text: s, ok: true };
             }
             Err(e) => crate::probe(&format!(
                 "switch_back: remembered input failed ({e}); falling back to English"
             )),
         }
     }
-    switch_to_english()
+    switch_to_english_l(crate::lang::Lang::En)
 }
 
 /// Activate the AvroKeyboard Bangla TIP directly (the settings buttons'
@@ -677,6 +700,23 @@ mod tests {
             0x0845,
             true,
         )));
+    }
+
+    #[test]
+    fn toggle_verdict_flags_a_swallowed_switch() {
+        let ok = SwitchStatus {
+            text: "Now using English".into(),
+            ok: true,
+        };
+        // No foreground truth, or the foreground already matches the target:
+        // the session answer stands.
+        assert!(toggle_verdict(None, false, ok.clone()).ok);
+        assert!(toggle_verdict(Some(false), false, ok.clone()).ok);
+        // A readable foreground still on the OLD input: the window swallowed
+        // the switch, so the outcome is a failure even though activation said ok.
+        let v = toggle_verdict(Some(true), false, ok);
+        assert!(!v.ok);
+        assert_eq!(v.text, "Switch sent, but this window ignored it");
     }
 
     #[test]
