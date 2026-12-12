@@ -210,9 +210,14 @@ impl ITfEditSession_Impl for EditableContextSession_Impl {
             // SAFETY: focused-selection read under the cookie granted for this session; out-array is a local.
             unsafe { ctx.GetSelection(ec, TF_DEFAULT_SELECTION, &mut sel, &mut fetched)? };
             if fetched == 0 {
+                // Nothing was written: the array default is
+                // ManuallyDrop(None), so there is nothing to release.
                 return Ok(false); // no focused range: non-text surface
             }
-            let Some(range) = (*sel[0].range).clone() else {
+            // SAFETY: GetSelection filled sel[0].range for the fetched count;
+            // take the owned interface out of ManuallyDrop so it is released
+            // on every path (the windows-rs out-param struct never drops it).
+            let Some(range) = (unsafe { ManuallyDrop::take(&mut sel[0].range) }) else {
                 return Ok(false);
             };
             // Editable-range read test: a text range answers a text read
