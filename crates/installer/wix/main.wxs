@@ -109,6 +109,9 @@
          every other relative source here. -->
     <Icon Id="AvroKeyboard.ico" SourceFile="../../../assets/avro-ink.ico"/>
     <Property Id="ARPPRODUCTICON" Value="AvroKeyboard.ico"/>
+    <!-- The shortcuts open the tray app, whose taskbar/tray identity is the
+         amber app tile - reference it separately so ARP stays ink. -->
+    <Icon Id="AvroKeyboardApp.ico" SourceFile="../../../assets/avro.ico"/>
 
     <StandardDirectory Id="$(var.ProgramFilesDir)">
       <Directory Id="INSTALLFOLDER" Name="Avro Keyboard">
@@ -144,8 +147,8 @@
          install), the host logs "AvroKeyboardConfig.exe not found". -->
     <Component Id="HostExe" Directory="INSTALLFOLDER" Guid="*">
       <File Id="HostExeFile" Source="$(var.BinDir)/AvroKeyboardHost.exe" KeyPath="yes">
-        <Shortcut Id="StartMenuShortcut" Name="Avro Keyboard for Windows" Description="Avro Keyboard for Windows (system tray)" Directory="ProgramMenuFolder" Advertise="yes" WorkingDirectory="INSTALLFOLDER"/>
-        <Shortcut Id="DesktopShortcut" Name="Avro Keyboard for Windows" Description="Avro Keyboard for Windows (system tray)" Directory="DesktopFolder" Advertise="yes" WorkingDirectory="INSTALLFOLDER"/>
+        <Shortcut Id="StartMenuShortcut" Name="Avro Keyboard for Windows" Description="Avro Keyboard for Windows (system tray)" Directory="ProgramMenuFolder" Advertise="yes" Icon="AvroKeyboardApp.ico" WorkingDirectory="INSTALLFOLDER"/>
+        <Shortcut Id="DesktopShortcut" Name="Avro Keyboard for Windows" Description="Avro Keyboard for Windows (system tray)" Directory="DesktopFolder" Advertise="yes" Icon="AvroKeyboardApp.ico" WorkingDirectory="INSTALLFOLDER"/>
       </File>
     </Component>
 
