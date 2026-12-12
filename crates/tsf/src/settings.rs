@@ -692,31 +692,40 @@ mod tests {
         );
     }
 
+    /// RAII restore for the per-app list in the real hive: a panic in the
+    /// round-trip test below must not leave the user's registry modified.
+    struct HiveRestore(Option<String>);
+
+    impl Drop for HiveRestore {
+        fn drop(&mut self) {
+            if let Ok(k) = CURRENT_USER.create(APP_KEY) {
+                match &self.0 {
+                    Some(v) => {
+                        let _ = k.set_string(KEY_TOUCH_PILL_HIDDEN_APPS, v);
+                    }
+                    None => {
+                        let _ = k.remove_value(KEY_TOUCH_PILL_HIDDEN_APPS);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn pill_hidden_app_round_trips_in_the_hive() {
         // Real-hive round trip (the publish_mode_open precedent), with the
-        // user's own list saved and restored around it.
+        // user's own list saved and restored around it (RAII: also on panic).
         let before = CURRENT_USER
             .open(APP_KEY)
             .ok()
             .and_then(|k| k.get_string(KEY_TOUCH_PILL_HIDDEN_APPS).ok());
+        let _restore = HiveRestore(before);
         let app = format!("avro-selftest-{}.exe", std::process::id());
         assert!(set_touch_pill_hidden_app(&app, true));
         assert!(load_touch_pill_hidden_apps().iter().any(|a| a == &app));
         assert!(set_touch_pill_hidden_app(&app, true)); // idempotent
         assert!(set_touch_pill_hidden_app(&app, false));
         assert!(!load_touch_pill_hidden_apps().iter().any(|a| a == &app));
-        // Restore whatever the user had.
-        if let Ok(k) = CURRENT_USER.create(APP_KEY) {
-            match before {
-                Some(v) => {
-                    let _ = k.set_string(KEY_TOUCH_PILL_HIDDEN_APPS, v);
-                }
-                None => {
-                    let _ = k.remove_value(KEY_TOUCH_PILL_HIDDEN_APPS);
-                }
-            }
-        }
     }
 
     #[test]
