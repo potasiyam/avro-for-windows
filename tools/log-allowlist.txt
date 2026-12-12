@@ -68,7 +68,7 @@ host settings launch: AvroKeyboardConfig.exe not found
 host startup: CreateWindowExW attempt {attempt} failed: {}
 host startup: CreateWindowExW failed 10x — exiting
 host startup: GetModuleHandleW(None) failed — exiting
-host toggle: {} (ok={})
+host toggle: {} (ok={} failure={:?})
 host toggle: switch failed - showing balloon
 host touch keyboard: toggle FAILED
 host touch keyboard: toggled
@@ -197,7 +197,7 @@ tkb: InputPane unadvised
 tkb: Showing -> {:?}
 toggle: propagation lag — re-activating
 toggle: switch did not take effect on this window
-toggle: switching_to_bangla={switching_to_bangla} fg={:?} current={}
+toggle: switching_to_bangla={switching_to_bangla} fg={fg_bangla:?} current={}
 UILess element begun (host-drawn), id={id}
 UILess element ended
 uiless: Abort

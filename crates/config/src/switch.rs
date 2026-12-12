@@ -437,6 +437,7 @@ fn toggle_verdict(
             text: "Switch sent, but this window ignored it".to_string(),
             ok: false,
             failure: Some(SwitchFailure::Foreground),
+            target_bangla,
         },
         _ => status,
     }
@@ -472,7 +473,9 @@ fn switch_back_status() -> SwitchStatus {
             Ok(()) => {
                 let s = format!("Switched back to {}", describe_profile(&p));
                 crate::probe(&format!("switch_back: {s}"));
-                return switched(s, true);
+                // Badge semantics: Bangla = Bengali langid (the remembered
+                // input may itself be a Bengali layout, not Avro).
+                return switched(s, true, (p.langid & 0xFF) == 0x45);
             }
             Err(e) => crate::probe(&format!(
                 "switch_back: remembered input failed ({e}); falling back to English"
@@ -538,14 +541,19 @@ pub struct SwitchStatus {
     pub ok: bool,
     /// `None` when `ok`; otherwise what made the attempt fail.
     pub failure: Option<SwitchFailure>,
+    /// The Avro mode this attempt aimed at (badge semantics: Bangla =
+    /// true). Callers that only see a shell HKL can show this instead of a
+    /// stale foreground reading after a successful switch.
+    pub target_bangla: bool,
 }
 
 /// `SwitchStatus` for one activation result.
-fn switched(text: String, ok: bool) -> SwitchStatus {
+fn switched(text: String, ok: bool, target_bangla: bool) -> SwitchStatus {
     SwitchStatus {
         text,
         ok,
         failure: (!ok).then_some(SwitchFailure::Activate),
+        target_bangla,
     }
 }
 
@@ -576,7 +584,7 @@ pub fn switch_to_bangla_l(lang: crate::lang::Lang) -> SwitchStatus {
         ),
     };
     crate::probe(&format!("switch_to_bangla: {text}"));
-    switched(text, ok)
+    switched(text, ok, true)
 }
 
 /// `switch_to_english` with UI-language text.
@@ -598,7 +606,7 @@ pub fn switch_to_english_l(lang: crate::lang::Lang) -> SwitchStatus {
         ),
     };
     crate::probe(&format!("switch_to_english: {text}"));
-    switched(text, ok)
+    switched(text, ok, false)
 }
 
 /// Human-readable label of the currently active keyboard input, for the
@@ -753,7 +761,7 @@ mod tests {
 
     #[test]
     fn toggle_verdict_flags_a_swallowed_switch() {
-        let ok = switched("Now using English".into(), true);
+        let ok = switched("Now using English".into(), true, false);
         // No foreground truth, or the foreground already matches the target:
         // the session answer stands.
         assert!(toggle_verdict(None, false, ok.clone()).ok);
@@ -763,6 +771,7 @@ mod tests {
         let v = toggle_verdict(Some(true), false, ok);
         assert!(!v.ok);
         assert_eq!(v.failure, Some(SwitchFailure::Foreground));
+        assert!(!v.target_bangla);
         assert_eq!(v.text, "Switch sent, but this window ignored it");
     }
 

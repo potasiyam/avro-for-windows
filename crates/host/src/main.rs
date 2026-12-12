@@ -724,6 +724,17 @@ fn should_balloon_switch_failure(latched: &mut bool, ok: bool) -> bool {
     true
 }
 
+/// Which mode the tray should show after an attempt: the attempted target
+/// when the switch reported success (the shell HKL does not follow it; the
+/// next foreground wake corrects any lie), else the badge truth.
+fn badge_after_switch(ok: bool, target_bangla: bool, after: Option<bool>) -> Option<bool> {
+    if ok {
+        Some(target_bangla)
+    } else {
+        after
+    }
+}
+
 #[cfg(test)]
 mod tray_feedback_tests {
     use super::*;
@@ -755,6 +766,25 @@ mod tray_feedback_tests {
         assert_eq!(shortcut_label("nonsense", "2"), "the Avro shortcut");
         // Unparsable mods: generic too (the host never registered a bare key).
         assert_eq!(shortcut_label("0x7B", "nonsense"), "the Avro shortcut");
+    }
+
+    #[test]
+    fn shortcut_label_matches_hotkey_format_test_vectors() {
+        // Vectors mirrored from config-winui Tests/PresetsHotkeyTests.cs
+        // (HotkeyFormatTests): drift on either formatter fails one side.
+        assert_eq!(shortcut_label("0x7B", "2"), "Ctrl+F12");
+        assert_eq!(shortcut_label("0x30", "15"), "Ctrl+Alt+Shift+Win+0");
+        assert_eq!(shortcut_label("0x70", "0"), "F1");
+    }
+
+    #[test]
+    fn badge_after_switch_prefers_the_attempted_mode_on_success() {
+        // Success: the shell HKL may still read the old mode; show the target.
+        assert_eq!(badge_after_switch(true, true, Some(false)), Some(true));
+        assert_eq!(badge_after_switch(true, false, None), Some(false));
+        // Failure: keep whatever truth the badge has (nothing when unreadable).
+        assert_eq!(badge_after_switch(false, true, Some(false)), Some(false));
+        assert_eq!(badge_after_switch(false, true, None), None);
     }
 
     #[test]
@@ -908,15 +938,17 @@ impl Host {
             status.text, status.ok, status.failure
         ));
         let after = self.host_bangla(switch::foreground_hkl());
-        if let Some(b) = after {
-            self.apply_badge(b);
-        }
         // A swallowed switch used to die in the log; tell the user ONCE per
         // failure episode, naming their own shortcut. The HKL-only verdict is
         // blind to TSF windows (their TIP runs on a worker thread whose HKL
         // never moves), so a mode that actually flipped on the badge truth
         // counts as success no matter what the HKL said.
         let ok = status.ok || matches!((before, after), (Some(b), Some(a)) if a != b);
+        // The shell HKL does not follow the switch: after a successful attempt
+        // show the mode we switched TO, not the stale foreground reading.
+        if let Some(b) = badge_after_switch(ok, status.target_bangla, after) {
+            self.apply_badge(b);
+        }
         if should_balloon_switch_failure(&mut self.switch_failure_ballooned, ok) {
             let (vk, mods) = persist::load_mode_switch_key();
             let message = switch_failure_message(&shortcut_label(&vk, &mods));
