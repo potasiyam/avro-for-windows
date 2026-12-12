@@ -19,7 +19,7 @@ public class WinVr {
 
 $root = Split-Path -Parent $PSScriptRoot
 $repo = Split-Path -Parent (Split-Path -Parent $root)
-$exe = Join-Path $repo 'crates\config-winui\bin\Debug\net8.0-windows10.0.19041.0\win-x64\AvroKeyboardConfig.exe'
+$exe = Join-Path $repo 'crates\config-winui\bin\Debug\net10.0-windows10.0.19041.0\win-x64\AvroKeyboardConfig.exe'
 $outdir = Join-Path $repo 'docs\archive\mockups-design\cs-proto'
 New-Item -ItemType Directory -Force -Path $outdir | Out-Null
 

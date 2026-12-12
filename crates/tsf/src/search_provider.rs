@@ -70,7 +70,7 @@ impl ITfFunction_Impl for ShowHelp_Impl {
 /// Dev-tree location of the settings app's build output, relative to the repo
 /// root (rename-drift tripwired by `dev_settings_exe_path_matches_the_winui_project_layout`).
 const DEV_SETTINGS_EXE: &str =
-    "crates/config-winui/bin/Debug/net8.0-windows10.0.19041.0/win-x64/AvroKeyboardConfig.exe";
+    "crates/config-winui/bin/Debug/net10.0-windows10.0.19041.0/win-x64/AvroKeyboardConfig.exe";
 
 /// Locate the WinUI settings app for a DLL living in `base`. Mirrors the
 /// host's `find_settings_exe_from` (kept self-contained — no cross-crate

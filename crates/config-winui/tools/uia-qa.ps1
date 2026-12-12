@@ -10,7 +10,7 @@ Add-Type -AssemblyName System.Windows.Forms
 # Repo root = three levels above this script (tools\ → config-winui\ →
 # crates\ → repo) — never a hardcoded clone path (#36).
 $repo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
-$exe = Join-Path $repo 'crates\config-winui\bin\Debug\net8.0-windows10.0.19041.0\win-x64\AvroKeyboardConfig.exe'
+$exe = Join-Path $repo 'crates\config-winui\bin\Debug\net10.0-windows10.0.19041.0\win-x64\AvroKeyboardConfig.exe'
 $log = Join-Path $env:TEMP 'avro_qa.log'
 $regPath = 'HKCU:\Software\OmicronLab\AvroKeyboard'
 Remove-Item $log -ErrorAction SilentlyContinue

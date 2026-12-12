@@ -1604,7 +1604,7 @@ fn process_alive(pid: u32) -> bool {
 /// Dev-tree location of the settings app's build output, relative to the
 /// repo root (rename-drift tripwired by `settings_path_tests` below).
 const DEV_SETTINGS_EXE: &str =
-    "crates/config-winui/bin/Debug/net8.0-windows10.0.19041.0/win-x64/AvroKeyboardConfig.exe";
+    "crates/config-winui/bin/Debug/net10.0-windows10.0.19041.0/win-x64/AvroKeyboardConfig.exe";
 
 /// Locate the WinUI settings app for THIS process: shipped MSI layout first
 /// (host_dir\config\), then dev tree (target\debug host →

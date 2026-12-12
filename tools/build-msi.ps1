@@ -154,8 +154,13 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 # bundle - and no .NET runtime: a NativeAOT app does not use one (#157).
 # The output is harvested into a generated ComponentGroup fragment. The
 # per-user dotnet SDK is preferred (same resolution as build-winui.ps1).
+# net10.0 app: a per-user dotnet that lacks a .NET 10+ SDK must not shadow a
+# newer SDK on PATH (it fails at restore with NETSDK1045).
 $dotnet = "$env:LOCALAPPDATA\Microsoft\dotnet\dotnet.exe"
-if (-not (Test-Path $dotnet)) { $dotnet = 'dotnet' }
+if (Test-Path $dotnet) {
+  $dotnetMajor = (& $dotnet --list-sdks 2>$null | Where-Object { $_ -match '^\d+\.' } | ForEach-Object { [int](($_ -split '\.')[0]) } | Measure-Object -Maximum).Maximum
+  if ($dotnetMajor -lt 10) { $dotnet = 'dotnet' }
+} else { $dotnet = 'dotnet' }
 $publishDir = Join-Path $repo 'crates\config-winui\publish-slim'
 # dotnet publish -o does NOT clean the target dir, and the harvest below takes
 # every file left in it: after an x64 run, stale x64 payloads could ride into
