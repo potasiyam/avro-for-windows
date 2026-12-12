@@ -3408,9 +3408,10 @@ mod tests {
                 sink.OnPopContext(&ctx).unwrap();
                 assert_eq!(state.requests.borrow().len(), before, "no inline probe");
             }
-            // No pill window in a test: the cached answer is dropped and the
-            // next event re-probes.
+            // No pill window in a test: the cached answer is dropped, the
+            // gate is closed, and the next event re-probes.
             assert!(svc.pill_probed_ctx.borrow().is_none());
+            assert!(!svc.pill_editable_context.get());
         }
 
         #[test]
