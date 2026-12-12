@@ -7,7 +7,7 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
     <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
     <RootNamespace>AvroKeyboardConfig</RootNamespace>
@@ -82,10 +82,12 @@
 
   <!-- Unpackaged builds don't flow the Toolkit's .pri into the output, so
        the SettingsControls theme merge crashes at startup — copy the pri
-       beside the exe. -->
+       beside the exe. The package ships no net10 assets: NuGet selects its
+       newest windows asset (net9.0-windows10.0.19041) for this net10 project,
+       so read the pri from that folder. -->
   <Target Name="CopyToolkitPri" AfterTargets="Build">
     <ItemGroup>
-      <ToolkitPri Include="$(NuGetPackageRoot)communitytoolkit.winui.controls.settingscontrols\*\lib\net8.0-windows10.0.19041\CommunityToolkit.WinUI.Controls.SettingsControls.pri" />
+      <ToolkitPri Include="$(NuGetPackageRoot)communitytoolkit.winui.controls.settingscontrols\*\lib\net9.0-windows10.0.19041\CommunityToolkit.WinUI.Controls.SettingsControls.pri" />
     </ItemGroup>
     <Copy SourceFiles="@(ToolkitPri)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
   </Target>

@@ -4,7 +4,7 @@
        cleanup/refactor pass. Run: dotnet test Tests/AvroKeyboardConfig.Core.Tests.csproj -->
 
   <PropertyGroup>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <TargetFramework>net10.0-windows</TargetFramework>
     <RootNamespace>AvroKeyboardConfig.Core.Tests</RootNamespace>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>

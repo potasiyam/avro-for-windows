@@ -277,9 +277,12 @@ jobs:
           # base: the About screen shows VersionInfo.FileVersion, and a
           # prerelease suffix cannot live in the MSI ProductVersion - so the
           # PE carries 0.0.1-alpha.4 while wix still gets -d Version=0.0.1.
+          # No SelfContained switch: PublishAot always produces a self-contained
+          # native exe, and -p:SelfContained=false now fails the publish
+          # (NETSDK1102: trimming needs a self-contained app).
           & $dotnet publish (Join-Path (Get-Location).Path 'crates\config-winui\AvroKeyboardConfig.csproj') `
               -c Release -r "win-${{ matrix.arch }}" -o $publishDir `
-              -p:SelfContained=false -p:WindowsAppSDKSelfContained=false `
+              -p:WindowsAppSDKSelfContained=false `
               -p:AvroVersion=$av @plat
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The app P/Invokes parser_capi.dll from beside its exe; the MSI ships

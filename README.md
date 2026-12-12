@@ -80,7 +80,7 @@ archived history.
 You need:
 
 - Rust 1.97.1, pinned in `rust-toolchain.toml` and installed by `rustup`
-- the .NET 8 SDK
+- the .NET 10 SDK
 - the Windows SDK (`rc.exe`), which comes with Visual Studio's "Desktop
   development with C++" workload
 - WiX Toolset 6.0.2 with the matching UI, Util and BootstrapperApplications extensions:
@@ -115,7 +115,7 @@ tools\quality-gates.ps1  # rustfmt, clippy, the tests, and checks on README clai
 `build-all.ps1` does not run the tests.
 
 The settings app can run straight from its build output
-(`crates\config-winui\bin\Debug\net8.0-windows10.0.19041.0\win-x64\AvroKeyboardConfig.exe`),
+(`crates\config-winui\bin\Debug\net10.0-windows10.0.19041.0\win-x64\AvroKeyboardConfig.exe`),
 and the tray menu's Settings item starts it from there. The MSI ships it
 compiled to a native executable (NativeAOT), so end users do not need .NET.
 

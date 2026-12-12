@@ -3,7 +3,7 @@
 # No build logic is duplicated here: build-msi.ps1 already runs, in order:
 #   cargo build --release -p avro-keyboard -p avro-keyboard-host
 #   tools\fetch-lm-pack.ps1, tools\gen-license-rtf.ps1, tools\make-notices.ps1
-#   dotnet publish ... -p:SelfContained=false -p:WindowsAppSDKSelfContained=false
+#   dotnet publish ... -p:WindowsAppSDKSelfContained=false
 #   tools\harvest-config.ps1 -PublishDir ... -OutFile ...\wix\ConfigApp.wxs
 #   wix build main.wxs ConfigApp.wxs -d "Version=..." -d "ConfigPublishDir=..."
 # build-winui.ps1 then builds the settings app for development. Tests are NOT
@@ -80,23 +80,26 @@ if (-not $wix) {
   }
 }
 
-# 4. .NET 8 SDK. The child scripts resolve dotnet the same way (per-user
-#    install first, else PATH). A runtime-only system dotnet must not pass:
-#    it sails past a path probe and dies later at restore.
+# 4. .NET 10 SDK. The settings app targets net10.0. Prefer the per-user install
+#    only when it has a .NET 10+ SDK, else PATH (the child scripts resolve
+#    dotnet the same way). A runtime-only system dotnet must not pass: it
+#    sails past a path probe and dies later at restore.
 $dotnetUser = Join-Path $env:LOCALAPPDATA 'Microsoft\dotnet\dotnet.exe'
 $dotnet = $null
 if (Test-Path $dotnetUser) {
-  $dotnet = $dotnetUser
-} else {
+  $userMajor = (& $dotnetUser --list-sdks 2>$null | ForEach-Object { [int](($_ -split '\.')[0]) } | Measure-Object -Maximum).Maximum
+  if ($userMajor -ge 10) { $dotnet = $dotnetUser }
+}
+if (-not $dotnet) {
   $sysDotnet = (Get-Command dotnet -ErrorAction SilentlyContinue).Source
   if ($sysDotnet) { $dotnet = $sysDotnet }
 }
 if (-not $dotnet) {
-  Need '.NET 8 SDK not found' 'install the .NET 8 SDK: https://dotnet.microsoft.com/download/dotnet/8.0'
+  Need '.NET 10 SDK not found' 'install the .NET 10 SDK: https://dotnet.microsoft.com/download/dotnet/10.0'
 } else {
   $sdks = (& $dotnet --list-sdks 2>&1 | Out-String)
-  if ($sdks -notmatch '(?m)^8\.') {
-    Need "no .NET 8 SDK in $dotnet (a runtime-only install fails at restore)" 'install the .NET 8 SDK: https://dotnet.microsoft.com/download/dotnet/8.0'
+  if ($sdks -notmatch '(?m)^10\.') {
+    Need "no .NET 10 SDK in $dotnet (a runtime-only install fails at restore)" 'install the .NET 10 SDK: https://dotnet.microsoft.com/download/dotnet/10.0'
   } else {
     Write-Host "  dotnet SDK: $dotnet"
   }
@@ -148,7 +151,7 @@ $artifacts = @(
   (Join-Path $repo 'target\release\AvroKeyboard.dll'),
   (Join-Path $repo 'target\release\AvroKeyboardHost.exe'),
   (Join-Path $repo "target\release\AvroKeyboard-$version.msi"),
-  (Join-Path $repo 'crates\config-winui\bin\Debug\net8.0-windows10.0.19041.0\win-x64\AvroKeyboardConfig.exe')
+  (Join-Path $repo 'crates\config-winui\bin\Debug\net10.0-windows10.0.19041.0\win-x64\AvroKeyboardConfig.exe')
 )
 foreach ($a in $artifacts) {
   if (Test-Path $a) {

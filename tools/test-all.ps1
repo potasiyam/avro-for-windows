@@ -8,8 +8,13 @@
 $repo = Split-Path -Parent $PSScriptRoot
 $cargo = "$env:USERPROFILE\.cargo\bin\cargo.exe"
 if (-not (Test-Path $cargo)) { $cargo = 'cargo' }
+# net10.0 app: a per-user dotnet that lacks a .NET 10+ SDK must not shadow a
+# newer SDK on PATH (it fails at restore with NETSDK1045).
 $dotnet = "$env:LOCALAPPDATA\Microsoft\dotnet\dotnet.exe"
-if (-not (Test-Path $dotnet)) { $dotnet = 'dotnet' }
+if (Test-Path $dotnet) {
+  $dotnetMajor = (& $dotnet --list-sdks 2>$null | ForEach-Object { [int](($_ -split '\.')[0]) } | Measure-Object -Maximum).Maximum
+  if ($dotnetMajor -lt 10) { $dotnet = 'dotnet' }
+} else { $dotnet = 'dotnet' }
 
 Set-Location $repo
 

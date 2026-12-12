@@ -72,7 +72,7 @@ next-word prediction and SmartRank are ON by default), and Kalpurush (OFL)
 **Known limitations in this build:**
 - The binaries are NOT yet code-signed - SmartScreen shows "Windows protected
   your PC" on first download. Verify the checksum below.
-- The WinUI settings app IS included in this MSI, but it needs the .NET 8
+- The WinUI settings app IS included in this MSI, but it needs the .NET 10
   Desktop Runtime and the Windows App SDK runtime, which this MSI does not
   install. On a machine without those runtimes the settings app will not
   start (typing is unaffected). A setup bundle that chains both runtimes

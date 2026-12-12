@@ -43,7 +43,7 @@ public class HostT {
 # clone path (the old GPUI-clone constant silently tested the wrong tree).
 $repo = Split-Path -Parent $PSScriptRoot
 $hostExe = Join-Path $repo 'target\debug\AvroKeyboardHost.exe'
-$csExe = Join-Path $repo 'crates\config-winui\bin\Debug\net8.0-windows10.0.19041.0\win-x64\AvroKeyboardConfig.exe'
+$csExe = Join-Path $repo 'crates\config-winui\bin\Debug\net10.0-windows10.0.19041.0\win-x64\AvroKeyboardConfig.exe'
 $log = Join-Path $env:TEMP 'avro_config.log'
 $script:fails = 0
 function Assert($cond, $id, $why) {

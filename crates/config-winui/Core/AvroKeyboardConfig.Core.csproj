@@ -6,7 +6,7 @@
        Registry dialect must stay 1:1 with crates/config/src/persist.rs. -->
 
   <PropertyGroup>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <TargetFramework>net10.0-windows</TargetFramework>
     <RootNamespace>AvroKeyboardConfig.Core</RootNamespace>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
