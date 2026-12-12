@@ -68,6 +68,8 @@ rules for working on the code are in [AGENTS.md](AGENTS.md).
 - **Right-click menu**: Toggle Avro, Settings, Check for updates, Touch
   keyboard, About, Exit. Exit asks for confirmation before the keyboard stops
   and the tray icon disappears.
+- **First run**: a one-time balloon explains that left-clicking the icon
+  switches between Bangla and English.
 - **Keeping the badge in step with the active keyboard.** The text service
   announces each of its own activations to the host. The host also wakes on
   foreground-window changes and on TSF activation and language-profile

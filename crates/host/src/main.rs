@@ -41,8 +41,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{
     ShellExecuteExW, ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP,
-    NIIF_ERROR, NIIF_NONE, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK, NOTIFYICONDATAW,
-    NOTIFY_ICON_INFOTIP_FLAGS, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    NIIF_ERROR, NIIF_INFO, NIIF_NONE, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK,
+    NOTIFYICONDATAW, NOTIFY_ICON_INFOTIP_FLAGS, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, ChangeWindowMessageFilterEx, CreateIconIndirect, CreatePopupMenu, CreateWindowExW,
@@ -110,6 +110,13 @@ const MENU_CHECK_UPDATES: u32 = 5;
 const MENU_TOUCH_KEYBOARD: u32 = 6;
 /// Present only while a newer release with a setup bundle + sidecar is known.
 const MENU_INSTALL_UPDATE: u32 = 7;
+
+/// One-time first-run balloon: the tray icon's left click toggles the mode.
+/// Shown only until `persist::tray_first_run_shown()` latches (after the shell
+/// accepted the balloon). Its click does nothing (opens_release = false).
+const FIRST_RUN_BALLOON_TITLE: &str = "Avro Keyboard";
+const FIRST_RUN_BALLOON_TEXT: &str =
+    "Left-click the tray icon to switch between Bangla and English.";
 
 /// Tray Exit confirmation. User-initiated Exit only: the post-install exit and
 /// the WM_CLOSE teardown keep their silent, deterministic path.
@@ -1812,6 +1819,16 @@ mod tray_extras_tests {
         assert!(!EXIT_CONFIRM_TEXT.contains('—'));
         assert!(!EXIT_CONFIRM_TEXT.contains('–'));
     }
+
+    /// The first-run balloon must teach the left-click toggle in one line.
+    #[test]
+    fn first_run_balloon_copy_explains_the_left_click_toggle() {
+        assert!(FIRST_RUN_BALLOON_TEXT.contains("Left-click"));
+        assert!(FIRST_RUN_BALLOON_TEXT.contains("Bangla"));
+        assert!(FIRST_RUN_BALLOON_TEXT.contains("English"));
+        assert!(!FIRST_RUN_BALLOON_TEXT.contains('—'));
+        assert!(!FIRST_RUN_BALLOON_TEXT.contains('–'));
+    }
 }
 
 impl Host {
@@ -2135,6 +2152,23 @@ fn main() {
         with_host(|h| h.load_combo());
         // #170: bring up Settings alongside the tray on a clean startup.
         with_host(|h| h.spawn_settings());
+        // First run only: one balloon teaching the left-click toggle. The
+        // latch is written ONLY when the shell accepted the balloon, so a
+        // headless start (no tray) retries on the next run instead of losing
+        // the hint. Its click does nothing (opens_release = false).
+        with_host(|h| {
+            if h.tray_added
+                && !persist::tray_first_run_shown()
+                && h.show_balloon(
+                    FIRST_RUN_BALLOON_TITLE,
+                    FIRST_RUN_BALLOON_TEXT,
+                    NIIF_INFO,
+                    false,
+                )
+            {
+                let _ = persist::set_tray_first_run_shown();
+            }
+        });
         // Arm the first automatic check (first run: ~1 s; otherwise the
         // remaining 24 h + jitter / backoff interval from LastUpdateCheck).
         with_host(|h| h.schedule_update_timer());
