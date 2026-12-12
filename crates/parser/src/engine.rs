@@ -574,18 +574,6 @@ impl Engine {
             }
         }
 
-        // SmartRank (default ON since the 2026-11-06 full-installer
-        // directive): reorder the DICT rows by LM weight before the
-        // preview list assembles; classic order stays byte-identical when
-        // off or without an LM. Runs AFTER the phonetic_cache store — the
-        // slot contract is raw exact matches, never the reranked view.
-        if self.options.smart_rank {
-            if let Some(lm) = &self.lm {
-                let prev = self.history.back().map(|s| s.as_str());
-                w = smartrank_rank(lm.as_ref(), prev, self.options.lm_bigram_weight, w);
-            }
-        }
-
         // The preview list (:1160-1172, :1224-1231): T1 (+T2), dictionary
         // items not equal to either, then the raw English as the last option.
         let mut list = vec![t1.clone()];
@@ -609,11 +597,32 @@ impl Engine {
         }
         list.push(self.english.clone());
 
+        // SmartRank (default ON since the 2026-11-06 full-installer
+        // directive): with an LM attached, rank the WHOLE Bengali preview
+        // list by LM weight and make row 0 the default selection (#25).
+        // The raw-English row never ranks (it stays last), and a single
+        // letter keeps classic SelectFirstItem = T1 (:1242). Off or no LM →
+        // classic order and the classic precedence table stay
+        // byte-identical. The phonetic_cache slot contract is untouched:
+        // it stores raw exact matches, never this reranked view.
+        let lm_ordered = self.options.smart_rank && self.lm.is_some() && mid_len > 1;
+        if lm_ordered {
+            let lm = self.lm.as_ref().expect("checked above");
+            let prev = self.history.back().map(|s| s.as_str());
+            // The raw-English row is always last (pushed just above).
+            let english = list.pop().expect("the raw-English row is always present");
+            list = smartrank_rank(lm.as_ref(), prev, self.options.lm_bigram_weight, list);
+            list.push(english);
+        }
+
         // Default selection (:1234-1283) — the classic precedence table, with
         // the CandidateDict override on top (:1234-1237): a remembered choice
         // wins over EVERYTHING, resolved SelectItem-style (:596-607) with a
         // first-item fallback.
-        let mut selected = if w.is_empty() || mid_len == 1 {
+        let mut selected = if lm_ordered {
+            // The list is LM-ordered: row 0 is the best-scoring Bengali row.
+            list[0].clone()
+        } else if w.is_empty() || mid_len == 1 {
             // SelectFirstItem = T1 (no dictionary candidates or single letter).
             t1.clone()
         } else if t1 != t2 && self.options.autocorrect {
@@ -785,10 +794,11 @@ impl Engine {
     }
 }
 
-/// SmartRank rerank: reorder DICT rows by LM weight — score
-/// `ln(uni+1) + β·ln(bi+1)`; equal scores keep the input (classic
-/// similar_sort) order via the stable sort. Free function so the G3
-/// benchmark measures the exact shipped code path.
+/// SmartRank rerank: reorder candidate rows by LM weight — score
+/// `ln(uni+1) + β·ln(bi+1)`; equal scores keep the input (classic) order via
+/// the stable sort. Called with the whole Bengali preview list (the
+/// raw-English row is excluded by the caller) and by the G3 benchmark, so
+/// the benchmark measures the exact shipped code path.
 pub fn smartrank_rank(
     lm: &dyn LanguageModel,
     prev: Option<&str>,
@@ -1591,9 +1601,9 @@ mod tests {
             ..Default::default()
         });
         e.attach_db(temp_db(&[("B", &["বাক", "বাঁক"])], &[]));
-        // Corpus says বাঁক is the common word: SmartRank flips the DICT commit
-        // (classic commits বাক = T2) and lifts বাঁক to the first dict row.
-        // T1 never moves and raw English stays last.
+        // Corpus says বাঁক is the common word: SmartRank orders the WHOLE
+        // Bengali list by LM weight (#25), so বাঁক leads and row 0 is the
+        // default selection. Raw English stays last.
         e.attach_lm(std::sync::Arc::new(TestLm {
             uni: vec![("বাঁক", 999), ("বাক", 1)],
             bi: Vec::new(),
@@ -1603,9 +1613,65 @@ mod tests {
             format!("{B_B}{B_AAKAR}{B_CHANDRA}{B_K}")
         );
         let cands = e.last_candidates();
-        assert_eq!(cands[0], format!("{B_B}{B_AAKAR}{B_K}"));
-        assert_eq!(cands[1], format!("{B_B}{B_AAKAR}{B_CHANDRA}{B_K}"));
+        assert_eq!(cands[0], format!("{B_B}{B_AAKAR}{B_CHANDRA}{B_K}"));
+        assert_eq!(cands[1], format!("{B_B}{B_AAKAR}{B_K}"));
         assert_eq!(cands.last().unwrap(), "bak");
+        assert_eq!(e.selected_index(), Some(0));
+    }
+
+    /// #25 settings matrix: phonetic_mode × smart_rank × LM × DB. Exact
+    /// list and default selection per combination over one synthetic DB
+    /// (real-DB ekta/ami/tumi expectations: tests/lm_candidate_order.rs).
+    #[test]
+    fn smartrank_settings_matrix_orders_only_with_lm_and_leaves_classic_intact() {
+        use crate::bangla::{B_AAKAR, B_B, B_CHANDRA, B_K};
+        let bak = format!("{B_B}{B_AAKAR}{B_K}");
+        let bnak = format!("{B_B}{B_AAKAR}{B_CHANDRA}{B_K}");
+        for mode in [
+            PhoneticMode::Dict,
+            PhoneticMode::Char,
+            PhoneticMode::OnlyChar,
+        ] {
+            for smart in [false, true] {
+                for lm in [false, true] {
+                    for db in [false, true] {
+                        let mut e = Engine::new(EngineOptions {
+                            phonetic_mode: mode,
+                            smart_rank: smart,
+                            ..Default::default()
+                        });
+                        if db {
+                            e.attach_db(temp_db(&[("B", &["বাক", "বাঁক"])], &[]));
+                        }
+                        if lm {
+                            e.attach_lm(std::sync::Arc::new(TestLm {
+                                uni: vec![("বাঁক", 999), ("বাক", 1)],
+                                bi: Vec::new(),
+                            }));
+                        }
+                        type_word(&mut e, "bak");
+                        let got = (e.last_candidates().to_vec(), e.selected_index());
+                        // Ranking engages only with smart_rank ON + LM + DB +
+                        // a multi-letter word (OnlyChar short-circuits like
+                        // no-DB). No autocorrect dict here → T1 == T2.
+                        let ranked = smart && lm && db && mode != PhoneticMode::OnlyChar;
+                        let expect: (Vec<String>, Option<usize>) =
+                            if !db || mode == PhoneticMode::OnlyChar {
+                                // Early return: [T1] only (T2 == T1, no English row).
+                                (vec![bak.clone()], Some(0))
+                            } else if ranked {
+                                // Whole Bengali list LM-ordered; row 0 selected.
+                                (vec![bnak.clone(), bak.clone(), "bak".to_string()], Some(0))
+                            } else {
+                                // Classic list + precedence. Here w[0] = T1 for
+                                // DICT and T2 = T1 for CHAR, so both select row 0.
+                                (vec![bak.clone(), bnak.clone(), "bak".to_string()], Some(0))
+                            };
+                        assert_eq!(got, expect, "mode={mode:?} smart={smart} lm={lm} db={db}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
