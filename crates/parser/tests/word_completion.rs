@@ -185,7 +185,7 @@ fn short_prefix_ranks_common_full_words_first() {
 }
 
 #[test]
-fn smartrank_keeps_bhalo_first_and_the_a_route_row_absent() {
+fn smartrank_ranks_bhalo_first_and_the_a_route_row_absent() {
     require_real_db!();
     require_real_lm!();
     // #78: `valo`'s classic bucket carries ভএল — reachable only through the
@@ -194,10 +194,11 @@ fn smartrank_keeps_bhalo_first_and_the_a_route_row_absent() {
     // so ভএল must not surface for `valo` at all; `voel`/`bhoel` still reach
     // the row through the `e`-route (pinned in a_route_divergence.rs).
     //
-    // With the pack attached the boost-only rerank keeps ভালো as the first
-    // dict suggestion (TituLM uni=64955 vs ভাল's 19261, 2026-11-10
-    // experiment); without the pack the classic order returns and this
-    // assert would mis-fire — hence the loud skip above.
+    // With the pack attached the whole-list rerank (#25) puts ভালো first
+    // overall (TituLM uni=64955 vs ভাল's 19261, 2026-11-10 experiment) -
+    // T1 included, not only the dict rows; without the pack the classic
+    // order returns and this assert would mis-fire — hence the loud skip
+    // above.
     //
     // The classic multiset itself stays pinned by the classic_pipeline_battery
     // against the untouched 5.7 fixture.
@@ -217,7 +218,7 @@ fn smartrank_keeps_bhalo_first_and_the_a_route_row_absent() {
     let list = typed(&mut e, "valo");
     // #78: ভএল must not surface at all — the standalone-এ route of the `a`
     // class is gone, so an `a`-typed input can no longer spell it — and ভালো
-    // remains the first dict suggestion after T1.
+    // is the first suggestion overall.
     assert!(
         !list.contains(&a_route_row),
         "ভএল must not surface for `valo` (a-route removed): {list:?}"
@@ -226,14 +227,8 @@ fn smartrank_keeps_bhalo_first_and_the_a_route_row_absent() {
         .iter()
         .position(|c| *c == bhalo)
         .expect("ভালো present in the dict rows");
-    assert_eq!(
-        p_bhalo, 1,
-        "ভালো must be the first dict row after T1: {list:?}"
-    );
-    assert_eq!(
-        list[1], bhalo,
-        "visible suggestion #2 (first dict row after T1) = ভালো: {list:?}"
-    );
+    assert_eq!(p_bhalo, 0, "ভালো must be the first suggestion: {list:?}");
+    assert_eq!(list[0], bhalo, "visible suggestion #1 = ভালো: {list:?}");
     // Relative rerank contract: a corpus-ABSENT row that SURVIVES the
     // a-route filter must sink below the corpus-present ভালো ONLY because
     // of the rerank — ভালও (TituLM uni=0, calibration in data/README.md;
