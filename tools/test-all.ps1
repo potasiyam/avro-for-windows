@@ -12,7 +12,7 @@ if (-not (Test-Path $cargo)) { $cargo = 'cargo' }
 # newer SDK on PATH (it fails at restore with NETSDK1045).
 $dotnet = "$env:LOCALAPPDATA\Microsoft\dotnet\dotnet.exe"
 if (Test-Path $dotnet) {
-  $dotnetMajor = (& $dotnet --list-sdks 2>$null | ForEach-Object { [int](($_ -split '\.')[0]) } | Measure-Object -Maximum).Maximum
+  $dotnetMajor = (& $dotnet --list-sdks 2>$null | Where-Object { $_ -match '^\d+\.' } | ForEach-Object { [int](($_ -split '\.')[0]) } | Measure-Object -Maximum).Maximum
   if ($dotnetMajor -lt 10) { $dotnet = 'dotnet' }
 } else { $dotnet = 'dotnet' }
 

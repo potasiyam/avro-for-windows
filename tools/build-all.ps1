@@ -87,7 +87,7 @@ if (-not $wix) {
 $dotnetUser = Join-Path $env:LOCALAPPDATA 'Microsoft\dotnet\dotnet.exe'
 $dotnet = $null
 if (Test-Path $dotnetUser) {
-  $userMajor = (& $dotnetUser --list-sdks 2>$null | ForEach-Object { [int](($_ -split '\.')[0]) } | Measure-Object -Maximum).Maximum
+  $userMajor = (& $dotnetUser --list-sdks 2>$null | Where-Object { $_ -match '^\d+\.' } | ForEach-Object { [int](($_ -split '\.')[0]) } | Measure-Object -Maximum).Maximum
   if ($userMajor -ge 10) { $dotnet = $dotnetUser }
 }
 if (-not $dotnet) {
@@ -98,8 +98,12 @@ if (-not $dotnet) {
   Need '.NET 10 SDK not found' 'install the .NET 10 SDK: https://dotnet.microsoft.com/download/dotnet/10.0'
 } else {
   $sdks = (& $dotnet --list-sdks 2>&1 | Out-String)
-  if ($sdks -notmatch '(?m)^10\.') {
-    Need "no .NET 10 SDK in $dotnet (a runtime-only install fails at restore)" 'install the .NET 10 SDK: https://dotnet.microsoft.com/download/dotnet/10.0'
+  # Same "10 or newer" rule as the per-user guard above: an SDK 11 can target
+  # net10.0, and "No SDKs were found." must fall through to the Need below
+  # instead of throwing on [int] conversion.
+  $sdkMajor = ($sdks -split "`r?`n" | Where-Object { $_ -match '^\d+\.' } | ForEach-Object { [int](($_ -split '\.')[0]) } | Measure-Object -Maximum).Maximum
+  if ($sdkMajor -lt 10) {
+    Need "no .NET 10+ SDK in $dotnet (a runtime-only install fails at restore)" 'install the .NET 10 SDK: https://dotnet.microsoft.com/download/dotnet/10.0'
   } else {
     Write-Host "  dotnet SDK: $dotnet"
   }
