@@ -1122,16 +1122,29 @@ fn place_pill_idle(fg: RECT, pill_w: i32, pill_h: i32, work: RECT) -> (i32, i32)
 }
 
 /// Pure visibility decision (unit-tested — the S1 seam): the pill shows
-/// only while the thread it is anchored to owns the foreground. Mirrors the
+/// only while the thread it is anchored to owns the foreground AND the
+/// focused TSF context is a real text-input context (#24). Mirrors the
 /// badge's foreground matching (host `badge_truth`, §badge-announce): the
 /// exact thread-id leg serves classic apps (TIP thread = the window
 /// thread); the process-id leg serves TSF-aware hosts that activate the TIP
 /// on a worker thread whose foreground window sits on another thread of the
-/// same process. An unreadable foreground (0, 0) never shows. Two pills can
-/// still coincide inside one process (thread-per-window apps) — the same
-/// coarse answer the badge gives, accepted there.
-pub(crate) fn pill_visible(self_tid: u32, self_pid: u32, fg_tid: u32, fg_pid: u32) -> bool {
-    fg_tid != 0 && (self_tid == fg_tid || self_pid == fg_pid)
+/// same process. An unreadable foreground (0, 0) never shows.
+///
+/// `has_editable_context` is the text-input leg: TSF activates a TIP on ANY
+/// hwnd focus (image viewers included), so foreground ownership alone put
+/// the pill over non-text windows at arbitrary coordinates. The caller
+/// supplies it from the focused ITfContext (`edit_session::context_is_editable`
+/// — an editable-range read under a real edit cookie). Two pills can still
+/// coincide inside one process (thread-per-window apps) — the same coarse
+/// answer the badge gives, accepted there.
+pub(crate) fn pill_visible(
+    self_tid: u32,
+    self_pid: u32,
+    fg_tid: u32,
+    fg_pid: u32,
+    has_editable_context: bool,
+) -> bool {
+    has_editable_context && fg_tid != 0 && (self_tid == fg_tid || self_pid == fg_pid)
 }
 
 /// The foreground window's (thread, process) pair — (0, 0) when unreadable.
@@ -1962,18 +1975,19 @@ mod tests {
     }
 
     // ---- #133 S1: pill visibility is thread-scoped -------------------------
+    // ---- #24: and requires an editable text context ------------------------
 
     #[test]
     fn pill_shows_when_its_thread_owns_the_foreground() {
         // Classic app: the TIP thread IS the foreground window's thread.
-        assert!(pill_visible(4242, 1000, 4242, 1000));
+        assert!(pill_visible(4242, 1000, 4242, 1000, true));
     }
 
     #[test]
     fn pill_hides_when_another_process_owns_the_foreground() {
         // The QA S1 finding: two Bangla-profile apps must not both show a
         // pill — only the foreground process's pill is visible.
-        assert!(!pill_visible(11, 1000, 99, 2000));
+        assert!(!pill_visible(11, 1000, 99, 2000, true));
     }
 
     #[test]
@@ -1981,13 +1995,24 @@ mod tests {
         // TSF-aware hosts run the TIP on a worker thread while the
         // foreground window sits on the app's UI thread (badge_truth pid
         // leg, §badge-announce).
-        assert!(pill_visible(11, 1000, 77, 1000));
+        assert!(pill_visible(11, 1000, 77, 1000, true));
     }
 
     #[test]
     fn pill_hides_when_the_foreground_is_unreadable() {
         // (0, 0) — no foreground answer: fail closed for VISIBILITY (the
         // pill disappearing is recoverable; a stuck overlay is not).
-        assert!(!pill_visible(11, 1000, 0, 0));
+        assert!(!pill_visible(11, 1000, 0, 0, true));
+    }
+
+    #[test]
+    fn pill_hides_without_an_editable_text_context() {
+        // #24: foreground ownership is NOT a text-input signal — TSF
+        // activates on any hwnd focus (image viewers included). A context
+        // with no editable range never shows the pill, however well the
+        // foreground matches (both the tid and the pid leg).
+        assert!(!pill_visible(4242, 1000, 4242, 1000, false));
+        assert!(!pill_visible(11, 1000, 77, 1000, false));
+        assert!(!pill_visible(11, 1000, 0, 0, false));
     }
 }

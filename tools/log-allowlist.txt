@@ -133,7 +133,9 @@ mode pill: created
 mode pill: destroyed
 openclose compartment: {}
 openclose: advised (initial {})
+pill gate: edit session refused hr={:?} - hidden
 pill: click toggled compartment
+pill: editable text context={}
 process_key vk=0x{:02X} eaten={} composing={} predicting={}
 provider: AdviseSingleSink FAILED hr={e:?}
 provider: FnConfigure Show - opening settings

@@ -7,7 +7,7 @@ use std::mem::ManuallyDrop;
 use std::rc::Rc;
 
 use avro_keyboard_parser::{Engine, EngineOptions};
-use windows::core::{implement, Interface, Result, BOOL};
+use windows::core::{implement, ComObjectInner, Interface, Result, BOOL};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::UI::TextServices::*;
 
@@ -184,6 +184,80 @@ impl ITfEditSession_Impl for RangeTextSession_Impl {
             &buf[..(cch as usize).min(buf.len())],
         ));
         Ok(())
+    }
+}
+
+/// Read/write edit session that never writes: answers whether the focused
+/// context is a real text-input context (#24). TSF activates a TIP on ANY
+/// hwnd focus (image viewers included), so foreground ownership alone puts
+/// the floating mode pill over non-text windows at arbitrary coordinates;
+/// this probe supplies the missing text-input signal from the focused
+/// document itself. The answer lands in a caller-owned cell at the END of
+/// `DoEditSession` (no COM call while a borrow is held).
+#[implement(ITfEditSession)]
+pub(crate) struct EditableContextSession {
+    context: ITfContext,
+    client_id: u32,
+    /// One-shot answer: `None` = the session never ran (request refused).
+    editable: Rc<Cell<Option<bool>>>,
+}
+
+impl ITfEditSession_Impl for EditableContextSession_Impl {
+    fn DoEditSession(&self, ec: u32) -> Result<()> {
+        let editable = (|| -> Result<bool> {
+            let ctx = &self.context;
+            let mut sel = [TF_SELECTION::default()];
+            let mut fetched = 0u32;
+            // SAFETY: focused-selection read under the cookie granted for this session; out-array is a local.
+            unsafe { ctx.GetSelection(ec, TF_DEFAULT_SELECTION, &mut sel, &mut fetched)? };
+            if fetched == 0 {
+                return Ok(false); // no focused range: non-text surface
+            }
+            let Some(range) = (*sel[0].range).clone() else {
+                return Ok(false);
+            };
+            // Editable-range read test: a text range answers a text read
+            // under the cookie (the non-text case had no range at all).
+            let mut buf = [0u16; 1];
+            let mut cch = 0u32;
+            // SAFETY: reads at most one UTF-16 unit from the session's own focused range into a local buffer.
+            unsafe { range.GetText(ec, 0, &mut buf, &mut cch)? };
+            // A READWRITE request on a writable document yields a write
+            // cookie; a read-only document gets a downgraded one. A host
+            // that cannot answer fails OPEN (the granted session and the
+            // focused text range already prove a text context).
+            // SAFETY: read-only lock-rights query for this client; out is a local BOOL.
+            Ok(unsafe { ctx.InWriteSession(self.client_id) }
+                .map(|b| b.as_bool())
+                .unwrap_or(true))
+        })()
+        .unwrap_or(false);
+        self.editable.set(Some(editable));
+        Ok(())
+    }
+}
+
+/// #24 gate input for the mode pill: does `ctx` expose an editable text
+/// range? Requests [`EditableContextSession`] as a synchronous read/write
+/// session (it never writes) on the focused context. Any refusal or
+/// unreadable answer is `false` — fail CLOSED for visibility (a missing pill
+/// is recoverable; a stuck overlay over a non-text app is the reported bug).
+/// Same approved deviation as the input-scope read: no async retry.
+pub(crate) fn context_is_editable(client_id: u32, ctx: &ITfContext) -> bool {
+    let editable = Rc::new(Cell::new(None));
+    let session = EditableContextSession {
+        context: ctx.clone(),
+        client_id,
+        editable: editable.clone(),
+    };
+    let session: ITfEditSession = session.into_object().into_interface();
+    // SAFETY: session request on the live context with explicit sync read/write flags; no RefCell borrow spans the COM call (AGENTS panic-safety rule).
+    match unsafe { ctx.RequestEditSession(client_id, &session, TF_ES_READWRITE | TF_ES_SYNC) } {
+        Ok(_) => editable.get().unwrap_or(false),
+        Err(e) => {
+            crate::alog!("pill gate: edit session refused hr={:?} - hidden", e.code());
+            false
+        }
     }
 }
 
