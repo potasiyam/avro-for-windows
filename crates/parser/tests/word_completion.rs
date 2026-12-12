@@ -7,44 +7,8 @@
 use avro_keyboard_parser::lm::FstLm;
 use avro_keyboard_parser::{Engine, EngineOptions, PhoneticMode, WordDb};
 
-fn db_path() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/Database.db3")
-}
-
-fn real_db_available() -> bool {
-    matches!(std::fs::metadata(db_path()), Ok(m) if m.len() > 0)
-}
-
-/// Loud skip guard (a silent pass on the placeholder DB would hide a wrong
-/// expectation — several tests pass vacuously against an empty dict).
-macro_rules! require_real_db {
-    () => {
-        if !real_db_available() {
-            eprintln!(
-                "SKIP: data/Database.db3 is missing/0-byte on this clone; \
-                 word-completion test needs the real gitignored DB"
-            );
-            return;
-        }
-    };
-}
-
-fn lm_dir() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/lm")
-}
-
-/// The committed DB is present everywhere since the payloads landed, but the
-/// LM blobs are MSI-build-time-fetched only (test/CI runners never see them)
-/// — completion RANKING differs without them, so LM-dependent expectations
-/// must skip, not mis-assert.
-macro_rules! require_real_lm {
-    () => {
-        if FstLm::open(&lm_dir()).is_none() {
-            eprintln!("SKIP: no lm blobs at data/lm — ranking assertions need them");
-            return;
-        }
-    };
-}
+#[macro_use]
+mod common;
 
 fn engine(wc: bool, with_lm: bool) -> Engine {
     let mut e = Engine::new(EngineOptions {
@@ -52,9 +16,9 @@ fn engine(wc: bool, with_lm: bool) -> Engine {
         word_completion: wc,
         ..Default::default()
     });
-    e.attach_db(WordDb::open(&db_path()).expect("real db"));
+    e.attach_db(WordDb::open(&common::db_path()).expect("real db"));
     if with_lm {
-        if let Some(lm) = FstLm::open(&lm_dir()) {
+        if let Some(lm) = FstLm::open(&common::lm_dir()) {
             e.attach_lm(std::sync::Arc::new(lm));
         }
     }
@@ -139,7 +103,7 @@ fn prefix_chain_slimming_one_slot_per_typing_path() {
     require_real_db!();
     // bha listed ভারত AND ভারতীয় — two slots for one typing path; no word
     // plus its script-extension may both appear (the longer defers per key).
-    let has_lm = FstLm::open(&lm_dir()).is_some();
+    let has_lm = FstLm::open(&common::lm_dir()).is_some();
     if !has_lm {
         eprintln!("skip: no lm blobs — slimming is rank-driven");
         return;
@@ -163,7 +127,7 @@ fn prefix_chain_slimming_one_slot_per_typing_path() {
 #[test]
 fn short_prefix_ranks_common_full_words_first() {
     require_real_db!();
-    let has_lm = FstLm::open(&lm_dir()).is_some();
+    let has_lm = FstLm::open(&common::lm_dir()).is_some();
     if !has_lm {
         eprintln!("skip: no lm blobs at data/lm — ranking not testable");
         return;
@@ -209,9 +173,9 @@ fn smartrank_ranks_bhalo_first_and_the_a_route_row_absent() {
         smart_rank: true,
         ..Default::default()
     });
-    e.attach_db(WordDb::open(&db_path()).expect("real db"));
+    e.attach_db(WordDb::open(&common::db_path()).expect("real db"));
     e.attach_lm(std::sync::Arc::new(
-        FstLm::open(&lm_dir()).expect("lm pack"),
+        FstLm::open(&common::lm_dir()).expect("lm pack"),
     ));
     let a_route_row = format!("{}{}{}", B_BH, B_E, B_L); // ভএল
     let bhalo = format!("{}{}{}{}", B_BH, B_AAKAR, B_L, B_OKAR); // ভালো

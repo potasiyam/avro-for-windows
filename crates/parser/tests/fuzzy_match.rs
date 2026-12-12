@@ -6,27 +6,8 @@
 use avro_keyboard_parser::phonetic_search::{fuzzy_and_search, regex_and_search};
 use avro_keyboard_parser::{Engine, EngineOptions, PhoneticMode, WordDb};
 
-fn db_path() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/Database.db3")
-}
-
-fn real_db_available() -> bool {
-    matches!(std::fs::metadata(db_path()), Ok(m) if m.len() > 0)
-}
-
-/// Loud skip guard (a silent pass on the placeholder DB would hide a wrong
-/// expectation — several tests pass vacuously against an empty dict).
-macro_rules! require_real_db {
-    () => {
-        if !real_db_available() {
-            eprintln!(
-                "SKIP: data/Database.db3 is missing/0-byte on this clone; \
-                 fuzzy dict-path test needs the real gitignored DB"
-            );
-            return;
-        }
-    };
-}
+#[macro_use]
+mod common;
 
 fn engine(fuzzy: bool) -> Engine {
     let mut e = Engine::new(EngineOptions {
@@ -34,7 +15,7 @@ fn engine(fuzzy: bool) -> Engine {
         fuzzy_match: fuzzy,
         ..Default::default()
     });
-    e.attach_db(WordDb::open(&db_path()).expect("real db"));
+    e.attach_db(WordDb::open(&common::db_path()).expect("real db"));
     e
 }
 
@@ -49,7 +30,7 @@ fn typed(e: &mut Engine, word: &str) -> Vec<String> {
 #[ignore = "diagnostic: run with --ignored --nocapture"]
 fn probe_zero_match_typos() {
     require_real_db!();
-    let db = WordDb::open(&db_path()).expect("real db");
+    let db = WordDb::open(&common::db_path()).expect("real db");
     for t in [
         "bhaloq", "bhalow", "bhaloe", "bhalor", "bhalot", "bhaloy", "bhalop", "bhaloz", "bxhalo",
         "bhzalo", "bhalzo", "bhaloa", "bhaloi", "bhalou", "bhalos",
@@ -66,7 +47,7 @@ fn probe_zero_match_typos() {
 #[test]
 fn precondition_typo_has_zero_exact_candidates() {
     require_real_db!();
-    let db = WordDb::open(&db_path()).expect("real db");
+    let db = WordDb::open(&common::db_path()).expect("real db");
     assert!(
         regex_and_search("bhaloq", &db).is_empty(),
         "precondition: 'bhaloq' must exact-match nothing"
@@ -111,7 +92,7 @@ fn exact_match_never_runs_fuzzy() {
 #[test]
 fn distance_cap_shields_garbage() {
     require_real_db!();
-    let db = WordDb::open(&db_path()).expect("real db");
+    let db = WordDb::open(&common::db_path()).expect("real db");
     // far-from-everything junk must return nothing even at distance 2
     assert!(
         fuzzy_and_search("ঝ্ঞ্যঝ্ঞ্যো", "kzzzz", &db, 2).is_empty(),
@@ -168,7 +149,7 @@ fn variants_ranking_prefers_corpus_common_words() {
     .unwrap();
     let lm = FstLm::open(&dir).unwrap();
 
-    let db = WordDb::open(&db_path()).expect("real db");
+    let db = WordDb::open(&common::db_path()).expect("real db");
     let bhalo = "ভালো".to_string();
     let bhal = "ভাল".to_string();
     let rows = variants_and_search("bhlo", &db, Some(&lm), DEFAULT_ALPHABET, 300);
