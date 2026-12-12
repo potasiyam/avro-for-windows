@@ -1605,22 +1605,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             LRESULT(0)
         }
-        WM_SETTINGCHANGE if lparam.0 != 0 => {
-            // Taskbar theme flips broadcast this; re-render the badge tile.
-            // SAFETY: reads the lparam string pointer the OS provides with WM_SETTINGCHANGE; null/UTF-16 conversion is fallible and mapped to false.
-            let is_theme = unsafe {
-                PCWSTR(lparam.0 as *const u16)
-                    .to_string()
-                    .map(|v| v == "ImmersiveColorSet")
-                    .unwrap_or(false)
-            };
-            if is_theme {
-                with_host(|h| {
-                    if let Some(b) = h.host_bangla(switch::foreground_hkl()) {
-                        h.apply_badge(b);
-                    }
-                });
-            }
+        WM_SETTINGCHANGE => {
+            // Taskbar theme flips broadcast this, but ANY same-desktop
+            // process can send it with a garbage lParam: never dereference
+            // it. Re-rendering the badge is cheap and idempotent.
+            with_host(|h| {
+                if let Some(b) = h.host_bangla(switch::foreground_hkl()) {
+                    h.apply_badge(b);
+                }
+            });
             LRESULT(0)
         }
         WM_DISPLAYCHANGE => {

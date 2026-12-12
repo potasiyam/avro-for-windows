@@ -80,7 +80,7 @@ struct WindowState {
     /// the top line entirely.
     show_caption: bool,
     /// Resolved colors (system dark/light + accent, or high contrast).
-    /// Re-resolved on WM_SETTINGCHANGE "ImmersiveColorSet",
+    /// Re-resolved on every WM_SETTINGCHANGE (lParam is never trusted),
     /// WM_DWMCOLORIZATIONCOLORCHANGED and WM_THEMECHANGED (HC toggle).
     palette: crate::theme::Palette,
     /// Owning service — also the source of the live touch-keyboard rect for
@@ -291,51 +291,13 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
         // The window was dragged to a monitor with a different DPI —
         // rebuild fonts/metrics and take the system-suggested rect.
         WM_DPICHANGED => unsafe { on_dpi_changed(hwnd, wparam, lparam) },
-        // Live theme: system dark/light flip ("ImmersiveColorSet") or accent
-        // colorization change -> re-resolve the palette + repaint.
+        // Live theme: system dark/light flip, accent change or HC toggle ->
+        // re-resolve the palette + repaint. lParam is an arbitrary string
+        // pointer supplied by ANY same-desktop process: never dereference it.
+        // Re-resolving on every broadcast is cheap and idempotent.
+        // SAFETY: Win32 call with local in/out buffers and handles owned by this window/object; lParam is passed through untouched.
         WM_SETTINGCHANGE => unsafe {
-            let label = lparam.0 as *const u16;
-            let mut matches = false;
-            if !label.is_null() {
-                const WANT: &[u16] = &[
-                    b'I' as u16,
-                    b'm' as u16,
-                    b'm' as u16,
-                    b'e' as u16,
-                    b'r' as u16,
-                    b's' as u16,
-                    b'i' as u16,
-                    b'v' as u16,
-                    b'e' as u16,
-                    b'C' as u16,
-                    b'o' as u16,
-                    b'l' as u16,
-                    b'o' as u16,
-                    b'r' as u16,
-                    b'S' as u16,
-                    b'e' as u16,
-                    b't' as u16,
-                    0,
-                ];
-                let mut i = 0;
-                loop {
-                    let c = *label.add(i);
-                    if c != WANT[i] {
-                        break;
-                    }
-                    if c == 0 {
-                        matches = true;
-                        break;
-                    }
-                    i += 1;
-                    if i >= WANT.len() {
-                        break;
-                    }
-                }
-            }
-            if matches {
-                retheme(hwnd);
-            }
+            retheme(hwnd);
             DefWindowProcW(hwnd, msg, wparam, lparam)
         },
         // WM_THEMECHANGED is Windows' high-contrast toggle signal — the
