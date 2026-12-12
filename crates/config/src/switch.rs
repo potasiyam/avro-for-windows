@@ -2,14 +2,23 @@
 //! between the AvroKeyboard Bangla profile and whatever was active before it
 //! (remembered on the way in; English-family fallback).
 //!
-//! Two-level activation: typing through the TIP activates it on the focused
-//! thread, so switch-out must also post WM_INPUTLANGCHANGEREQUEST to the
-//! foreground window — the session-default answer is not decisive.
+//! Two-level activation is real, but it does NOT make the session default
+//! non-decisive: on a default Windows install (per-window input OFF) the
+//! session-wide activation IS the normal answer, and the non-answer is the
+//! SHELL's HKL. Clicking the tray makes the taskbar/`Shell_TrayWnd` the
+//! foreground window; a TSF-managed shell ignores posted language changes,
+//! so re-deriving the toggle direction from it repeats the same doomed
+//! switch forever ("works once, then dead"). The shell is never input truth:
+//! direction and badge come from the last ACHIEVED mode, and the foreground
+//! HKL is consulted only for a real (non-shell) text window. With per-window
+//! input ON (mirrored live from `SPI_GETTHREADLOCALINPUTSETTINGS`) each
+//! window keeps its own input, so the focused text window's HKL is adopted
+//! and the switch targets that window.
 
 use std::sync::Mutex;
 
 use windows::core::{Result, GUID};
-use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+use windows::Win32::Foundation::{HWND, RPC_E_CHANGED_MODE};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
@@ -69,6 +78,200 @@ fn english_langid(langid: u16) -> bool {
     langid & 0x3FF == 0x09
 }
 
+/// Is `langid` Bangla input? LANG_BENGALI low byte 0x45 (the Avro TIP and
+/// its base Bengali layout both report it).
+fn langid_is_bangla(langid: u16) -> bool {
+    langid & 0xFF == 0x45
+}
+
+// ---- shell-window classifier -------------------------------------------
+
+/// Window classes that ARE the shell itself (or a surface the taskbar
+/// hosts): the desktop, both taskbars, their flyouts and thumbnail host.
+/// Foreground input on any of these says nothing about the user's text
+/// input — a TSF-managed shell ignores posted language changes, so it can
+/// never be the toggle's direction source or target.
+const SHELL_CLASSES: &[&str] = &[
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "Progman",
+    "WorkerW",
+    "NotifyIconOverflowWindow",
+    "TopLevelWindowForOverflowXamlIsland",
+    "XamlExplorerHostIslandWindow",
+    "MultitaskingViewFrame",
+    "ForegroundStaging",
+    "TaskListThumbnailWnd",
+];
+
+fn class_is_shell(class: &str) -> bool {
+    SHELL_CLASSES.iter().any(|c| class.eq_ignore_ascii_case(c))
+}
+
+/// Pure classifier core (unit-testable): the shell window itself, a known
+/// shell class, or a window whose ROOT ancestor is one (taskbar-hosted
+/// buttons/XAML islands are children of `Shell_TrayWnd`, not top-level).
+fn shell_verdict(shell_hwnd: isize, hwnd: isize, class: &str, root_class: &str) -> bool {
+    (shell_hwnd != 0 && hwnd == shell_hwnd) || class_is_shell(class) || class_is_shell(root_class)
+}
+
+fn window_class(hwnd: HWND) -> String {
+    let mut buf = [0u16; 256];
+    // SAFETY: GetClassNameW writes into a local fixed buffer bounded by its length; 0 means "no window/class".
+    let n = unsafe { windows::Win32::UI::WindowsAndMessaging::GetClassNameW(hwnd, &mut buf) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+/// Is `hwnd` the shell (taskbar/desktop or a surface it hosts)? Never input
+/// truth, never a switch target.
+pub fn is_shell_window(hwnd: HWND) -> bool {
+    if hwnd.is_invalid() {
+        return false;
+    }
+    // SAFETY: read-only Win32 queries on a caller-supplied window handle; class buffers are local.
+    unsafe {
+        let shell = windows::Win32::UI::WindowsAndMessaging::GetShellWindow();
+        let root = windows::Win32::UI::WindowsAndMessaging::GetAncestor(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::GA_ROOT,
+        );
+        shell_verdict(
+            shell.0 as isize,
+            hwnd.0 as isize,
+            &window_class(hwnd),
+            &window_class(root),
+        )
+    }
+}
+
+/// Is the CURRENT foreground window the shell? (Tray clicks land here.)
+pub fn foreground_is_shell() -> bool {
+    // SAFETY: read-only Win32 query; an absent foreground window is handled by is_shell_window.
+    unsafe { is_shell_window(windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow()) }
+}
+
+/// The current foreground window, if any (the host remembers it only when
+/// it is NOT the shell).
+pub fn foreground_window() -> Option<HWND> {
+    // SAFETY: read-only Win32 query.
+    let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    (!fg.is_invalid()).then_some(fg)
+}
+
+// ---- per-window input policy (mirrored from Windows) --------------------
+
+/// The OS per-window input policy ("Let me use a different input method for
+/// each app window"), read LIVE via `SPI_GETTHREADLOCALINPUTSETTINGS` — the
+/// session's own answer, never the registry by hand (the bit lives inside
+/// the shared UserPreferencesMask and can disagree with the live session).
+/// Unreadable degrades to the session-wide default (the normal install).
+pub fn per_window_input() -> bool {
+    thread_local_from(|| {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SystemParametersInfoW, SPI_GETTHREADLOCALINPUTSETTINGS,
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+        };
+        let mut on = windows::core::BOOL(0);
+        let pv = (&mut on as *mut windows::core::BOOL).cast();
+        // SAFETY: SystemParametersInfoW with a local out-buffer for a GET action; no user input.
+        unsafe {
+            SystemParametersInfoW(
+                SPI_GETTHREADLOCALINPUTSETTINGS,
+                0,
+                Some(pv),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+            .ok()
+            .map(|()| on.as_bool())
+        }
+    })
+}
+
+/// Pure policy adapter (mockable SPI getter for tests): anything but an
+/// explicit TRUE means session-wide, the default Windows install.
+fn thread_local_from(spi: impl FnOnce() -> Option<bool>) -> bool {
+    spi().unwrap_or(false)
+}
+
+/// The `ActivateProfile` scope for one user-facing switch. Session-wide is
+/// the normal install: `TF_IPPMF_FORSESSION` moves the whole desktop and
+/// the posted `WM_INPUTLANGCHANGEREQUEST` moves the target thread. With
+/// per-window input ON the session default must NOT be overwritten, so the
+/// scope bits are dropped (`dwFlags = 0`): msctf.h (10.0.26100) defines only
+/// FORPROCESS/FORSESSION/FORSYSTEMALL + enable/disable/dontcare and NO
+/// `TF_IPPMF_FORTHREADONLY`; the documented scope language makes "no scope
+/// bit" the calling thread's own default, and the thread that actually
+/// changes is the TARGET window's, via the posted message.
+pub fn switch_flags(per_window: bool) -> u32 {
+    if per_window {
+        0
+    } else {
+        TF_IPPMF_FORSESSION
+    }
+}
+
+// ---- achieved-mode memory + reconciliation -----------------------------
+
+/// The last mode we actually ACHIEVED (our own switch readback or a real
+/// text window's HKL). NEVER derived from the shell's HKL. Shared by the
+/// badge and the toggle so both tell the same story.
+static LAST_ACHIEVED: Mutex<Option<bool>> = Mutex::new(None);
+
+/// Last achieved mode (`true` = Bangla), if any.
+pub fn last_achieved() -> Option<bool> {
+    *LAST_ACHIEVED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Record an ACHIEVED mode.
+pub fn adopt_mode(bangla: bool) {
+    *LAST_ACHIEVED.lock().unwrap_or_else(|e| e.into_inner()) = Some(bangla);
+}
+
+/// Achieve -> adopt; never display an unachieved state.
+///
+/// `attempted` is the direction a switch asked for (`None` = passive
+/// observation, e.g. the badge), `observed` a fresh reading of the target's
+/// input. A reading is adopted only when it MATCHES the attempt; a
+/// disagreeing reading is a FAILED switch and yields `None` so the caller
+/// keeps the last achieved state. No reading at all is also `None`.
+pub fn reconcile(attempted: Option<bool>, observed: Option<bool>) -> Option<bool> {
+    match (attempted, observed) {
+        (_, None) => None,
+        (Some(want), Some(got)) if want == got => Some(got),
+        (Some(_), Some(_)) => None,
+        (None, Some(got)) => Some(got),
+    }
+}
+
+/// Session-default answer as a last resort (no achieved state yet). The
+/// shell is never consulted.
+fn session_is_bangla() -> Option<bool> {
+    active_profile().map(|p| is_avro(&p) || langid_is_bangla(p.langid))
+}
+
+/// Last achieved mode, else the session default.
+pub fn achieved_mode() -> Option<bool> {
+    last_achieved().or_else(session_is_bangla)
+}
+
+/// The ONE mode truth shared by the badge and the toggle:
+/// 1. a real (non-shell) foreground text window's HKL is read and adopted
+///    (per-window reality; the shell contributes nothing);
+/// 2. otherwise the last ACHIEVED mode;
+/// 3. else the session default profile.
+pub fn mode_truth() -> Option<bool> {
+    let observed = if foreground_is_shell() {
+        None
+    } else {
+        foreground_hkl().map(|(_, langid, _)| langid_is_bangla(langid))
+    };
+    let adopted = reconcile(None, observed);
+    if let Some(b) = adopted {
+        adopt_mode(b);
+    }
+    adopted.or_else(achieved_mode)
+}
+
 /// Initialize COM on the calling thread if not already done (idempotent for
 /// STA/MTA mixups; RPC_E_CHANGED_MODE means "already initialized elsewhere").
 fn init_com() {
@@ -90,18 +293,29 @@ fn profile_mgr() -> Result<ITfInputProcessorProfileMgr> {
 
 /// Activate our Bangla TIP for the whole session.
 fn activate_bangla() -> Result<()> {
+    activate_bangla_flags(TF_IPPMF_FORSESSION)
+}
+
+/// Activate our Bangla TIP with an explicit `ActivateProfile` scope.
+fn activate_bangla_flags(flags: u32) -> Result<()> {
     activate_profile(
         TF_PROFILETYPE_INPUTPROCESSOR,
         bangla_langid(),
         &CLSID_AVROKEYBOARD,
         &PROFILE_AVROKEYBOARD,
         HKL::default(),
+        flags,
     )
 }
 
 /// Activate an English-family keyboard layout for the whole session, and ask
 /// the foreground window to switch its thread (see [`post_language_change`]).
 fn activate_english() -> Result<()> {
+    activate_english_at(None, TF_IPPMF_FORSESSION)
+}
+
+/// English-family activation with an explicit scope and switch target.
+fn activate_english_at(target: Option<HWND>, flags: u32) -> Result<()> {
     let Some((hkl, langid)) = english_layout() else {
         return Err(windows::core::Error::from_hresult(
             windows::core::HRESULT::from_win32(windows::Win32::Foundation::ERROR_NO_MORE_ITEMS.0),
@@ -109,9 +323,16 @@ fn activate_english() -> Result<()> {
     };
     // For a keyboard-layout profile, clsid/guidProfile must be GUID_NULL.
     let nil = GUID::zeroed();
-    let res = activate_profile(TF_PROFILETYPE_KEYBOARDLAYOUT, langid, &nil, &nil, hkl);
+    let res = activate_profile(
+        TF_PROFILETYPE_KEYBOARDLAYOUT,
+        langid,
+        &nil,
+        &nil,
+        hkl,
+        flags,
+    );
     if res.is_ok() {
-        post_language_change(hkl);
+        post_language_change(hkl, target);
     }
     res
 }
@@ -124,6 +345,7 @@ fn activate_profile(
     clsid: &GUID,
     guid_profile: &GUID,
     hkl: HKL,
+    flags: u32,
 ) -> Result<()> {
     let mgr = profile_mgr()?;
     // SAFETY: ActivateProfile on a freshly created manager with local TF profile structs; failures returned as Result.
@@ -134,23 +356,25 @@ fn activate_profile(
             clsid,
             guid_profile,
             hkl,
-            // FORSESSION only: DONTCARECURRENTINPUTLANGUAGE leaves the
+            // FORSESSION by default: DONTCARECURRENTINPUTLANGUAGE leaves the
             // focused thread's input frozen (its documented meaning) — a
             // user-facing toggle must move the input.
             // (TF_IPPMF_FORSESSION = 0x20000000; an early draft used 0x2 and
-            // both switch directions were dead.)
-            TF_IPPMF_FORSESSION,
+            // both switch directions were dead.) Per-window mode passes no
+            // scope bit instead (see `switch_flags`).
+            flags,
         )
     }
 }
 
-/// Ask the foreground window AND its focus window to switch thread input to
+/// Ask the TARGET window AND its focus window to switch thread input to
 /// `hkl` (`WM_INPUTLANGCHANGEREQUEST`): TSF-managed top-level frames can
 /// swallow the legacy message — only a proc chain reaching `DefWindowProc`
 /// (typically the focused edit) acts on it; posts to a higher-IL foreground
-/// are UIPI-dropped silently. The caller's outcome check is the honest
-/// signal (per-thread activation makes the session answer non-decisive).
-fn post_language_change(hkl: HKL) {
+/// are UIPI-dropped silently. `target` is the remembered last text window
+/// (tray clicks: the shell is foreground and must never be the target);
+/// `None` posts to the current foreground (the GUI buttons' path).
+fn post_language_change(hkl: HKL, target: Option<HWND>) {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
         GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, PostMessageW,
@@ -158,8 +382,9 @@ fn post_language_change(hkl: HKL) {
     };
     // SAFETY: Win32 call with local in/out buffers and handles owned by this window/object; failures checked or explicitly ignored by design.
     unsafe {
-        let fg = GetForegroundWindow();
+        let fg = target.unwrap_or_else(|| GetForegroundWindow());
         if fg.is_invalid() {
+            crate::probe("WM_INPUTLANGCHANGEREQUEST: no target window");
             return;
         }
         let posted = PostMessageW(
@@ -276,12 +501,13 @@ pub fn foreground_hkl() -> Option<(u32, u16, u32)> {
     }
 }
 
-/// Badge truth: the foreground HKL is the only reliable signal — the session
-/// default can disagree with the live input (§two-level-activation) and the
-/// global `ModeOpen` DWORD reflects whichever host published last. Bangla =
+/// Badge truth for a REAL text window: its foreground HKL is the live
+/// signal (the session default can disagree with the per-thread input,
+/// §two-level-activation). Callers must first exclude the shell
+/// (`foreground_is_shell`) — the shell's HKL is never input truth. Bangla =
 /// LANG_BENGALI low byte 0x45 (the Avro TIP and its base Bengali layout).
 pub fn foreground_is_bangla() -> Option<bool> {
-    foreground_hkl().map(|(_, langid, _)| (langid & 0xFF) == 0x45)
+    foreground_hkl().map(|(_, langid, _)| langid_is_bangla(langid))
 }
 
 /// Compact one-line profile dump for the probe log (`avro_config.log`).
@@ -292,24 +518,29 @@ fn fmt_profile(p: &TF_INPUTPROCESSORPROFILE) -> String {
     )
 }
 
-/// Post a Bangla HKL from the system layout list to the foreground window —
-/// the window-level counterpart of `switch_back`'s post. Needed because a
-/// repeated `ActivateProfile` is a thread-level no-op when TSF still records
-/// the TIP as that thread's input while the window's HKL sits on English.
-fn post_bangla_change() -> bool {
-    post_change_matching(|hkl_low| hkl_low & 0xFF == 0x45, "post_bangla_change")
+/// Post a Bangla HKL from the system layout list to `target` (or the
+/// foreground) — the window-level counterpart of `switch_back`'s post.
+/// Needed because a repeated `ActivateProfile` is a thread-level no-op when
+/// TSF still records the TIP as that thread's input while the window's HKL
+/// sits on English.
+fn post_bangla_change(target: Option<HWND>) -> bool {
+    post_change_matching(
+        |hkl_low| hkl_low & 0xFF == 0x45,
+        "post_bangla_change",
+        target,
+    )
 }
 
 /// Switch-out escalation: try every loaded English-family HKL — the
 /// first-listed one is not always the form a TSF window accepts.
-fn post_english_change() -> bool {
-    post_change_matching(english_langid, "post_english_change")
+fn post_english_change(target: Option<HWND>) -> bool {
+    post_change_matching(english_langid, "post_english_change", target)
 }
 
 /// HKL enumerator shared by both escalations: post every layout matching
 /// `keep` (raw low byte for Bangla, English langid for English).
 // SAFETY: GetKeyboardLayoutList/PostMessage with local buffers and HKL handle VALUES (never dereferenced).
-fn post_change_matching(keep: impl Fn(u16) -> bool, tag: &str) -> bool {
+fn post_change_matching(keep: impl Fn(u16) -> bool, tag: &str, target: Option<HWND>) -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayoutList;
     unsafe {
         let n = GetKeyboardLayoutList(None);
@@ -322,7 +553,7 @@ fn post_change_matching(keep: impl Fn(u16) -> bool, tag: &str) -> bool {
         for hkl in list.iter().take(got.max(0) as usize) {
             if keep((hkl.0 as usize) as u16) {
                 crate::probe(&format!("{tag}: hkl=0x{:X}", hkl.0 as usize));
-                post_language_change(*hkl);
+                post_language_change(*hkl, target);
                 posted_any = true;
             }
         }
@@ -330,75 +561,126 @@ fn post_change_matching(keep: impl Fn(u16) -> bool, tag: &str) -> bool {
     }
 }
 
-/// Toggle the *system* input between AvroKeyboard Bangla and whatever was
-/// active before Avro (remembered on the way in; English fallback). Safe
-/// from any thread (initializes its own COM apartment). Returns a status
-/// line describing the new input.
+/// One user-facing toggle's outcome: the status line plus the polarity the
+/// host needs to reconcile the badge (never display an unachieved state).
+pub struct ToggleOutcome {
+    /// Direction the switch asked for (`true` = Bangla).
+    pub requested_bangla: bool,
+    /// What the target's input read AFTER the attempt (`None` = no truth).
+    pub observed: Option<bool>,
+    /// The window the switch targeted (last text window), if any.
+    pub target: Option<isize>,
+    /// Human-readable status line.
+    pub status: String,
+}
+
+/// HKL langid of one window's thread (the thread that owns its input).
+fn window_langid(hwnd: HWND) -> Option<u16> {
+    if hwnd.is_invalid() {
+        return None;
+    }
+    // SAFETY: read-only Win32 queries on a valid window handle.
+    unsafe {
+        let tid = windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd, None);
+        if tid == 0 {
+            return None;
+        }
+        let hkl = windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout(tid);
+        Some((hkl.0 as usize & 0xFFFF) as u16)
+    }
+}
+
+/// What the target's input actually reads after an attempt: the remembered
+/// text window when there is one; otherwise the foreground ONLY if it is a
+/// real text window (the shell's HKL is never input truth).
+fn target_observed(target: Option<HWND>) -> Option<bool> {
+    match target {
+        Some(h) if !h.is_invalid() => window_langid(h).map(langid_is_bangla),
+        _ if foreground_is_shell() => None,
+        _ => foreground_hkl().map(|(_, langid, _)| langid_is_bangla(langid)),
+    }
+}
+
+/// Toggle the *system* input between AvroKeyboard Bangla and the last
+/// ACHIEVED mode. `target` is the host's remembered last non-shell text
+/// window (tray clicks leave the shell foreground; the shell is never the
+/// direction source or the target). Safe from any thread (initializes its
+/// own COM apartment).
 ///
-/// FORSESSION activation can lag on the focused thread, so after the first
-/// shot the foreground HKL is the judge: up to 3 retries, 120 ms apart,
-/// re-activating until the input actually moved (which also makes the tray
-/// badge instant).
-pub fn toggle() -> String {
-    // Direction MUST come from the foreground HKL: the session default can
-    // disagree with the live input (§two-level-activation). The session
-    // answer is only the fallback when no foreground truth exists.
-    let switching_to_bangla = match crate::switch::foreground_is_bangla() {
-        Some(bangla) => !bangla,
-        None => !matches!(active_profile(), Some(p) if is_avro(&p)),
-    };
+/// Direction comes from [`mode_truth`] (real text window HKL, else last
+/// achieved, else session default) — never from the shell. A switch that
+/// cannot take is REPORTED in the status line and the probe log, never
+/// retried silently, and a failed attempt never displaces the last
+/// achieved state (the badge must never show an unachieved mode).
+pub fn toggle(target: Option<HWND>) -> ToggleOutcome {
+    let per_window = per_window_input();
+    let flags = switch_flags(per_window);
+    let switching_to_bangla = !mode_truth().unwrap_or(false);
     crate::probe(&format!(
-        "toggle: switching_to_bangla={switching_to_bangla} fg={:?} current={}",
-        crate::switch::foreground_is_bangla(),
-        active_profile()
-            .as_ref()
-            .map(fmt_profile)
-            .unwrap_or_else(|| "unavailable".into())
+        "toggle: switching_to_bangla={switching_to_bangla} last_achieved={:?} per_window={per_window} target={:?}",
+        last_achieved(),
+        target.map(|h| h.0 as isize)
     ));
     let mut status = if switching_to_bangla {
-        switch_to_bangla()
+        switch_to_bangla_at(target, flags)
     } else {
-        switch_back()
+        switch_back(target, flags)
     };
-    for _ in 0..3 {
+    for attempt in 1..=3 {
         std::thread::sleep(std::time::Duration::from_millis(120));
-        match (switching_to_bangla, crate::switch::foreground_is_bangla()) {
-            (_, None) => break, // no foreground truth — accept the session answer
-            (true, Some(true)) | (false, Some(false)) => break,
-            (true, Some(false)) | (false, Some(true)) => {
-                crate::probe("toggle: propagation lag — re-activating");
+        match (switching_to_bangla, target_observed(target)) {
+            (_, None) => break, // no truth yet — accept the session answer
+            (want, Some(got)) if want == got => break,
+            (_, Some(got)) => {
+                crate::probe(&format!(
+                    "toggle: retry {attempt} - wanted {} observed {}; re-posting",
+                    if switching_to_bangla { "BN" } else { "EN" },
+                    if got { "BN" } else { "EN" }
+                ));
                 if switching_to_bangla {
-                    // Session already ours but window HKL still English —
-                    // re-activation alone is a no-op; post the switch instead.
-                    let _ = post_bangla_change();
+                    let _ = post_bangla_change(target);
                 } else {
-                    // Symmetric escalation: re-activation alone cannot move a
-                    // TSF-managed window — post every English HKL instead.
-                    let _ = post_english_change();
+                    let _ = post_english_change(target);
                 }
                 status = if switching_to_bangla {
-                    switch_to_bangla()
+                    switch_to_bangla_at(target, flags)
                 } else {
-                    switch_back()
+                    switch_back(target, flags)
                 };
             }
         }
     }
-    // Honest status: match the OBSERVED foreground truth, never the session
-    // answer — a TSF-managed window can swallow the switch-out.
-    match crate::switch::foreground_is_bangla() {
-        Some(bangla) if bangla != switching_to_bangla => {
-            crate::probe("toggle: switch did not take effect on this window");
-            "Switch sent — this window ignored it (use Win+Space here)".to_string()
+    let observed = target_observed(target);
+    if let Some(b) = reconcile(Some(switching_to_bangla), observed) {
+        adopt_mode(b);
+    }
+    // Honest status: a TSF-managed window can swallow the switch. The
+    // direction is NOT flipped on failure (that would display an
+    // unachieved state); the failure is reported instead.
+    let status = match observed {
+        Some(got) if got != switching_to_bangla => {
+            crate::probe(&format!(
+                "toggle: NOT achieved - wanted {} observed {} last_achieved={:?}",
+                if switching_to_bangla { "BN" } else { "EN" },
+                if got { "BN" } else { "EN" },
+                last_achieved()
+            ));
+            "Switch did not take effect on the target window (use Win+Space there)".to_string()
         }
         _ => status,
+    };
+    ToggleOutcome {
+        requested_bangla: switching_to_bangla,
+        observed,
+        target: target.map(|h| h.0 as isize),
+        status,
     }
 }
 
 /// Toggle-out: restore the input remembered on the way in. Falls back to an
 /// English-family layout when nothing is remembered or the remembered input
 /// no longer activates (e.g. it was removed since).
-fn switch_back() -> String {
+fn switch_back(target: Option<HWND>, flags: u32) -> String {
     let remembered = *REMEMBERED.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(r) = remembered {
         let p = r.restore();
@@ -407,9 +689,9 @@ fn switch_back() -> String {
             // For a keyboard-layout profile clsid/guidProfile must be
             // GUID_NULL; the HKL carries the identity.
             let nil = GUID::zeroed();
-            let r = activate_profile(p.dwProfileType, p.langid, &nil, &nil, p.hkl);
+            let r = activate_profile(p.dwProfileType, p.langid, &nil, &nil, p.hkl, flags);
             if r.is_ok() {
-                post_language_change(p.hkl);
+                post_language_change(p.hkl, target);
             }
             r
         } else {
@@ -419,6 +701,7 @@ fn switch_back() -> String {
                 &p.clsid,
                 &p.guidProfile,
                 HKL::default(),
+                flags,
             )
         };
         match res {
@@ -432,7 +715,7 @@ fn switch_back() -> String {
             )),
         }
     }
-    switch_to_english()
+    switch_to_english_at(target, flags)
 }
 
 /// Activate the AvroKeyboard Bangla TIP directly (the settings buttons'
@@ -441,6 +724,12 @@ fn switch_back() -> String {
 /// an unknown "previous" beats restoring a stale one. Returns a GUI status
 /// line.
 pub fn switch_to_bangla() -> String {
+    switch_to_bangla_at(None, TF_IPPMF_FORSESSION)
+}
+
+/// `switch_to_bangla` with an explicit scope and switch target.
+fn switch_to_bangla_at(target: Option<HWND>, flags: u32) -> String {
+    let _ = target; // Bangla activation is a TIP profile, not a posted HKL.
     match active_profile() {
         Some(p) if !is_avro(&p) => {
             *REMEMBERED.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -449,7 +738,7 @@ pub fn switch_to_bangla() -> String {
         Some(_) => {} // already Avro — keep the existing memory
         None => *REMEMBERED.lock().unwrap_or_else(|e| e.into_inner()) = None,
     }
-    let status = match activate_bangla() {
+    let status = match activate_bangla_flags(flags) {
         Ok(()) => "Now using Avro Bangla".into(),
         Err(e) => format!("Switch failed. {e}"),
     };
@@ -460,7 +749,12 @@ pub fn switch_to_bangla() -> String {
 /// Activate an English keyboard layout directly. Returns a status line for
 /// the GUI.
 pub fn switch_to_english() -> String {
-    let status = match activate_english() {
+    switch_to_english_at(None, TF_IPPMF_FORSESSION)
+}
+
+/// `switch_to_english` with an explicit scope and switch target.
+fn switch_to_english_at(target: Option<HWND>, flags: u32) -> String {
+    let status = match activate_english_at(target, flags) {
         Ok(()) => "Now using English".into(),
         Err(e) => format!("Switch failed. {e}"),
     };
@@ -695,6 +989,82 @@ mod tests {
         assert_eq!(
             describe_profile(&restored),
             "Keyboard layout (langid 0x0439)"
+        );
+    }
+
+    #[test]
+    fn shell_classifier_knows_the_shell_and_rejects_text_windows() {
+        // The shell window itself.
+        assert!(shell_verdict(0x100, 0x100, "Progman", "Progman"));
+        // Every shell surface, even when GetShellWindow reports another hwnd.
+        for class in [
+            "Shell_TrayWnd",
+            "Shell_SecondaryTrayWnd",
+            "Progman",
+            "WorkerW",
+            "NotifyIconOverflowWindow",
+        ] {
+            assert!(
+                shell_verdict(0x100, 0x200, class, class),
+                "{class} must be the shell"
+            );
+        }
+        // Taskbar-hosted child: its own class is generic, but its ROOT is
+        // the taskbar (Win11 XAML islands / tray buttons).
+        assert!(shell_verdict(
+            0x100,
+            0x300,
+            "Windows.UI.Core.CoreWindow",
+            "Shell_TrayWnd"
+        ));
+        // Real text windows are NOT shell, even in explorer.exe.
+        assert!(!shell_verdict(0x100, 0x400, "Edit", "Notepad"));
+        assert!(!shell_verdict(
+            0x100,
+            0x500,
+            "CabinetWClass",
+            "CabinetWClass"
+        ));
+        assert!(!shell_verdict(
+            0x100,
+            0x600,
+            "CASCADIA_HOSTING_WINDOW_CLASS",
+            "CASCADIA_HOSTING_WINDOW_CLASS"
+        ));
+        // No shell window (logon/secure desktop): class evidence still works.
+        assert!(shell_verdict(0, 0x700, "Shell_TrayWnd", "Shell_TrayWnd"));
+    }
+
+    #[test]
+    fn reconciliation_adopts_only_achieved_states() {
+        // Achieved: the observed mode matches what was attempted -> adopt.
+        assert_eq!(reconcile(Some(true), Some(true)), Some(true));
+        assert_eq!(reconcile(Some(false), Some(false)), Some(false));
+        // Failed switch: never adopt the unachieved observation.
+        assert_eq!(reconcile(Some(true), Some(false)), None);
+        assert_eq!(reconcile(Some(false), Some(true)), None);
+        // No observation -> nothing to adopt.
+        assert_eq!(reconcile(Some(true), None), None);
+        assert_eq!(reconcile(None, None), None);
+        // Passive observation (badge): adopt the real reading.
+        assert_eq!(reconcile(None, Some(true)), Some(true));
+        assert_eq!(reconcile(None, Some(false)), Some(false));
+    }
+
+    #[test]
+    fn per_window_policy_comes_from_the_mocked_spi_getter() {
+        // The live SPI answer drives the ActivateProfile scope: per-window
+        // ON -> no scope bit (thread-only), OFF -> session-wide.
+        assert!(thread_local_from(|| Some(true)));
+        assert!(!thread_local_from(|| Some(false)));
+        // Unreadable SPI degrades to the normal session-wide install.
+        assert!(!thread_local_from(|| None));
+        assert_eq!(switch_flags(true), 0);
+        assert_eq!(switch_flags(false), TF_IPPMF_FORSESSION);
+        assert_eq!(switch_flags(thread_local_from(|| Some(true))), 0);
+        assert_eq!(
+            switch_flags(thread_local_from(|| Some(false))),
+            TF_IPPMF_FORSESSION
         );
     }
 }
