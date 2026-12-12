@@ -2112,25 +2112,29 @@ impl TextService_Impl {
         if crate::candidate_window::pill_menu_open() {
             return;
         }
+        if self.mode_pill_should_show() {
+            pill.show_near_foreground();
+        } else {
+            pill.hide();
+        }
+    }
+
+    /// The ONE pill visibility decision for this thread: the
+    /// foreground/editable rule plus the per-app opt-out veto, read live.
+    /// Shared by `sync_mode_pill_visibility` and the candidate strip's
+    /// anchor path, so typing in an opted-out app cannot re-show the pill.
+    fn mode_pill_should_show(&self) -> bool {
         // SAFETY: pointerless Win32 thread/state query; nothing to violate.
         let self_tid = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
         let (fg_tid, fg_pid) = crate::candidate_window::foreground_owner();
-        // Per-app opt-out: the foreground rule still applies first, then the
-        // persisted hidden-app list can veto the show (the pill's right-click
-        // menu and the settings app write the same value). fg_pid is passed
-        // through so the veto judges the same app pill_visible just did.
-        if crate::candidate_window::pill_visible(
+        crate::candidate_window::pill_show_decision(
             self_tid,
             std::process::id(),
             fg_tid,
             fg_pid,
             self.pill_editable_context.get(),
-        ) && !crate::candidate_window::pill_hidden_for_foreground_pid(fg_pid)
-        {
-            pill.show_near_foreground();
-        } else {
-            pill.hide();
-        }
+            crate::candidate_window::pill_hidden_for_foreground_pid(fg_pid),
+        )
     }
 
     /// Apply our display attribute to the composition range so hosts style
@@ -2299,7 +2303,14 @@ impl TextService_Impl {
                 // — they return above).
                 let pill = *self.mode_pill.borrow();
                 if let Some(pill) = pill {
-                    pill.anchor_next_to(window.hwnd());
+                    // Same decision as sync_mode_pill_visibility: the strip
+                    // showing must not re-show a pill the per-app opt-out
+                    // (or the foreground rule) hides.
+                    if self.mode_pill_should_show() {
+                        pill.anchor_next_to(window.hwnd());
+                    } else {
+                        pill.hide();
+                    }
                 }
             }
         } else {

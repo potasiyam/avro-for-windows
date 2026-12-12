@@ -1247,9 +1247,12 @@ fn own_exe_path() -> Option<String> {
     }
 }
 
-/// Last path component, lowercased ("C:\\X\\Notepad.EXE" -> "notepad.exe").
+/// Last path component, ASCII-lowercased ("C:\\X\\Notepad.EXE" ->
+/// "notepad.exe"). ASCII is the executable-name domain and matches the
+/// persisted form (`settings::pill_hidden_apps_from_raw`), so the match key
+/// and the stored list fold the same way.
 fn exe_file_name(path: &str) -> String {
-    exe_display_name(path).to_lowercase()
+    exe_display_name(path).to_ascii_lowercase()
 }
 
 /// Last path component with its original casing ("C:\\X\\Notepad.EXE" ->
@@ -1282,6 +1285,21 @@ pub(crate) fn pill_hidden_for_foreground_pid(fg_pid: u32) -> bool {
         return false;
     }
     exe_name_for_pid(fg_pid).is_some_and(|exe| pill_hidden_for_app(&apps, &exe))
+}
+
+/// ONE visibility decision for the pill (unit-tested seam): the
+/// foreground/editable rule AND the per-app opt-out veto. Every show path
+/// must consult this - the sync path and the composition-time anchor alike
+/// - or a hidden app's pill comes back on the next keystroke.
+pub(crate) fn pill_show_decision(
+    self_tid: u32,
+    self_pid: u32,
+    fg_tid: u32,
+    fg_pid: u32,
+    has_editable_context: bool,
+    hidden_for_app: bool,
+) -> bool {
+    pill_visible(self_tid, self_pid, fg_tid, fg_pid, has_editable_context) && !hidden_for_app
 }
 
 struct PillState {
@@ -2294,6 +2312,20 @@ mod tests {
         assert!(!pill_hidden_for_app(&apps, "chrome.exe"));
         assert!(!pill_hidden_for_app(&[], "notepad.exe"));
         assert!(!pill_hidden_for_app(&apps, ""));
+    }
+
+    #[test]
+    fn pill_show_decision_keeps_an_opted_out_app_hidden() {
+        // ONE decision for every show path (sync + the composition-time
+        // anchor): the per-app veto sits on top of the foreground/editable
+        // rule, so typing in an opted-out app cannot re-show the pill.
+        assert!(pill_show_decision(4242, 1000, 4242, 1000, true, false));
+        assert!(!pill_show_decision(4242, 1000, 4242, 1000, true, true));
+        // The veto never turns an otherwise-hidden pill visible.
+        assert!(!pill_show_decision(11, 1000, 99, 2000, true, true));
+        // The foreground/editable rule still applies without a veto.
+        assert!(!pill_show_decision(11, 1000, 99, 2000, true, false));
+        assert!(!pill_show_decision(4242, 1000, 4242, 1000, false, false));
     }
 
     // ---- #133 S1: pill visibility is thread-scoped -------------------------
