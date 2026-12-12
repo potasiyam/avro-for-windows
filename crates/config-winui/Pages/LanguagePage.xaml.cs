@@ -196,10 +196,13 @@ public sealed partial class LanguagePage : SettingsPage
 
     /// The per-app opt-out list, rebuilt from the hive: one row per app with
     /// a remove button. Apps are added from the pill's right-click menu in
-    /// the app itself.
+    /// the app itself. The list is rebuilt on load/refresh only; a menu-side
+    /// change while this page is open would need a SettingsVersion hook.
     void RefreshPillApps()
     {
-        var apps = Persist.LoadTouchModePillHiddenApps();
+        var apps = Persist.LoadTouchModePillHiddenApps()
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
         PillAppsPanel.Children.Clear();
         foreach (var app in apps)
         {
