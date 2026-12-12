@@ -50,10 +50,30 @@ pub struct FstLm {
 impl FstLm {
     pub fn open(dir: &Path) -> Option<Self> {
         fn mmap(path: PathBuf) -> Option<memmap2::Mmap> {
-            let file = std::fs::File::open(path).ok()?;
-            // SAFETY: memory-mapped read of our own immutable blob file; a
-            // concurrent truncation would be a filesystem-level anomaly the
-            // fst bounds-checks surface as a panic-free error upstream.
+            let mut opts = std::fs::OpenOptions::new();
+            opts.read(true);
+            // The pack lives in user-writable %APPDATA%. Without an explicit
+            // share mode the file stays writable/truncatable/deletable while
+            // mapped, and touching a page past the new EOF on Windows is
+            // EXCEPTION_IN_PAGE_ERROR — process death, not a Rust error.
+            // FILE_SHARE_READ makes the OS refuse those operations for as
+            // long as the mapping lives.
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                const FILE_SHARE_READ: u32 = 0x0000_0001;
+                opts.share_mode(FILE_SHARE_READ);
+            }
+            let file = opts.open(path).ok()?;
+            // Refuse to map an empty blob: an empty mapping has no page to
+            // fault in, so any read past EOF is fatal on Windows.
+            if file.metadata().ok()?.len() == 0 {
+                return None;
+            }
+            // SAFETY: memory-mapped read of our own immutable blob file. The
+            // FILE_SHARE_READ open above keeps writers/truncation/deletion out
+            // while the mapping is alive; a short-but-nonempty blob is
+            // validated by fst against the mapping length before any read.
             unsafe { memmap2::Mmap::map(&file) }.ok()
         }
         Some(Self {
@@ -218,6 +238,60 @@ mod tests {
         assert_eq!(lm.unigram("ভালো"), 90);
         assert_eq!(lm.bigram("আমি", "ভালো"), 0); // degraded, not loaded
         assert_eq!(lm.successors(&["আমি"], 3), vec!["ভালো".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The pack lives in user-writable %APPDATA%; a writer truncating a
+    /// mapped blob turns the next touched page into EXCEPTION_IN_PAGE_ERROR
+    /// (process death). Opening with FILE_SHARE_READ makes the OS refuse
+    /// writes/truncation/deletion while the mapping is alive.
+    #[cfg(windows)]
+    #[test]
+    fn mapped_blobs_cannot_be_truncated_while_open() {
+        let dir = std::env::temp_dir().join(format!(
+            "avro-lm-lock-{}",
+            DIR_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        write_blobs(
+            &dir,
+            &[("আমি", 120)],
+            &[],
+            &[("আমি".into(), "ভালো".into(), 40)],
+        );
+        let lm = FstLm::open(&dir).unwrap();
+        let err = std::fs::OpenOptions::new()
+            .write(true)
+            .open(dir.join("unigram.fst"))
+            .expect_err("a mapped blob must not be writable");
+        assert_eq!(
+            err.raw_os_error(),
+            Some(32),
+            "expected ERROR_SHARING_VIOLATION, got {err:?}"
+        );
+        drop(lm);
+        // Released mapping: writing is allowed again.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(dir.join("unigram.fst"))
+            .expect("mapping dropped");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A zero-length blob must be refused, not mapped: an empty mapping has
+    /// no page to fault in and any read past EOF would kill the process.
+    #[cfg(windows)]
+    #[test]
+    fn empty_blob_is_refused() {
+        let dir = std::env::temp_dir().join(format!(
+            "avro-lm-empty-{}",
+            DIR_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("unigram.fst"), b"").unwrap();
+        std::fs::write(dir.join("succ.fst"), b"").unwrap();
+        assert!(FstLm::open(&dir).is_none(), "empty blob must not map");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
