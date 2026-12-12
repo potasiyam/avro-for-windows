@@ -135,11 +135,13 @@ pub fn load_touch_pill_hidden_apps() -> Vec<String> {
 }
 
 /// Pure decode of the REG_SZ list: comma-separated, trimmed, lowercased,
-/// empty entries dropped.
+/// empty entries dropped. ASCII lowering matches the executable-name domain
+/// and `pill_hidden_for_app`'s case-insensitive compare (Persist.cs uses
+/// ToLowerInvariant on the same value).
 fn pill_hidden_apps_from_raw(raw: Option<&str>) -> Vec<String> {
     raw.unwrap_or_default()
         .split(',')
-        .map(|s| s.trim().to_lowercase())
+        .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
         .collect()
 }
@@ -148,7 +150,7 @@ fn pill_hidden_apps_from_raw(raw: Option<&str>) -> Vec<String> {
 /// when the hive is not writable. Removing the last entry DELETES the value
 /// (absent key = the default: no opt-outs).
 pub fn set_touch_pill_hidden_app(app: &str, hidden: bool) -> bool {
-    let app = app.trim().to_lowercase();
+    let app = app.trim().to_ascii_lowercase();
     if app.is_empty() {
         return false;
     }
