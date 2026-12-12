@@ -7,8 +7,10 @@
 use std::cell::RefCell;
 use std::sync::{Mutex, Once};
 
-use windows::core::{implement, ComObject, ComObjectInner, Interface, Result, BOOL, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows::core::{implement, ComObject, ComObjectInner, Interface, Result, BOOL, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{
+    CloseHandle, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAKED,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWM_WINDOW_CORNER_PREFERENCE,
@@ -20,7 +22,10 @@ use windows::Win32::Graphics::Gdi::{
     DEFAULT_CHARSET, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, HDC, HFONT,
     MONITORINFO, MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT, TRANSPARENT,
 };
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{AccessibleObjectFromWindow, IAccessible};
 use windows::Win32::UI::Accessibility::{
@@ -33,18 +38,20 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::TextServices::ITfTextInputProcessorEx;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
-    GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, IsWindowVisible, PostMessageW, RegisterClassExW, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, CHILDID_SELF, CS_SAVEBITS, CW_USEDEFAULT, EVENT_OBJECT_IME_CHANGE,
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
+    GetClientRect, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics,
+    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
+    RegisterClassExW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    TrackPopupMenu, CHILDID_SELF, CS_SAVEBITS, CW_USEDEFAULT, EVENT_OBJECT_IME_CHANGE,
     EVENT_OBJECT_IME_HIDE, EVENT_OBJECT_IME_SHOW, EVENT_SYSTEM_FOREGROUND, GUITHREADINFO,
-    GWLP_HWNDPARENT, GWLP_USERDATA, HTCLIENT, HWND_TOPMOST, MA_NOACTIVATE, OBJID_CARET,
-    OBJID_CLIENT, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    WINEVENT_OUTOFCONTEXT, WM_APP, WM_DESTROY, WM_DPICHANGED, WM_DWMCOLORIZATIONCOLORCHANGED,
-    WM_ERASEBKGND, WM_GETOBJECT, WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOVE, WM_NCHITTEST, WM_PAINT,
-    WM_SETTINGCHANGE, WM_SIZE, WM_THEMECHANGED, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    GWLP_HWNDPARENT, GWLP_USERDATA, HTCLIENT, HWND_TOPMOST, MA_NOACTIVATE, MENU_ITEM_FLAGS,
+    OBJID_CARET, OBJID_CLIENT, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    TRACK_POPUP_MENU_FLAGS, WINEVENT_OUTOFCONTEXT, WM_APP, WM_DESTROY, WM_DPICHANGED,
+    WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND, WM_GETOBJECT, WM_LBUTTONDOWN, WM_MOUSEACTIVATE,
+    WM_MOVE, WM_NCHITTEST, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SIZE,
+    WM_THEMECHANGED, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 /// Page capacity: at most 8 visible rows; 0-1 items collapse the list.
@@ -1089,6 +1096,14 @@ const WM_APP_PILL_TOGGLE: u32 = WM_APP + 1;
 /// (the stack has settled by then). Same deferral shape as the toggle.
 const WM_APP_PILL_PROBE: u32 = WM_APP + 3;
 
+/// Deferred right-click menu (same wndproc-deferral rule as the toggle:
+/// no work in the raw mouse frame).
+const WM_APP_PILL_MENU: u32 = WM_APP + 5;
+
+/// The one command in the pill's right-click menu: hide/show the pill in
+/// the foreground app.
+const PILL_MENU_TOGGLE_APP: usize = 1;
+
 /// Closed (Latin) pill background — slate, matching the lang-bar closed
 /// icon (`lang_bar::make_icon`). Open uses the theme selection accent.
 const PILL_BG_CLOSED: COLORREF = COLORREF(0x00606060);
@@ -1166,6 +1181,84 @@ pub(crate) fn foreground_owner() -> (u32, u32) {
         let tid = GetWindowThreadProcessId(fg, Some(&mut pid));
         (tid, pid)
     }
+}
+
+/// The foreground window's executable file name, lowercased (e.g.
+/// "notepad.exe") — the key the per-app pill opt-out list stores. `None`
+/// when neither the foreground process nor our own module is readable.
+pub(crate) fn foreground_exe_name() -> Option<String> {
+    let (_, pid) = foreground_owner();
+    if pid != 0 {
+        if let Some(name) = process_exe_name(pid) {
+            return Some(name);
+        }
+    }
+    // Fallback: the pill only shows while the foreground belongs to THIS
+    // process (pill_visible's tid/pid legs), so our own module name is the
+    // same app when the foreground query is refused (protected processes).
+    own_exe_name()
+}
+
+/// File name of one process's executable, lowercased. `None` when the
+/// process cannot be opened or queried.
+fn process_exe_name(pid: u32) -> Option<String> {
+    // SAFETY: read-only process query; the handle is closed on every path and the path buffer is a local out-buffer.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 512];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok();
+        let _ = CloseHandle(handle);
+        if !ok || len == 0 {
+            return None;
+        }
+        Some(exe_file_name(&String::from_utf16_lossy(
+            &buf[..len as usize],
+        )))
+    }
+}
+
+/// This DLL host process's executable file name, lowercased.
+fn own_exe_name() -> Option<String> {
+    // SAFETY: local path buffer; the API writes at most the buffer length passed.
+    unsafe {
+        let mut buf = [0u16; 512];
+        let len = GetModuleFileNameW(None, &mut buf) as usize;
+        (len > 0).then(|| exe_file_name(&String::from_utf16_lossy(&buf[..len])))
+    }
+}
+
+/// Last path component, lowercased ("C:\\X\\Notepad.EXE" -> "notepad.exe").
+fn exe_file_name(path: &str) -> String {
+    path.rsplit(['\\', '/'])
+        .next()
+        .unwrap_or_default()
+        .to_lowercase()
+}
+
+/// Per-app opt-out decision (unit-tested): the pill is hidden when the
+/// foreground executable is in the persisted list. Case-insensitive; an
+/// unreadable exe (empty) never matches, so it never hides the pill.
+pub(crate) fn pill_hidden_for_app(hidden_apps: &[String], exe: &str) -> bool {
+    !exe.is_empty() && hidden_apps.iter().any(|a| a.eq_ignore_ascii_case(exe))
+}
+
+/// Per-app opt-out for the pill, read live: true when the foreground
+/// executable is in the persisted hidden list. The hive is read per
+/// evaluation (foreground/focus events, not keystrokes) so a right-click
+/// menu flip or a settings-app edit applies without a restart.
+pub(crate) fn pill_hidden_for_foreground() -> bool {
+    let apps = crate::settings::load_touch_pill_hidden_apps();
+    if apps.is_empty() {
+        return false;
+    }
+    foreground_exe_name().is_some_and(|exe| pill_hidden_for_app(&apps, &exe))
 }
 
 struct PillState {
@@ -1254,6 +1347,13 @@ extern "system" fn pill_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
             let _ = PostMessageW(Some(hwnd), WM_APP_PILL_TOGGLE, WPARAM(0), LPARAM(0));
             LRESULT(0)
         },
+        WM_RBUTTONUP => unsafe {
+            // Same deferral for the per-app opt-out menu.
+            // SAFETY: Win32 message post to our own window; result ignored by design (a lost post loses one click).
+            let _ = PostMessageW(Some(hwnd), WM_APP_PILL_MENU, WPARAM(0), LPARAM(0));
+            LRESULT(0)
+        },
+        WM_APP_PILL_MENU => unsafe { show_pill_app_menu(hwnd) },
         WM_APP_PILL_TOGGLE => unsafe {
             let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
             if p != 0 {
@@ -1308,6 +1408,63 @@ extern "system" fn pill_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
         },
         // SAFETY: Win32 call with local in/out buffers and handles owned by this window/object; failures checked or explicitly ignored by design.
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+// SAFETY: same hwnd/GWLP_USERDATA contract as pill_wnd_proc; shows the per-app opt-out menu and applies the choice.
+unsafe fn show_pill_app_menu(hwnd: HWND) -> LRESULT {
+    // SAFETY: GWLP_USERDATA holds the PillState box set at window creation; a non-null read always dereferences a valid allocation.
+    unsafe {
+        let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+        if p == 0 {
+            return LRESULT(0);
+        }
+        let state = &*(p as *const PillState);
+        let Some(exe) = foreground_exe_name() else {
+            return LRESULT(0); // no app to attribute the choice to
+        };
+        let hidden = crate::settings::load_touch_pill_hidden_apps();
+        let is_hidden = pill_hidden_for_app(&hidden, &exe);
+        let label = if is_hidden {
+            format!("Show in {exe}")
+        } else {
+            format!("Hide in {exe}")
+        };
+        let Ok(menu) = CreatePopupMenu() else {
+            return LRESULT(0); // no menu this click; the next right-click retries
+        };
+        let label: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
+        let _ = AppendMenuW(
+            menu,
+            MENU_ITEM_FLAGS(0),
+            PILL_MENU_TOGGLE_APP,
+            PCWSTR(label.as_ptr()),
+        );
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        // Classic dismissal recipe (host tray menu): foreground the owner
+        // before TrackPopupMenu, post WM_NULL after, or the menu never
+        // closes on an outside click.
+        let _ = SetForegroundWindow(hwnd);
+        let chosen = TrackPopupMenu(
+            menu,
+            TRACK_POPUP_MENU_FLAGS(TPM_RETURNCMD.0 | TPM_RIGHTBUTTON.0 | TPM_NONOTIFY.0),
+            pt.x,
+            pt.y,
+            Some(0),
+            hwnd,
+            None,
+        );
+        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+        let _ = DestroyMenu(menu);
+        if chosen.0 as usize == PILL_MENU_TOGGLE_APP {
+            let now_hidden = !is_hidden;
+            if crate::settings::set_touch_pill_hidden_app(&exe, now_hidden) {
+                crate::alog!("pill: app opt-out hidden={}", now_hidden);
+                (&*state.svc).sync_mode_pill_visibility();
+            }
+        }
+        LRESULT(0)
     }
 }
 
@@ -2000,6 +2157,29 @@ mod tests {
             bottom: 50,
         };
         assert_eq!(place_pill_idle(tiny, 68, 22, WORK), (10, 12));
+    }
+
+    #[test]
+    fn exe_file_name_keeps_only_the_lowercased_file_name() {
+        assert_eq!(
+            exe_file_name(r"C:\Windows\System32\Notepad.EXE"),
+            "notepad.exe"
+        );
+        assert_eq!(exe_file_name("chrome.exe"), "chrome.exe");
+        assert_eq!(exe_file_name(""), "");
+    }
+
+    #[test]
+    fn pill_hides_only_for_opted_out_apps() {
+        // Per-app opt-out: the list holds lowercase exe file names; the
+        // foreground exe is matched case-insensitively. An unreadable exe
+        // (empty) never matches, so it never hides the pill.
+        let apps = vec!["notepad.exe".to_string()];
+        assert!(pill_hidden_for_app(&apps, "notepad.exe"));
+        assert!(pill_hidden_for_app(&apps, "Notepad.EXE"));
+        assert!(!pill_hidden_for_app(&apps, "chrome.exe"));
+        assert!(!pill_hidden_for_app(&[], "notepad.exe"));
+        assert!(!pill_hidden_for_app(&apps, ""));
     }
 
     // ---- #133 S1: pill visibility is thread-scoped -------------------------

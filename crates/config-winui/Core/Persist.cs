@@ -15,6 +15,7 @@ public static class Persist
 
     public const string KeyLatinPreedit = "LatinPreedit";
     public const string KeyTouchModePill = "TouchModePill";
+    public const string KeyTouchModePillHiddenApps = "TouchModePillHiddenApps";
     public const string KeyTouchKeyboardAware = "TouchKeyboardAware";
     public const string KeyModeSwitchVk = "ModeSwitchVk";
     public const string KeyModeSwitchMods = "ModeSwitchMods";
@@ -180,6 +181,50 @@ public static class Persist
         YesParse(get, KeyTouchModePill, true);
 
     public static bool SaveTouchModePill(bool on) => WriteString(KeyTouchModePill, Yes(on));
+
+    /// Per-app pill opt-out: the exe file names where the pill is hidden
+    /// (comma-separated REG_SZ, matched case-insensitively). Absent = none.
+    /// The DLL reads the same value (tsf/settings.rs).
+    public static List<string> LoadTouchModePillHiddenApps() =>
+        ParsePillHiddenApps(GetString(KeyTouchModePillHiddenApps));
+
+    /// Internal getter-based twin of tsf/settings.rs
+    /// pill_hidden_apps_from_raw (tested pure, never against the live hive).
+    internal static List<string> ParsePillHiddenApps(string? raw) =>
+        (raw ?? string.Empty)
+            .Split(',')
+            .Select(s => s.Trim().ToLowerInvariant())
+            .Where(s => s.Length > 0)
+            .ToList();
+
+    /// Replace the list; an empty list DELETES the value (absent = default).
+    public static bool SaveTouchModePillHiddenApps(IEnumerable<string> apps)
+    {
+        var list = apps
+            .Select(a => a.Trim().ToLowerInvariant())
+            .Where(a => a.Length > 0)
+            .Distinct()
+            .OrderBy(a => a, StringComparer.Ordinal)
+            .ToList();
+        using var key = Registry.CurrentUser.CreateSubKey(AppKey);
+        if (key is null) return false;
+        if (list.Count == 0)
+        {
+            key.DeleteValue(KeyTouchModePillHiddenApps, throwOnMissingValue: false);
+            return true;
+        }
+        key.SetValue(KeyTouchModePillHiddenApps, string.Join(",", list), RegistryValueKind.String);
+        return true;
+    }
+
+    /// Drop one app from the opt-out list (the language page's remove).
+    public static bool RemoveTouchModePillHiddenApp(string app)
+    {
+        var apps = LoadTouchModePillHiddenApps();
+        if (apps.RemoveAll(a => string.Equals(a, app, StringComparison.OrdinalIgnoreCase)) == 0)
+            return true; // already absent
+        return SaveTouchModePillHiddenApps(apps);
+    }
 
     /// #188: show the touch-keyboard state as a tray-menu checkmark.
     /// Default off; the host re-reads it every time the menu opens.

@@ -117,6 +117,64 @@ fn touch_pill_from_getter(get: impl Fn(&str) -> Option<String>) -> bool {
     }
 }
 
+/// Per-app pill opt-out (`TouchModePillHiddenApps` REG_SZ, comma-separated
+/// executable file names matched case-insensitively). Absent = no per-app
+/// opt-outs. The global `TouchModePill` still decides whether the pill exists
+/// at all; this list only hides it in the named apps. Mirrors
+/// `Core/Persist.cs::ParsePillHiddenApps`.
+pub const KEY_TOUCH_PILL_HIDDEN_APPS: &str = "TouchModePillHiddenApps";
+
+/// The persisted per-app opt-out list (lowercase exe names, order kept).
+pub fn load_touch_pill_hidden_apps() -> Vec<String> {
+    let key = CURRENT_USER.open(APP_KEY).ok();
+    pill_hidden_apps_from_raw(
+        key.as_ref()
+            .and_then(|k| k.get_string(KEY_TOUCH_PILL_HIDDEN_APPS).ok())
+            .as_deref(),
+    )
+}
+
+/// Pure decode of the REG_SZ list: comma-separated, trimmed, lowercased,
+/// empty entries dropped.
+fn pill_hidden_apps_from_raw(raw: Option<&str>) -> Vec<String> {
+    raw.unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// Add or remove one app in the per-app pill opt-out list. Returns false
+/// when the hive is not writable. Removing the last entry DELETES the value
+/// (absent key = the default: no opt-outs).
+pub fn set_touch_pill_hidden_app(app: &str, hidden: bool) -> bool {
+    let app = app.trim().to_lowercase();
+    if app.is_empty() {
+        return false;
+    }
+    let mut apps = load_touch_pill_hidden_apps();
+    let present = apps.iter().any(|a| a == &app);
+    if hidden == present {
+        return true; // already in the desired state
+    }
+    if hidden {
+        apps.push(app);
+    } else {
+        apps.retain(|a| a != &app);
+    }
+    apps.sort();
+    apps.dedup();
+    let Ok(key) = CURRENT_USER.create(APP_KEY) else {
+        return false;
+    };
+    if apps.is_empty() {
+        key.remove_value(KEY_TOUCH_PILL_HIDDEN_APPS).is_ok()
+    } else {
+        key.set_string(KEY_TOUCH_PILL_HIDDEN_APPS, apps.join(","))
+            .is_ok()
+    }
+}
+
 /// Pure mapping from a (name → REG_SZ string) getter to `EngineOptions`, with
 /// Avro's documented defaults baked in. Split out so the mapping is unit-
 /// testable without touching the real registry.
@@ -618,6 +676,45 @@ mod tests {
         assert!(!latin_preedit_from_getter(|_| None));
         assert!(!latin_preedit_from_getter(|_| Some("garbage".into())));
         assert!(latin_preedit_from_getter(|_| Some("yes".into())));
+    }
+
+    #[test]
+    fn pill_hidden_apps_parse_comma_list() {
+        // Per-app pill opt-out: a comma-separated REG_SZ of executable file
+        // names, matched case-insensitively. Absent/blank entries vanish.
+        assert!(pill_hidden_apps_from_raw(None).is_empty());
+        assert!(pill_hidden_apps_from_raw(Some("  , ")).is_empty());
+        assert_eq!(
+            pill_hidden_apps_from_raw(Some("Notepad.exe, chrome.EXE")),
+            vec!["notepad.exe".to_string(), "chrome.exe".to_string()]
+        );
+    }
+
+    #[test]
+    fn pill_hidden_app_round_trips_in_the_hive() {
+        // Real-hive round trip (the publish_mode_open precedent), with the
+        // user's own list saved and restored around it.
+        let before = CURRENT_USER
+            .open(APP_KEY)
+            .ok()
+            .and_then(|k| k.get_string(KEY_TOUCH_PILL_HIDDEN_APPS).ok());
+        let app = format!("avro-selftest-{}.exe", std::process::id());
+        assert!(set_touch_pill_hidden_app(&app, true));
+        assert!(load_touch_pill_hidden_apps().iter().any(|a| a == &app));
+        assert!(set_touch_pill_hidden_app(&app, true)); // idempotent
+        assert!(set_touch_pill_hidden_app(&app, false));
+        assert!(!load_touch_pill_hidden_apps().iter().any(|a| a == &app));
+        // Restore whatever the user had.
+        if let Ok(k) = CURRENT_USER.create(APP_KEY) {
+            match before {
+                Some(v) => {
+                    let _ = k.set_string(KEY_TOUCH_PILL_HIDDEN_APPS, v);
+                }
+                None => {
+                    let _ = k.remove_value(KEY_TOUCH_PILL_HIDDEN_APPS);
+                }
+            }
+        }
     }
 
     #[test]

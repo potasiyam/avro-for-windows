@@ -2109,13 +2109,17 @@ impl TextService_Impl {
         // SAFETY: pointerless Win32 thread/state query; nothing to violate.
         let self_tid = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
         let (fg_tid, fg_pid) = crate::candidate_window::foreground_owner();
+        // Per-app opt-out: the foreground rule still applies first, then the
+        // persisted hidden-app list can veto the show (the pill's right-click
+        // menu and the settings app write the same value).
         if crate::candidate_window::pill_visible(
             self_tid,
             std::process::id(),
             fg_tid,
             fg_pid,
             self.pill_editable_context.get(),
-        ) {
+        ) && !crate::candidate_window::pill_hidden_for_foreground()
+        {
             pill.show_near_foreground();
         } else {
             pill.hide();

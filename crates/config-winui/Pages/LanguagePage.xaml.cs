@@ -46,6 +46,10 @@ public sealed partial class LanguagePage : SettingsPage
         HotkeyTip.Subtitle = Strings.S("capture_prompt");
         PillCard.Header = Strings.S("pill_title");
         PillCard.Description = Strings.S("pill_sub");
+        PillAppsCard.Header = Strings.S("pill_apps_title");
+        PillAppsCard.Description = Strings.S("pill_apps_sub");
+        PillAppsEmpty.Text = Strings.S("pill_apps_empty");
+        RefreshPillApps();
         TkbCard.Header = Strings.S("tkb_title");
         TkbCard.Description = Strings.S("tkb_sub");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(TkbAwareToggle, Strings.S("tkb_title"));
@@ -188,6 +192,44 @@ public sealed partial class LanguagePage : SettingsPage
         }
         else
             App.Main?.Toast.ShowError(Strings.S("msg_setting_save_failed"));
+    }
+
+    /// The per-app opt-out list, rebuilt from the hive: one row per app with
+    /// a remove button. Apps are added from the pill's right-click menu in
+    /// the app itself.
+    void RefreshPillApps()
+    {
+        var apps = Persist.LoadTouchModePillHiddenApps();
+        PillAppsPanel.Children.Clear();
+        foreach (var app in apps)
+        {
+            var row = new Grid { ColumnSpacing = 8 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var name = new TextBlock { Text = app, VerticalAlignment = VerticalAlignment.Center };
+            var remove = new Button { Content = "\u2715", Tag = app };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(remove, Strings.S("pill_apps_remove"));
+            remove.Click += RemovePillApp_Click;
+            Grid.SetColumn(remove, 1);
+            row.Children.Add(name);
+            row.Children.Add(remove);
+            PillAppsPanel.Children.Add(row);
+        }
+        PillAppsEmpty.Visibility = apps.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    void RemovePillApp_Click(object sender, RoutedEventArgs e)
+    {
+        if (IsLoading) return;
+        if (sender is not Button { Tag: string app }) return;
+        if (!Persist.RemoveTouchModePillHiddenApp(app))
+        {
+            App.Main?.Toast.ShowError(Strings.S("msg_setting_save_failed"));
+            return;
+        }
+        RefreshPillApps();
+        Reload.BumpSettingsVersion();
+        App.Main?.Toast.ShowOk(Strings.S("msg_saved"));
     }
 
     // ---- touch-keyboard state (#188) ----------------------------------------------
