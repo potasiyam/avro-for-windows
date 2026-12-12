@@ -70,10 +70,12 @@ impl FstLm {
             if file.metadata().ok()?.len() == 0 {
                 return None;
             }
-            // SAFETY: memory-mapped read of our own immutable blob file. The
-            // FILE_SHARE_READ open above keeps writers/truncation/deletion out
-            // while the mapping is alive; a short-but-nonempty blob is
-            // validated by fst against the mapping length before any read.
+            // SAFETY: memory-mapped read of our own immutable blob file. On
+            // Windows the FILE_SHARE_READ open above keeps writers/truncation/
+            // deletion out while the mapping is alive (share_mode is a Windows-
+            // only guarantee, and the product ships Windows-only); a
+            // short-but-nonempty blob is validated by fst against the mapping
+            // length before any read.
             unsafe { memmap2::Mmap::map(&file) }.ok()
         }
         Some(Self {
