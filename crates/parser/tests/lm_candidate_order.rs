@@ -87,13 +87,14 @@ fn ekta_is_lm_ordered_with_row_zero_selected() {
 fn english_row_stays_last_even_when_the_lm_scores_it_highest() {
     require_real_db!();
     let (ekta, ekta_alt, ekta_half) = ekta_rows();
+    let english = "ekta".to_string();
     let mut e = engine(
         true,
         Some(TestLm::new(&[
             (&ekta, 79599),
             (&ekta_alt, 396),
             (&ekta_half, 0),
-            (&"ekta".to_string(), 999_999),
+            (&english, 999_999),
         ])),
     );
     let committed = typed(&mut e, "ekta");
@@ -118,17 +119,17 @@ fn ekta_classic_order_when_smartrank_is_off() {
         ekta.clone(),
         "ekta".to_string(),
     ];
-    for lm in [None, Some(TestLm::new(&[(&ekta, 79599)]))] {
-        let mut e = engine(false, lm);
-        let committed = typed(&mut e, "ekta");
-        assert_eq!(
-            e.last_candidates(),
-            classic.as_slice(),
-            "classic order must stay byte-identical"
-        );
-        assert_eq!(committed, ekta_alt, "classic DICT selection = w[0]");
-        assert_eq!(e.selected_index(), Some(1));
-    }
+    // lm=None is already covered by `ekta_classic_order_without_lm`; the
+    // arm that matters here is an attached LM being ignored when off.
+    let mut e = engine(false, Some(TestLm::new(&[(&ekta, 79599)])));
+    let committed = typed(&mut e, "ekta");
+    assert_eq!(
+        e.last_candidates(),
+        classic.as_slice(),
+        "classic order must stay byte-identical"
+    );
+    assert_eq!(committed, ekta_alt, "classic DICT selection = w[0]");
+    assert_eq!(e.selected_index(), Some(1));
 }
 
 /// SmartRank ON without an LM is the classic pipeline, byte-identical.

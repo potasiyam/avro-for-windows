@@ -605,9 +605,13 @@ impl Engine {
         // classic order and the classic precedence table stay
         // byte-identical. The phonetic_cache slot contract is untouched:
         // it stores raw exact matches, never this reranked view.
-        let lm_ordered = self.options.smart_rank && self.lm.is_some() && mid_len > 1;
-        if lm_ordered {
-            let lm = self.lm.as_ref().expect("checked above");
+        let lm = if self.options.smart_rank && mid_len > 1 {
+            self.lm.as_ref()
+        } else {
+            None
+        };
+        let lm_ordered = lm.is_some();
+        if let Some(lm) = lm {
             let prev = self.history.back().map(|s| s.as_str());
             // The raw-English row is always last (pushed just above).
             let english = list.pop().expect("the raw-English row is always present");
