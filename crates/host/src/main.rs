@@ -2170,8 +2170,8 @@ fn main() {
         // remaining 24 h + jitter / backoff interval from LastUpdateCheck).
         with_host(|h| h.schedule_update_timer());
 
-        // Initial badge sync: the icon starts as Bangla with an empty
-        // tooltip, so read the real mode once at boot.
+        // Initial badge sync: the icon is created as Bangla (tooltip set
+        // from the same assumption), so read the real mode once at boot.
         with_host(|h| {
             let observed = h.observed_bangla();
             h.reconcile_badge(None, observed);
