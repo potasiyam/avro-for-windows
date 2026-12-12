@@ -385,15 +385,20 @@ fn toggle_status_impl(judge_window: bool) -> SwitchStatus {
     } else {
         switch_back_status()
     };
+    // The achieved target, not the requested direction: switching back can
+    // land on a remembered BENGALI layout, where flipping the requested
+    // direction would misjudge a successful switch as ignored and re-post
+    // English. `switch_back_status` reports what it actually aimed at.
+    let mut want = status.target_bangla;
     if judge_window {
         for _ in 0..3 {
             std::thread::sleep(std::time::Duration::from_millis(120));
-            match (switching_to_bangla, crate::switch::foreground_is_bangla()) {
+            match (want, crate::switch::foreground_is_bangla()) {
                 (_, None) => break, // no foreground truth — accept the session answer
                 (true, Some(true)) | (false, Some(false)) => break,
                 (true, Some(false)) | (false, Some(true)) => {
                     crate::probe("toggle: propagation lag — re-activating");
-                    if switching_to_bangla {
+                    if want {
                         // Session already ours but window HKL still English —
                         // re-activation alone is a no-op; post the switch instead.
                         let _ = post_bangla_change();
@@ -402,11 +407,12 @@ fn toggle_status_impl(judge_window: bool) -> SwitchStatus {
                         // TSF-managed window — post every English HKL instead.
                         let _ = post_english_change();
                     }
-                    status = if switching_to_bangla {
+                    status = if want {
                         switch_to_bangla_l(crate::lang::Lang::En)
                     } else {
                         switch_back_status()
                     };
+                    want = status.target_bangla;
                 }
             }
         }
@@ -418,10 +424,10 @@ fn toggle_status_impl(judge_window: bool) -> SwitchStatus {
     } else {
         None
     };
-    if matches!(observed, Some(bangla) if bangla != switching_to_bangla) {
+    if matches!(observed, Some(bangla) if bangla != want) {
         crate::probe("toggle: switch did not take effect on this window");
     }
-    toggle_verdict(observed, switching_to_bangla, status)
+    toggle_verdict(observed, want, status)
 }
 
 /// Final toggle verdict: a readable foreground HKL that still disagrees with

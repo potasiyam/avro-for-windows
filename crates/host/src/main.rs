@@ -1115,7 +1115,8 @@ impl Host {
     ) -> bool {
         // Only the newest balloon is on screen: its click target replaces
         // the previous one's (NIN_BALLOONUSERCLICK carries no balloon id).
-        self.balloon_opens_release = opens_release;
+        // Set below only once the shell took it: a failed NIM_MODIFY leaves
+        // the older balloon on screen, and its click target must not change.
         if !self.tray_added {
             return false;
         }
@@ -1136,6 +1137,9 @@ impl Host {
         // The flag stays latched in `nid`; a later badge NIM_MODIFY would
         // re-show this balloon. Shell_NotifyIcon copied the data, so clear it.
         self.nid.uFlags &= !NIF_INFO;
+        if shown {
+            self.balloon_opens_release = opens_release;
+        }
         shown
     }
 
