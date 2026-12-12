@@ -1511,7 +1511,8 @@ unsafe fn show_pill_app_menu(hwnd: HWND) -> LRESULT {
         if p == 0 {
             return LRESULT(0);
         }
-        let state = &*(p as *const PillState);
+        // NOTE: no PillState reference is held across the modal loop below -
+        // re-entrant dispatches can free the box; the tail re-reads it.
         // Captured at WM_RBUTTONUP (see there): never re-query here, or a
         // foreground change between click and dispatch would target a
         // different app than the one the user right-clicked.
@@ -1558,12 +1559,27 @@ unsafe fn show_pill_app_menu(hwnd: HWND) -> LRESULT {
         // The modal loop is over: release the guard so the sync below (and
         // any probe it deferred) can run again.
         drop(guard);
-        if chosen.0 as usize == PILL_MENU_TOGGLE_APP
-            && crate::settings::set_touch_pill_hidden_app(&exe, true)
-        {
-            crate::alog!("pill: app opt-out hidden={}", true);
-            (&*state.svc).sync_mode_pill_visibility();
+        // TrackPopupMenu dispatches re-entrant work (a Deactivate can destroy
+        // the pill and free its box), so the pre-loop read is dead here:
+        // re-read the window's user data and null-check before using it.
+        let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+        if p == 0 {
+            return LRESULT(0);
         }
+        let state = &*(p as *const PillState);
+        if chosen.0 as usize == PILL_MENU_TOGGLE_APP {
+            // set_* returns true when the app was already listed - report
+            // whether this click actually changed the list, not a no-op.
+            let already = crate::settings::load_touch_pill_hidden_apps()
+                .iter()
+                .any(|a| a.eq_ignore_ascii_case(&exe));
+            if crate::settings::set_touch_pill_hidden_app(&exe, true) {
+                crate::alog!("pill: app opt-out hidden=true changed={}", !already);
+            }
+        }
+        // Re-sync on EVERY exit path: the menu deferred foreground/probe
+        // events while it was open, and a plain dismissal must apply them.
+        (&*state.svc).sync_mode_pill_visibility();
         LRESULT(0)
     }
 }
