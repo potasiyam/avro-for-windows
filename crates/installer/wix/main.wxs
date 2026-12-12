@@ -144,8 +144,8 @@
          install), the host logs "AvroKeyboardConfig.exe not found". -->
     <Component Id="HostExe" Directory="INSTALLFOLDER" Guid="*">
       <File Id="HostExeFile" Source="$(var.BinDir)/AvroKeyboardHost.exe" KeyPath="yes">
-        <Shortcut Id="StartMenuShortcut" Name="Avro Keyboard for Windows" Description="Avro Keyboard for Windows (system tray)" Directory="ProgramMenuFolder" Advertise="yes" WorkingDirectory="INSTALLFOLDER"/>
-        <Shortcut Id="DesktopShortcut" Name="Avro Keyboard for Windows" Description="Avro Keyboard for Windows (system tray)" Directory="DesktopFolder" Advertise="yes" WorkingDirectory="INSTALLFOLDER"/>
+        <Shortcut Id="StartMenuShortcut" Name="Avro Keyboard for Windows" Description="Avro Keyboard for Windows (system tray)" Directory="ProgramMenuFolder" Advertise="yes" Icon="AvroKeyboard.ico" WorkingDirectory="INSTALLFOLDER"/>
+        <Shortcut Id="DesktopShortcut" Name="Avro Keyboard for Windows" Description="Avro Keyboard for Windows (system tray)" Directory="DesktopFolder" Advertise="yes" Icon="AvroKeyboard.ico" WorkingDirectory="INSTALLFOLDER"/>
       </File>
     </Component>
 
