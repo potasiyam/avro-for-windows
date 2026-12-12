@@ -864,8 +864,8 @@ pub struct ToggleOutcome {
     pub observed: Option<bool>,
     /// The window the switch targeted (last text window), if any.
     pub target: Option<isize>,
-    /// Human-readable status line.
-    pub status: String,
+    /// Honest polarity + status text (the tray's balloon/report source).
+    pub status: SwitchStatus,
 }
 
 /// HKL langid of one window's thread (the thread that owns its input).
@@ -932,26 +932,34 @@ pub fn toggle(
     let mut status = if switching_to_bangla {
         switch_to_bangla_at(target_hwnd, flags)
     } else {
-        switch_back(target_hwnd, flags)
+        switch_back_status(target_hwnd, flags)
     };
+    // The achieved target, not the requested direction: switching back can
+    // land on a remembered BENGALI layout, where flipping the requested
+    // direction would misjudge a successful switch as ignored and re-post
+    // English. `switch_back_status` reports what it actually aimed at.
+    let mut want = status.target_bangla;
     for attempt in 1..=3 {
         std::thread::sleep(std::time::Duration::from_millis(120));
-        match (switching_to_bangla, judged()) {
-            (_, None) => break, // no truth yet — accept the session answer
-            (want, Some(got)) if want == got => break,
+        match (want, judged()) {
+            (_, None) => break, // no truth yet - accept the session answer
+            (w, Some(got)) if w == got => break,
             (_, Some(got)) => {
                 crate::probe(&format!(
                     "toggle: retry {attempt} - wanted {} combined-observed {}; re-posting",
-                    if switching_to_bangla { "BN" } else { "EN" },
+                    if want { "BN" } else { "EN" },
                     if got { "BN" } else { "EN" }
                 ));
-                if switching_to_bangla {
+                if want {
                     // switch_to_bangla_at posts the Bangla HKL itself.
                     status = switch_to_bangla_at(target_hwnd, flags);
                 } else {
+                    // Symmetric escalation: re-activation alone cannot move a
+                    // TSF-managed window - post every English HKL instead.
                     let _ = post_english_change(target_hwnd);
-                    status = switch_back(target_hwnd, flags);
+                    status = switch_back_status(target_hwnd, flags);
                 }
+                want = status.target_bangla;
             }
         }
     }
@@ -962,18 +970,15 @@ pub fn toggle(
     // Honest status: a TSF-managed window can swallow the switch. The
     // direction is NOT flipped on failure (that would display an
     // unachieved state); the failure is reported instead.
-    let status = match observed {
-        Some(got) if got != switching_to_bangla => {
-            crate::probe(&format!(
-                "toggle: NOT achieved - wanted {} combined-observed {} last_achieved={:?}",
-                if switching_to_bangla { "BN" } else { "EN" },
-                if got { "BN" } else { "EN" },
-                last_achieved()
-            ));
-            "Switch did not take effect on the target window (use Win+Space there)".to_string()
-        }
-        _ => status,
-    };
+    if matches!(observed, Some(got) if got != want) {
+        crate::probe(&format!(
+            "toggle: NOT achieved - wanted {} combined-observed {} last_achieved={:?}",
+            if want { "BN" } else { "EN" },
+            observed.map(|g| if g { "BN" } else { "EN" }).unwrap_or("?"),
+            last_achieved()
+        ));
+    }
+    let status = toggle_verdict(observed, want, status);
     ToggleOutcome {
         requested_bangla: switching_to_bangla,
         observed,
@@ -982,10 +987,45 @@ pub fn toggle(
     }
 }
 
-/// Toggle-out: restore the input remembered on the way in. Falls back to an
-/// English-family layout when nothing is remembered or the remembered input
-/// no longer activates (e.g. it was removed since).
-fn switch_back(target: Option<HWND>, flags: u32) -> String {
+/// [`toggle`] with the explicit outcome polarity the tray needs: `ok` is
+/// false whenever the switch did not actually take (activation error, or
+/// the window kept its own input), so a silent failure can be reported
+/// instead of leaving the tray dead.
+pub fn toggle_status() -> SwitchStatus {
+    toggle(None, None, || None).status
+}
+
+/// [`toggle_status`] for a session-level switch (tray click / tray menu):
+/// the foreground is the shell or the host's own hidden message window, not
+/// the window the user will type in. The target selection already treats
+/// the shell as non-truth (`input_state`), so this shares the same path.
+pub fn toggle_status_session() -> SwitchStatus {
+    toggle(None, None, || None).status
+}
+
+/// Final toggle verdict: a readable input that still disagrees with the
+/// target means the window swallowed the switch, even when the session
+/// activation reported success. Pure (the HKL read is the caller's).
+fn toggle_verdict(
+    observed: Option<bool>,
+    target_bangla: bool,
+    status: SwitchStatus,
+) -> SwitchStatus {
+    match observed {
+        Some(bangla) if bangla != target_bangla => SwitchStatus {
+            text: "Switch sent, but this window ignored it".to_string(),
+            ok: false,
+            failure: Some(SwitchFailure::Foreground),
+            target_bangla,
+        },
+        _ => status,
+    }
+}
+
+/// Toggle-out with polarity: restore the input remembered on the way in.
+/// Falls back to an English-family layout when nothing is remembered or the
+/// remembered input no longer activates (e.g. it was removed since).
+fn switch_back_status(target: Option<HWND>, flags: u32) -> SwitchStatus {
     let remembered = *REMEMBERED.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(r) = remembered {
         let p = r.restore();
@@ -1013,7 +1053,9 @@ fn switch_back(target: Option<HWND>, flags: u32) -> String {
             Ok(()) => {
                 let s = format!("Switched back to {}", describe_profile(&p));
                 crate::probe(&format!("switch_back: {s}"));
-                return s;
+                // Badge semantics: Bangla = Bengali langid (the remembered
+                // input may itself be a Bengali layout, not Avro).
+                return switched(s, true, (p.langid & 0xFF) == 0x45);
             }
             Err(e) => crate::probe(&format!(
                 "switch_back: remembered input failed ({e}); falling back to English"
@@ -1029,12 +1071,11 @@ fn switch_back(target: Option<HWND>, flags: u32) -> String {
 /// an unknown "previous" beats restoring a stale one. Returns a GUI status
 /// line.
 pub fn switch_to_bangla() -> String {
-    switch_to_bangla_at(None, TF_IPPMF_FORSESSION)
+    switch_to_bangla_at(None, TF_IPPMF_FORSESSION).text
 }
 
 /// `switch_to_bangla` with an explicit scope and switch target.
-fn switch_to_bangla_at(target: Option<HWND>, flags: u32) -> String {
-    let _ = target; // Bangla activation is a TIP profile, not a posted HKL.
+fn switch_to_bangla_at(target: Option<HWND>, flags: u32) -> SwitchStatus {
     match active_profile() {
         Some(p) if !is_avro(&p) => {
             *REMEMBERED.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -1043,33 +1084,45 @@ fn switch_to_bangla_at(target: Option<HWND>, flags: u32) -> String {
         Some(_) => {} // already Avro — keep the existing memory
         None => *REMEMBERED.lock().unwrap_or_else(|e| e.into_inner()) = None,
     }
-    let status = match activate_bangla_flags(flags) {
-        Ok(()) => "Now using Avro Bangla".into(),
-        Err(e) => format!("Switch failed. {e}"),
+    let (text, ok) = match activate_bangla_flags(flags) {
+        Ok(()) => ("Now using Avro Bangla".to_string(), true),
+        Err(e) => (format!("Switch failed. {e}"), false),
     };
     // Activation is the SESSION half. The target window's thread is reached
     // only by the posted message (ActivateProfile cannot cross threads), so
     // post the Bangla HKL there too even when activation failed: the window
     // may still accept the layout.
     let posted = post_bangla_change(target);
-    crate::probe(&format!("switch_to_bangla: {status} (posted={posted})"));
-    status
+    crate::probe(&format!("switch_to_bangla: {text} (posted={posted})"));
+    switched(text, ok, true)
 }
 
 /// Activate an English keyboard layout directly. Returns a status line for
 /// the GUI.
 pub fn switch_to_english() -> String {
-    switch_to_english_at(None, TF_IPPMF_FORSESSION)
+    switch_to_english_at(None, TF_IPPMF_FORSESSION).text
 }
 
 /// `switch_to_english` with an explicit scope and switch target.
-fn switch_to_english_at(target: Option<HWND>, flags: u32) -> String {
-    let status = match activate_english_at(target, flags) {
-        Ok(()) => "Now using English".into(),
-        Err(e) => format!("Switch failed. {e}"),
+fn switch_to_english_at(target: Option<HWND>, flags: u32) -> SwitchStatus {
+    let (text, ok) = match activate_english_at(target, flags) {
+        Ok(()) => ("Now using English".to_string(), true),
+        Err(e) => (format!("Switch failed. {e}"), false),
     };
-    crate::probe(&format!("switch_to_english: {status}"));
-    status
+    crate::probe(&format!("switch_to_english: {text}"));
+    switched(text, ok, false)
+}
+
+/// Why a switch attempt did not report success.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwitchFailure {
+    /// The activation call itself failed: nothing was switched.
+    Activate,
+    /// The call succeeded but the foreground HKL kept its own input. This is
+    /// evidence, not proof: the foreground may be a shell surface whose HKL
+    /// does not follow a FORSESSION switch (the host re-judges it against
+    /// the badge truth).
+    Foreground,
 }
 
 /// Language-aware switch outcome: status text in the requested UI language
@@ -1078,7 +1131,25 @@ fn switch_to_english_at(target: Option<HWND>, flags: u32) -> String {
 #[derive(Clone, Debug)]
 pub struct SwitchStatus {
     pub text: String,
+    /// The switch call succeeded AND no foreground evidence contradicted it.
+    /// `failure` says why when false.
     pub ok: bool,
+    /// `None` when `ok`; otherwise what made the attempt fail.
+    pub failure: Option<SwitchFailure>,
+    /// The Avro mode this attempt aimed at (badge semantics: Bangla =
+    /// true). Callers that only see a shell HKL can show this instead of a
+    /// stale foreground reading after a successful switch.
+    pub target_bangla: bool,
+}
+
+/// `SwitchStatus` for one activation result.
+fn switched(text: String, ok: bool, target_bangla: bool) -> SwitchStatus {
+    SwitchStatus {
+        text,
+        ok,
+        failure: (!ok).then_some(SwitchFailure::Activate),
+        target_bangla,
+    }
 }
 
 /// `switch_to_bangla` with UI-language text.
@@ -1108,7 +1179,7 @@ pub fn switch_to_bangla_l(lang: crate::lang::Lang) -> SwitchStatus {
         ),
     };
     crate::probe(&format!("switch_to_bangla: {text}"));
-    SwitchStatus { text, ok }
+    switched(text, ok, true)
 }
 
 /// `switch_to_english` with UI-language text.
@@ -1130,7 +1201,7 @@ pub fn switch_to_english_l(lang: crate::lang::Lang) -> SwitchStatus {
         ),
     };
     crate::probe(&format!("switch_to_english: {text}"));
-    SwitchStatus { text, ok }
+    switched(text, ok, false)
 }
 
 /// Human-readable label of the currently active keyboard input, for the
@@ -1281,6 +1352,22 @@ mod tests {
             0x0845,
             true,
         )));
+    }
+
+    #[test]
+    fn toggle_verdict_flags_a_swallowed_switch() {
+        let ok = switched("Now using English".into(), true, false);
+        // No foreground truth, or the foreground already matches the target:
+        // the session answer stands.
+        assert!(toggle_verdict(None, false, ok.clone()).ok);
+        assert!(toggle_verdict(Some(false), false, ok.clone()).ok);
+        // A readable foreground still on the OLD input: the window swallowed
+        // the switch, so the outcome is a failure even though activation said ok.
+        let v = toggle_verdict(Some(true), false, ok);
+        assert!(!v.ok);
+        assert_eq!(v.failure, Some(SwitchFailure::Foreground));
+        assert!(!v.target_bangla);
+        assert_eq!(v.text, "Switch sent, but this window ignored it");
     }
 
     #[test]

@@ -20,7 +20,7 @@
 //! Needs the real DB (loud skip otherwise) — the shipped dictionary rows are
 //! what the assertions are about.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use avro_keyboard_parser::bangla::{
     B_BH, B_DD, B_E, B_G, B_HASANTA, B_I, B_J, B_K, B_L, B_M, B_R, B_S, B_T,
@@ -30,27 +30,8 @@ use avro_keyboard_parser::phonetic_search::{
 };
 use avro_keyboard_parser::{Autocorrect, Engine, EngineOptions, PhoneticMode, WordDb};
 
-fn repo_data(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../data/{name}"))
-}
-
-fn real_db_available() -> bool {
-    matches!(std::fs::metadata(repo_data("Database.db3")), Ok(m) if m.len() > 0)
-}
-
-/// Loud skip guard (a silent pass on the placeholder DB would hide a wrong
-/// expectation).
-macro_rules! require_real_db {
-    () => {
-        if !real_db_available() {
-            eprintln!(
-                "SKIP: data/Database.db3 is missing/0-byte on this clone; \
-                 the a-route test needs the real DB"
-            );
-            return;
-        }
-    };
-}
+#[macro_use]
+mod common;
 
 fn engine() -> Engine {
     let mut e = Engine::new(EngineOptions {
@@ -59,8 +40,8 @@ fn engine() -> Engine {
         smart_rank: false,
         ..Default::default()
     });
-    e.attach_db(WordDb::open(&repo_data("Database.db3")).expect("open Database.db3"));
-    e.with_autocorrect(Autocorrect::load(&repo_data("autodict.dct")));
+    e.attach_db(WordDb::open(&common::db_path()).expect("open Database.db3"));
+    e.with_autocorrect(Autocorrect::load(&common::repo_data("autodict.dct")));
     e
 }
 
@@ -160,7 +141,7 @@ fn the_filter_only_ever_removes_rows_carrying_a_standalone_e() {
     // The input list carries the LIVE witnesses (the filter must actually
     // drop a row there — without them this invariant is vacuous) plus the
     // classic battery words (where the filter must drop nothing).
-    let db = WordDb::open(&repo_data("Database.db3")).expect("open Database.db3");
+    let db = WordDb::open(&common::db_path()).expect("open Database.db3");
     let mut inputs: Vec<&str> = witnesses().iter().map(|(a, _, _)| *a).collect();
     inputs.extend([
         "abong", "valo", "bhalo", "voel", "bhoel", "ami", "korrmo", "bhai", "bangla", "dhaka",
@@ -200,7 +181,7 @@ fn the_filter_only_ever_removes_rows_carrying_a_standalone_e() {
 #[ignore = "comparison harness: run with --ignored --nocapture on the dev box"]
 fn compare_old_and_new_candidate_lists() {
     require_real_db!();
-    let db = WordDb::open(&repo_data("Database.db3")).expect("open Database.db3");
+    let db = WordDb::open(&common::db_path()).expect("open Database.db3");
     // The verified classic report = the old solution's ground truth.
     let fixture =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/classic_report_56_57.txt");

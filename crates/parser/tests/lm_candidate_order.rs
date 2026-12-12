@@ -5,65 +5,24 @@
 //! Real-DB facts (committed Database.db3): `ekta` classic list is
 //! [এক্টা, একতা, একটা, ekta] (issue #25 shows the same four rows in a
 //! different tie order) with the default selection on row 1 though the LM
-//! has never seen row 0. Verified unigrams: একটা=79599, একতা=396, এক্টা=0.
+//! has never seen row 0. Verified unigrams, measured from the real data/lm
+//! pack (lm-pack-v1): একটা=79599, একতা=396, এক্টা=0 — the TestLm scores in
+//! these tests reproduce them.
 //!
-//! Needs the real DB (loud skip otherwise); the LM is a local test model so
-//! no LM pack is required.
-
-use std::path::{Path, PathBuf};
+//! Needs the real DB (loud skip otherwise). The order tests use the shared
+//! deterministic TestLm (`tests/common`) so no LM pack is required; the
+//! real-LM variant skips loudly without data/lm (`common::require_real_lm!`).
 
 use avro_keyboard_parser::bangla::{
-    B_AA, B_AAKAR, B_B, B_E, B_HASANTA, B_I, B_IIKAR, B_IKAR, B_K, B_M, B_T, B_TT, B_UKAR,
+    B_AA, B_AAKAR, B_B, B_E, B_HASANTA, B_I, B_IIKAR, B_IKAR, B_K, B_M, B_S, B_SH, B_T, B_TT,
+    B_UKAR,
 };
-use avro_keyboard_parser::{
-    Autocorrect, Engine, EngineOptions, LanguageModel, PhoneticMode, WordDb,
-};
+use avro_keyboard_parser::{Autocorrect, Engine, EngineOptions, PhoneticMode, WordDb};
 
-fn repo_data(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../data/{name}"))
-}
+#[macro_use]
+mod common;
 
-fn real_db_available() -> bool {
-    matches!(std::fs::metadata(repo_data("Database.db3")), Ok(m) if m.len() > 0)
-}
-
-/// Loud skip guard (a silent pass on the placeholder DB would hide a wrong
-/// expectation).
-macro_rules! require_real_db {
-    () => {
-        if !real_db_available() {
-            eprintln!(
-                "SKIP: data/Database.db3 is missing/0-byte on this clone; \
-                 the #25 candidate-order test needs the real DB"
-            );
-            return;
-        }
-    };
-}
-
-struct TestLm {
-    uni: Vec<(String, u32)>,
-}
-
-impl TestLm {
-    fn new(uni: &[(&String, u32)]) -> Self {
-        Self {
-            uni: uni.iter().map(|(k, v)| ((*k).clone(), *v)).collect(),
-        }
-    }
-}
-
-impl LanguageModel for TestLm {
-    fn unigram(&self, w: &str) -> u32 {
-        self.uni.iter().find(|(k, _)| k == w).map_or(0, |(_, v)| *v)
-    }
-    fn bigram(&self, _p: &str, _w: &str) -> u32 {
-        0
-    }
-    fn successors(&self, _c: &[&str], _k: usize) -> Vec<String> {
-        Vec::new()
-    }
-}
+use common::TestLm;
 
 fn engine(smart_rank: bool, lm: Option<TestLm>) -> Engine {
     let mut e = Engine::new(EngineOptions {
@@ -71,8 +30,8 @@ fn engine(smart_rank: bool, lm: Option<TestLm>) -> Engine {
         smart_rank,
         ..Default::default()
     });
-    e.attach_db(WordDb::open(&repo_data("Database.db3")).expect("open Database.db3"));
-    e.with_autocorrect(Autocorrect::load(&repo_data("autodict.dct")));
+    e.attach_db(WordDb::open(&common::db_path()).expect("open Database.db3"));
+    e.with_autocorrect(Autocorrect::load(&common::repo_data("autodict.dct")));
     if let Some(lm) = lm {
         e.attach_lm(std::sync::Arc::new(lm));
     }
@@ -243,4 +202,55 @@ fn lm_ties_keep_classic_relative_order() {
         "stable sort: ties keep classic order"
     );
     assert_eq!(e.selected_index(), Some(0), "LM mode still selects row 0");
+}
+
+/// The same `ekta` order with the REAL LM: the TestLm scores above are this
+/// pack's measured unigrams (lm-pack-v1), so the shipped model must agree on
+/// the invariants. The exact unigram counts are a moving target across pack
+/// updates, so only row 0, the trailing English row, and the selection are
+/// asserted.
+#[test]
+fn ekta_is_lm_ordered_with_the_real_lm() {
+    require_real_db!();
+    let lm = require_real_lm!();
+    let (ekta, _ekta_alt, _ekta_half) = ekta_rows();
+    let mut e = Engine::new(EngineOptions {
+        phonetic_mode: PhoneticMode::Dict,
+        smart_rank: true,
+        ..Default::default()
+    });
+    e.attach_db(WordDb::open(&common::db_path()).expect("open Database.db3"));
+    e.with_autocorrect(Autocorrect::load(&common::repo_data("autodict.dct")));
+    e.attach_lm(std::sync::Arc::new(lm));
+
+    let committed = typed(&mut e, "ekta");
+    let list = e.last_candidates();
+    assert_eq!(list[0], ekta, "the shipped LM ranks ekta first");
+    assert_eq!(
+        list.last(),
+        Some(&"ekta".to_string()),
+        "the raw English row stays last"
+    );
+    assert_eq!(committed, ekta, "row 0 is the default selection");
+    assert_eq!(e.selected_index(), Some(0));
+}
+
+/// Single letter: `mid_len == 1` keeps classic `SelectFirstItem = T1` even
+/// when the LM ranks a dictionary row higher (the `mid_len > 1` carve-out).
+#[test]
+fn single_letter_keeps_classic_t1_selection_with_lm() {
+    require_real_db!();
+    let t1 = B_S.to_string(); // স
+    let sh = B_SH.to_string(); // শ
+                               // Deliberately huge: no real unigram can outrank it, so if the
+                               // `mid_len == 1` carve-out ever stops applying, শ wins visibly.
+    let mut e = engine(true, Some(TestLm::new(&[(&sh, 999_999)])));
+    let committed = typed(&mut e, "s");
+    assert_eq!(committed, t1, "mid_len == 1 keeps SelectFirstItem = T1");
+    assert_eq!(e.selected_index(), Some(0));
+    assert_eq!(
+        e.last_candidates()[0],
+        t1,
+        "the single-letter list is not reranked"
+    );
 }

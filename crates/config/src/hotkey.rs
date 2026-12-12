@@ -197,8 +197,8 @@ fn worker(vk: u32, mods: u32, rx: Receiver<HotkeyCmd>, status: Sender<HotkeyStat
                 }
                 armed = false;
                 let result = crate::switch::toggle(None, None, || None);
-                crate::probe(&format!("hotkey: {}", result.status));
-                let _ = status.send(HotkeyStatus::Switched(result.status));
+                crate::probe(&format!("hotkey: {}", result.status.text));
+                let _ = status.send(HotkeyStatus::Switched(result.status.text));
             }
         }
 

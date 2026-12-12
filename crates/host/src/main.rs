@@ -41,8 +41,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{
     ShellExecuteExW, ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP,
-    NIM_ADD, NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK, NOTIFYICONDATAW,
-    SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    NIIF_ERROR, NIIF_NONE, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK, NOTIFYICONDATAW,
+    NOTIFY_ICON_INFOTIP_FLAGS, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, ChangeWindowMessageFilterEx, CreateIconIndirect, CreatePopupMenu, CreateWindowExW,
@@ -167,6 +167,19 @@ fn click_debounce_ms() -> i64 {
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Copy `text` into a fixed wide buffer (szTip/szInfo style): NUL-terminated,
+/// capped at the buffer's capacity, and never cut between a surrogate pair.
+fn set_wide(buf: &mut [u16], text: &str) {
+    let units = wide(text);
+    let content = units.len() - 1;
+    let mut n = content.min(buf.len() - 1);
+    if n > 0 && n < content && (0xD800..0xDC00).contains(&units[n - 1]) {
+        n -= 1;
+    }
+    buf[..n].copy_from_slice(&units[..n]);
+    buf[n] = 0;
 }
 
 /// The installed TIP DLL: the registered path is ground truth, the sibling
@@ -632,6 +645,13 @@ struct Host {
     /// CURRENT Bangla stretch (reset on every English leg so the next
     /// Bangla entry re-syncs — steady state stays churn-free).
     tabtip_synced_for_bangla: bool,
+    /// WO2.1/B failure-episode latch: a failed mode switch balloons ONCE;
+    /// the next successful switch re-arms it (no spam on every click).
+    switch_failure_ballooned: bool,
+    /// Click target of the balloon currently on screen: NIN_BALLOONUSERCLICK
+    /// carries no balloon id, so only the update balloon may open the
+    /// release page (a click on the switch-failure balloon does nothing).
+    balloon_opens_release: bool,
 }
 
 /// The badge truth for one foreground reading — pure, unit-testable. The
@@ -676,6 +696,188 @@ impl<'a> SwitchGuard<'a> {
 impl Drop for SwitchGuard<'_> {
     fn drop(&mut self) {
         *self.0 = self.0.saturating_sub(1);
+    }
+}
+
+/// Tray tooltip: current mode + the action a left click performs. Pure so
+/// both modes (and the 127-UTF-16-unit szTip budget) are unit-tested.
+fn tray_tooltip(is_bangla: bool) -> String {
+    if is_bangla {
+        "BN - Avro Keyboard, click to switch to English".to_string()
+    } else {
+        "EN - Avro Keyboard, click to switch to Bangla".to_string()
+    }
+}
+
+/// The configured mode-switch combo as the settings UI spells it
+/// (Ctrl/Alt/Shift/Win order + key; mirrors config-winui HotkeyFormat).
+/// Falls back to a generic label when the persisted pair is unparsable.
+fn shortcut_label(vk_hex: &str, mods_dec: &str) -> String {
+    let Some(vk) = parse_vk(vk_hex) else {
+        return "the Avro shortcut".to_string();
+    };
+    // TF_MOD_*/MOD_* share values: Alt=1, Ctrl=2, Shift=4, Win=8. A corrupt
+    // mods value must not degrade to a bare key name (the host never
+    // registered that combo), so fall back to the generic label too.
+    let Some(mods) = parse_mods(mods_dec) else {
+        return "the Avro shortcut".to_string();
+    };
+    let mut parts: Vec<String> = Vec::new();
+    if mods & 2 != 0 {
+        parts.push("Ctrl".into());
+    }
+    if mods & 1 != 0 {
+        parts.push("Alt".into());
+    }
+    if mods & 4 != 0 {
+        parts.push("Shift".into());
+    }
+    if mods & 8 != 0 {
+        parts.push("Win".into());
+    }
+    parts.push(match vk {
+        0x70..=0x87 => format!("F{}", vk - 0x70 + 1),
+        0x30..=0x39 | 0x41..=0x5A => char::from(vk as u8).to_string(),
+        other => format!("0x{other:X}"),
+    });
+    parts.join("+")
+}
+
+/// Balloon text for a failed switch: names the USER'S configured shortcut
+/// (never a hardcoded combo, and never Win+Space while our host runs).
+fn switch_failure_message(shortcut: &str) -> String {
+    format!(
+        "Avro couldn't switch the input language in this window. Click inside the text field and press {shortcut}, or pick the language from the tray menu."
+    )
+}
+
+/// One balloon per failure episode: true when the caller should show it.
+/// A success re-arms the latch, so a stuck user gets one balloon per
+/// episode instead of one per click.
+fn should_balloon_switch_failure(latched: &mut bool, ok: bool) -> bool {
+    if ok {
+        *latched = false;
+        return false;
+    }
+    if *latched {
+        return false;
+    }
+    *latched = true;
+    true
+}
+
+/// Which mode the tray should show after an attempt: the attempted target
+/// when the switch reported success (the shell HKL does not follow it; the
+/// next foreground wake corrects any lie), else the badge truth.
+fn badge_after_switch(ok: bool, target_bangla: bool, after: Option<bool>) -> Option<bool> {
+    if ok {
+        Some(target_bangla)
+    } else {
+        after
+    }
+}
+
+#[cfg(test)]
+mod tray_feedback_tests {
+    use super::*;
+
+    #[test]
+    fn tooltip_names_the_mode_and_the_next_action() {
+        assert_eq!(
+            tray_tooltip(true),
+            "BN - Avro Keyboard, click to switch to English"
+        );
+        assert_eq!(
+            tray_tooltip(false),
+            "EN - Avro Keyboard, click to switch to Bangla"
+        );
+        // szTip budget: <= 127 UTF-16 units INCLUDING the NUL terminator,
+        // so the text itself stays under 127.
+        for is_bangla in [true, false] {
+            assert!(tray_tooltip(is_bangla).encode_utf16().count() < 127);
+        }
+    }
+
+    #[test]
+    fn shortcut_label_mirrors_the_settings_ui() {
+        assert_eq!(shortcut_label("0x7B", "2"), "Ctrl+F12");
+        assert_eq!(shortcut_label("0x70", "0"), "F1");
+        assert_eq!(shortcut_label("0x30", "8"), "Win+0");
+        assert_eq!(shortcut_label("0x41", "4"), "Shift+A");
+        // Unparsable VK: a generic label, never a dangling modifier.
+        assert_eq!(shortcut_label("nonsense", "2"), "the Avro shortcut");
+        // Unparsable mods: generic too (the host never registered a bare key).
+        assert_eq!(shortcut_label("0x7B", "nonsense"), "the Avro shortcut");
+    }
+
+    #[test]
+    fn shortcut_label_matches_hotkey_format_test_vectors() {
+        // Vectors mirrored from config-winui Tests/PresetsHotkeyTests.cs
+        // (HotkeyFormatTests): drift on either formatter fails one side.
+        assert_eq!(shortcut_label("0x7B", "2"), "Ctrl+F12");
+        assert_eq!(shortcut_label("0x30", "15"), "Ctrl+Alt+Shift+Win+0");
+        assert_eq!(shortcut_label("0x70", "0"), "F1");
+    }
+
+    #[test]
+    fn badge_after_switch_prefers_the_attempted_mode_on_success() {
+        // Success: the shell HKL may still read the old mode; show the target.
+        assert_eq!(badge_after_switch(true, true, Some(false)), Some(true));
+        assert_eq!(badge_after_switch(true, false, None), Some(false));
+        // Failure: keep whatever truth the badge has (nothing when unreadable).
+        assert_eq!(badge_after_switch(false, true, Some(false)), Some(false));
+        assert_eq!(badge_after_switch(false, true, None), None);
+    }
+
+    #[test]
+    fn set_wide_caps_without_splitting_a_surrogate_pair() {
+        let mut buf = [0u16; 128];
+        set_wide(&mut buf, "BN");
+        assert_eq!(&buf[..3], &[u16::from(b'B'), u16::from(b'N'), 0]);
+
+        // 200 UTF-16 units of an astral char: capped at 127, backed off to 126
+        // so the last unit is a complete pair, never a dangling high surrogate.
+        set_wide(&mut buf, &"\u{1F600}".repeat(100));
+        assert_eq!(buf[126], 0);
+        assert!(!(0xD800..0xDC00).contains(&buf[125]));
+
+        // Plain ASCII fills the 127-unit budget exactly (NUL at 127).
+        set_wide(&mut buf, &"a".repeat(200));
+        assert_eq!(buf[126], u16::from(b'a'));
+        assert_eq!(buf[127], 0);
+    }
+
+    #[test]
+    fn failure_message_interpolates_the_configured_shortcut() {
+        assert_eq!(
+            switch_failure_message(&shortcut_label("0x7B", "2")),
+            "Avro couldn't switch the input language in this window. Click inside the text field and press Ctrl+F12, or pick the language from the tray menu."
+        );
+        assert_eq!(
+            switch_failure_message(&shortcut_label("0x4B", "7")),
+            "Avro couldn't switch the input language in this window. Click inside the text field and press Ctrl+Alt+Shift+K, or pick the language from the tray menu."
+        );
+    }
+
+    #[test]
+    fn failure_latch_balloons_once_per_episode_and_success_rearms() {
+        let mut latched = false;
+        assert!(
+            should_balloon_switch_failure(&mut latched, false),
+            "first failure balloons"
+        );
+        assert!(
+            !should_balloon_switch_failure(&mut latched, false),
+            "second failure is latched"
+        );
+        assert!(
+            !should_balloon_switch_failure(&mut latched, true),
+            "a success never balloons"
+        );
+        assert!(
+            should_balloon_switch_failure(&mut latched, false),
+            "a new episode after a success balloons again"
+        );
     }
 }
 
@@ -740,16 +942,8 @@ impl Host {
             }
             self.nid.hIcon = icon;
             self.last_badge = Some(key);
-            // Tooltip leads with the short state token so the language is
-            // readable at a glance in the hover popup.
-            let tip = wide(if is_bangla {
-                "BN — Avro Keyboard, বাংলা (অভ্র) active"
-            } else {
-                "EN — Avro Keyboard, English active"
-            });
-            let n = (tip.len() - 1).min(127);
-            self.nid.szTip[..n].copy_from_slice(&tip[..n]);
-            self.nid.szTip[n] = 0;
+            // Tooltip: the current mode plus the action a click performs.
+            set_wide(&mut self.nid.szTip, &tray_tooltip(is_bangla));
             if self.tray_added && !Shell_NotifyIconW(NIM_MODIFY, &self.nid).as_bool() {
                 probe("host badge: NIM_MODIFY failed");
             }
@@ -797,10 +991,10 @@ impl Host {
         self.last_version = reload::settings_version();
     }
 
-    fn toggle(&mut self) {
-        // One source for the badge and the toggle: the same observed truth
-        // (remembered text window, live HKL + TIP announce) feeds both, and
-        // the same closure re-reads it for the retry/status judgement.
+    fn toggle(&mut self, session: bool) {
+        // A': ONE source for the badge and the toggle - the same observed
+        // truth (remembered text window, live HKL + TIP announce) feeds both,
+        // and the same closure re-reads it for the retry/status judgement.
         let current = self.observed_bangla();
         let outcome = {
             // Field-disjoint borrows: the guard owns `switching`, the
@@ -814,11 +1008,34 @@ impl Host {
             let _guard = SwitchGuard::enter(&mut self.switching);
             switch::toggle(target, current, observe)
         };
-        probe(&format!("host toggle: {}", outcome.status));
+        // B's honest polarity: `ok` is false when the switch did not take.
+        let status = &outcome.status;
+        probe(&format!(
+            "host toggle: {} (ok={} failure={:?})",
+            status.text, status.ok, status.failure
+        ));
         // Badge from the ACHIEVED state only; a failed switch keeps the last
-        // achieved mode on screen instead of showing the requested one.
-        let observed = self.observed_bangla().or(outcome.observed);
-        self.reconcile_badge(Some(outcome.requested_bangla), observed);
+        // achieved mode on screen. On success the shell HKL may still read
+        // the old mode, so B shows the mode we switched TO (the next
+        // foreground wake corrects any lie).
+        let after = self.observed_bangla();
+        let observed =
+            badge_after_switch(status.ok, status.target_bangla, after.or(outcome.observed));
+        self.reconcile_badge(Some(status.target_bangla), observed);
+        // A swallowed switch used to die in the log; tell the user ONCE per
+        // failure episode, naming their own shortcut.
+        if should_balloon_switch_failure(&mut self.switch_failure_ballooned, status.ok) {
+            let (vk, mods) = persist::load_mode_switch_key();
+            let message = switch_failure_message(&shortcut_label(&vk, &mods));
+            probe("host toggle: switch failed - showing balloon");
+            if !self.show_balloon("Avro Keyboard", &message, NIIF_ERROR, false) {
+                // Nothing reached the screen: don't eat this episode's balloon.
+                self.switch_failure_ballooned = false;
+            }
+        }
+        // A' target selection already covers the session case (the shell is
+        // never input truth), so `session` needs no separate branch here.
+        let _ = session;
     }
 
     /// Tray "Touch keyboard" item (#188): on-demand TabTip toggle — the
@@ -931,29 +1148,54 @@ impl Host {
     /// NOTIFYICONDATA / Shell_NotifyIconW path as the badge; clicking the
     /// balloon (NIN_BALLOONUSERCLICK) is the Details action.
     fn show_update_balloon(&mut self, tag: &str, summary: &str) {
+        self.show_balloon(
+            "Avro Keyboard update available",
+            &format!("{tag}: {summary}\nClick for details, or right-click the tray to install."),
+            NIIF_NONE,
+            true,
+        );
+    }
+
+    /// Fill and show one tray balloon. `flags` picks the icon (NIIF_ERROR for
+    /// a real failure, NIIF_NONE for news) and `opens_release` marks the
+    /// balloon whose click is a Details action. A headless host (no tray
+    /// icon) silently skips it. Returns whether the shell took the balloon,
+    /// so a caller that latches on show can retry instead of losing it.
+    fn show_balloon(
+        &mut self,
+        title: &str,
+        text: &str,
+        flags: NOTIFY_ICON_INFOTIP_FLAGS,
+        opens_release: bool,
+    ) -> bool {
+        // Only the newest balloon is on screen: its click target replaces
+        // the previous one's (NIN_BALLOONUSERCLICK carries no balloon id).
+        // Set below only once the shell took it: a failed NIM_MODIFY leaves
+        // the older balloon on screen, and its click target must not change.
         if !self.tray_added {
-            return;
+            return false;
         }
-        let title = wide("Avro Keyboard update available");
-        let text = wide(&format!(
-            "{tag}: {summary}\nClick for details, or right-click the tray to install."
-        ));
-        let n = (text.len() - 1).min(255);
-        self.nid.szInfo[..n].copy_from_slice(&text[..n]);
-        self.nid.szInfo[n] = 0;
-        let t = (title.len() - 1).min(63);
-        self.nid.szInfoTitle[..t].copy_from_slice(&title[..t]);
-        self.nid.szInfoTitle[t] = 0;
+        set_wide(&mut self.nid.szInfo, text);
+        set_wide(&mut self.nid.szInfoTitle, title);
+        self.nid.dwInfoFlags = flags;
         self.nid.uFlags |= NIF_INFO;
-        // SAFETY: NOTIFYICONDATA is owned by this Host (written at NIM_ADD); only handle values and local wide buffers cross the call.
-        unsafe {
-            if !Shell_NotifyIconW(NIM_MODIFY, &self.nid).as_bool() {
-                probe("host update: NIM_MODIFY balloon failed");
-            }
-        }
+        let shown =
+            // SAFETY: NOTIFYICONDATA is owned by this Host (written at NIM_ADD); only handle values and local wide buffers cross the call.
+            unsafe {
+                if Shell_NotifyIconW(NIM_MODIFY, &self.nid).as_bool() {
+                    true
+                } else {
+                    probe("host: NIM_MODIFY balloon failed");
+                    false
+                }
+            };
         // The flag stays latched in `nid`; a later badge NIM_MODIFY would
         // re-show this balloon. Shell_NotifyIcon copied the data, so clear it.
         self.nid.uFlags &= !NIF_INFO;
+        if shown {
+            self.balloon_opens_release = opens_release;
+        }
+        shown
     }
 
     /// Details action: open the release page in the default browser. The URL
@@ -1239,7 +1481,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     return;
                 }
                 h.armed = false;
-                h.toggle();
+                h.toggle(false);
             });
             LRESULT(0)
         }
@@ -1325,8 +1567,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_APP_TRAY => {
             let mouse = lparam.0 as u32 & 0xFFFF;
             if mouse == NIN_BALLOONUSERCLICK {
-                // Balloon-tip "Details": open the validated release page.
-                with_host(|h| h.open_release_url());
+                // Balloon-tip "Details": only the update balloon opens the
+                // validated release page; the failure balloon has no target.
+                with_host(|h| {
+                    if h.balloon_opens_release {
+                        h.open_release_url();
+                    }
+                });
             }
             if mouse == WM_RBUTTONUP {
                 // Classic dismissal recipe: foreground the owner before
@@ -1343,7 +1590,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
                 }
                 with_host(|h| match chosen {
-                    MENU_TOGGLE => h.toggle(),
+                    MENU_TOGGLE => h.toggle(true),
                     MENU_SETTINGS => h.spawn_settings(),
                     MENU_CHECK_UPDATES => h.check_and_reschedule(true),
                     MENU_INSTALL_UPDATE => h.install_update(),
@@ -1359,7 +1606,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     if now - h.last_click_ms >= click_debounce_ms() {
                         h.last_click_ms = now;
                         probe("host: tray left-click toggling");
-                        h.toggle();
+                        h.toggle(true);
                     } else {
                         probe("host: tray left-click within debounce — ignored");
                     }
@@ -1870,6 +2117,9 @@ fn main() {
             uCallbackMessage: WM_APP_TRAY,
             ..Default::default()
         };
+        // The icon below starts as Bangla: give the tooltip the matching mode
+        // now, so a boot with no readable foreground is not left empty.
+        set_wide(&mut nid.szTip, &tray_tooltip(true));
         let dark = !avro_keyboard_config::persist::taskbar_uses_light_theme();
         let (s, rgba) = tray_icon(true, dark, tray_icon_side());
         if let Some(icon) = icon_from_rgba(rgba, s) {
@@ -1910,6 +2160,8 @@ fn main() {
             pending_update: None,
             update_install_running: false,
             tabtip_synced_for_bangla: false,
+            switch_failure_ballooned: false,
+            balloon_opens_release: false,
         });
         with_host(|h| h.load_combo());
         // #170: bring up Settings alongside the tray on a clean startup.

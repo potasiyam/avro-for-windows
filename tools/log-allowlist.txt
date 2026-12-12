@@ -68,7 +68,8 @@ host settings launch: AvroKeyboardConfig.exe not found
 host startup: CreateWindowExW attempt {attempt} failed: {}
 host startup: CreateWindowExW failed 10x — exiting
 host startup: GetModuleHandleW(None) failed — exiting
-host toggle: {result}
+host toggle: {} (ok={} failure={:?})
+host toggle: switch failed - showing balloon
 host touch keyboard: toggle FAILED
 host touch keyboard: toggled
 host update: check failed (failures={failures})
@@ -77,7 +78,6 @@ host update: installer exited with {other}
 host update: installer succeeded — exiting host
 host update: message filter setup failed
 host update: newer release {}
-host update: NIM_MODIFY balloon failed
 host update: release has no verified setup bundle
 host update: release URL failed the prefix guard
 host update: SetTimer failed — automatic checks suspended
@@ -87,6 +87,7 @@ host: dpi awareness {name}
 host: host-signal event unavailable — settings Save will not wake us (degraded, tray stays up)
 host: hwnd=0x{:X} valid={} tray={}
 host: loop running (event-driven)
+host: NIM_MODIFY balloon failed
 host: popup menu creation failed — click ignored
 host: re-armed
 host: repeat while held ignored (release-gate)
@@ -139,6 +140,7 @@ openclose compartment: {}
 openclose: advised (initial {})
 pill gate: edit session not granted hr=0x{:08X} editable={:?} - hidden
 pill gate: edit session refused hr={:?} - hidden
+pill gate: granted, read-only decided in phrSession editable={:?}
 pill: click toggled compartment
 pill: editable text context={}
 process_key vk=0x{:02X} eaten={} composing={} predicting={}
@@ -196,7 +198,7 @@ tkb: InputPane unadvised
 tkb: Showing -> {:?}
 toggle: propagation lag — re-activating
 toggle: switch did not take effect on this window
-toggle: switching_to_bangla={switching_to_bangla} fg={:?} current={}
+toggle: switching_to_bangla={switching_to_bangla} fg={fg_bangla:?} current={}
 UILess element begun (host-drawn), id={id}
 UILess element ended
 uiless: Abort
@@ -226,3 +228,13 @@ alternates: edit session refused hr={:?} — empty list
 alternates: range has no context hr={:?} — empty list
 alternates: range read failed hr={:?} — empty list
 alternates: read range len={} chars
+hotkey: {}
+WM_INPUTLANGCHANGEREQUEST: no target window
+WM_INPUTLANGCHANGEREQUEST: shell foreground is not a target
+WM_INPUTLANGCHANGEREQUEST hkl=0x{:X} -> target {:?}: {} (targets {targets})
+toggle: switching_to_bangla={switching_to_bangla} current={current:?} last_achieved={:?} per_window={per_window} target={:?} tid={:?}
+toggle: retry {attempt} - wanted {} combined-observed {}; re-posting
+toggle: NOT achieved - wanted {} combined-observed {} last_achieved={:?}
+switch_to_bangla: {text} (posted={posted})
+host badge[{src}]: fg={:?} shell={} tids={} last_text={:?} -> {}
+host badge: self-induced during toggle — deferred
