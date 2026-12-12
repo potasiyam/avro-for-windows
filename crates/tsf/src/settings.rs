@@ -159,10 +159,10 @@ fn options_from_getter(get: impl Fn(&str) -> Option<String>) -> EngineOptions {
         tab_browsing: yes("TabBrowsing", true),        // reg 'YES'
         follow_caret: yes("FollowCaretByDefault", true), // reg 'Yes'
         save_candidate: yes("SaveCandidate", true),    // reg 'YES'
-        // OUR option (classic has no such key): default YES since the
-        // 2026-11-06 full-installer directive (LM pack bundles in the MSI);
-        // an explicit NO restores classic exact-only ordering.
-        smart_rank: yes("SmartRank", true),
+        // OUR option (classic has no such key): OFF by default (issue #6);
+        // an explicit YES enables LM re-ranking (the LM pack still bundles
+        // in the MSI). An explicit NO keeps classic exact-only ordering.
+        smart_rank: yes("SmartRank", false),
         // OUR extension: inject a remembered CandidateDict pick when the
         // search can't produce it (classic's override is contains()-gated,
         // so such memories were stored but never shown). MERGED TOGGLE: one
@@ -178,17 +178,16 @@ fn options_from_getter(get: impl Fn(&str) -> Option<String>) -> EngineOptions {
             _ => yes("SaveCandidate", true), // absent/malformed → merged default
         },
         // Next-word prediction: after each commit, offer the LM's top
-        // successors. Inert until an LM pack passes the DLL's probe (bundled
-        // since the 2026-11-06 full-installer directive); default YES.
-        predict: yes("Predict", true),
+        // successors. Inert until an LM pack passes the DLL's probe; OFF by
+        // default (issue #6) — opt in via the registry/GUI.
+        predict: yes("Predict", false),
         // Fuzzy-on-miss: zero exact match → bounded-distance dictionary
         // rows. PARKED (reach below the bar) — key exists so resumption is
         // a registry flip.
         fuzzy_match: yes("FuzzyMatch", false),
         // Word completion: mid-word, offer full words that extend the
-        // prefix. Default YES (2026-11-06 full-installer directive); an
-        // explicit NO restores classic exact-only.
-        word_completion: yes("WordCompletion", true),
+        // prefix. OFF by default (issue #6) — opt in via the registry/GUI.
+        word_completion: yes("WordCompletion", false),
         // SmartRank context weight β (measured baseline 1.0). Deliberately
         // NOT registry-exposed: the config GUI has no knob for it.
         lm_bigram_weight: 1.0,
@@ -528,7 +527,7 @@ mod tests {
     #[test]
     fn absent_keys_use_defaults() {
         // Avro-faithful except the OUR-default keys: phonetic_mode is DICT,
-        // and the smart trio is YES (2026-11-06 full-installer directive).
+        // and the smart trio is OFF (issue #6).
         let o = options_from_getter(|_| None);
         assert!(!o.enable_jo_nukta); // 'NO'
         assert!(o.pipe_to_dot); // 'YES'
@@ -546,11 +545,10 @@ mod tests {
         assert!(o.save_candidate); // reg 'YES'
                                    // MERGED TOGGLE: absent RSC inherits SaveCandidate 'YES'.
         assert!(o.restore_saved_candidate);
-        // OUR options: absent = YES (2026-11-06 full-installer directive);
-        // an explicit NO restores classic behavior.
-        assert!(o.smart_rank);
-        assert!(o.predict);
-        assert!(o.word_completion);
+        // OUR options: absent = NO (issue #6); an explicit YES turns them on.
+        assert!(!o.smart_rank);
+        assert!(!o.predict);
+        assert!(!o.word_completion);
     }
 
     #[test]

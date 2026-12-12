@@ -208,7 +208,7 @@ fn options_from_getter(get: &impl Fn(&str) -> Option<String>) -> EngineOptions {
         tab_browsing: yes_parse(get, "TabBrowsing", true), // reg 'YES'
         follow_caret: yes_parse(get, "FollowCaretByDefault", true), // reg 'Yes'
         save_candidate: yes_parse(get, "SaveCandidate", true), // reg 'YES'
-        smart_rank: yes_parse(get, "SmartRank", true), // OUR option (next-word re-ranking, P0 plan); YES since the 2026-11-06 full-installer directive (LM pack bundles in the MSI)
+        smart_rank: yes_parse(get, "SmartRank", false), // OUR option (next-word re-ranking, P0 plan); OFF by default (issue #6) — the LM pack still bundles, the user opts in
         // OUR extension; one GUI switch drives SaveCandidate + this key, so
         // an ABSENT value inherits SaveCandidate (twin of the DLL reader).
         restore_saved_candidate: match get("RestoreSavedCandidate")
@@ -219,13 +219,14 @@ fn options_from_getter(get: &impl Fn(&str) -> Option<String>) -> EngineOptions {
             Some("NO" | "FALSE" | "0") => false,
             _ => yes_parse(get, "SaveCandidate", true), // absent/malformed → merged default
         },
-        // Next-word prediction (OUR extension, P0 plan); YES since the
-        // 2026-11-06 full-installer directive.
-        predict: yes_parse(get, "Predict", true),
+        // Next-word prediction (OUR extension, P0 plan); OFF by default
+        // (issue #6) — opt in via the registry/GUI.
+        predict: yes_parse(get, "Predict", false),
         // Fuzzy-on-miss — PARKED (G2 43.5% < 50% bar); default NO.
         fuzzy_match: yes_parse(get, "FuzzyMatch", false),
-        // Word completion; YES since the 2026-11-06 full-installer directive.
-        word_completion: yes_parse(get, "WordCompletion", true),
+        // Word completion; OFF by default (issue #6) — opt in via the
+        // registry/GUI.
+        word_completion: yes_parse(get, "WordCompletion", false),
         lm_bigram_weight: 1.0, // SmartRank β — not registry-exposed (see tsf settings.rs)
     }
 }
@@ -862,9 +863,9 @@ mod tests {
         assert!(pd.numpad_bangla); // C# NumpadBangla = true; classic reg 'Yes'
         assert!(pd.old_style_reph); // C# OldStyleReph = true; reg 'Yes'
         assert!(pd.save_candidate); // merged toggle writes YES on both sides
-                                    // Smart trio YES (2026-11-06 full-installer directive); the parked
-                                    // fuzzy-on-miss stays NO.
-        assert!(pd.predict && pd.word_completion && pd.smart_rank);
+                                    // Smart trio OFF by default (issue #6); the parked
+                                    // fuzzy-on-miss stays NO too.
+        assert!(!pd.predict && !pd.word_completion && !pd.smart_rank);
         assert!(!pd.fuzzy_match);
     }
 
