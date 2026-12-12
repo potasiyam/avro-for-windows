@@ -303,8 +303,18 @@ fn is_own_window(hwnd: HWND) -> bool {
     {
         return true;
     }
+    // File name only (as `exe_is_shell_host` does): the install DIRECTORY
+    // may legitimately contain "avrokeyboard" for unrelated apps (e.g. a
+    // portable editor under C:\Tools\AvroKeyboard\), and matching the full
+    // path would make those windows unrememberable text targets.
     process_image_name(window_pid(hwnd))
-        .map(|name| name.to_ascii_lowercase().contains("avrokeyboard"))
+        .map(|path| {
+            path.rsplit(['\\', '/'])
+                .next()
+                .unwrap_or(&path)
+                .to_ascii_lowercase()
+                .contains("avrokeyboard")
+        })
         .unwrap_or(false)
 }
 
@@ -964,7 +974,12 @@ pub fn toggle(
         }
     }
     let observed = judged();
-    if let Some(b) = reconcile(Some(switching_to_bangla), observed) {
+    // Adopt against `want` (what the attempt actually aimed at), not the
+    // requested direction: a switch-back may land on a remembered BENGALI
+    // layout, where reconciling against `switching_to_bangla == false`
+    // discards a successful switch and leaves LAST_ACHIEVED stale. The host
+    // path already re-adopts via `reconcile_badge(Some(status.target_bangla))`.
+    if let Some(b) = reconcile(Some(want), observed) {
         adopt_mode(b);
     }
     // Honest status: a TSF-managed window can swallow the switch. The
