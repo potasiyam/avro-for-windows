@@ -19,7 +19,7 @@ rules for working on the code are in [AGENTS.md](AGENTS.md).
   re-orders dictionary candidates by unigram and bigram weight (96.50% vs
   90.90% top-1 on 3,000 held-out words). Word completion offers full words for
   the prefix being typed. Next-word prediction offers the next word after a
-  commit. All three are on by default. The model ships as the LM pack, fetched
+  commit. All three are off by default. The model ships as the LM pack, fetched
   as a SHA-256-pinned zip and bundled in the MSI.
 - **Deliberate differences from classic Avro**, each pinned by a test:
   - A fresh install starts in dictionary mode (DICT); classic's default is

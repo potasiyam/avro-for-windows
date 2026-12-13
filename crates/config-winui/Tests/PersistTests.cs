@@ -29,10 +29,10 @@ public class PersistDialectTests
         Assert.True(o.TabBrowsing);
         Assert.True(o.FollowCaret);
         Assert.True(o.SaveCandidate);
-        Assert.True(o.SmartRank);
-        Assert.True(o.Predict);
-        Assert.False(o.FuzzyMatch); // parked (G2 under bar) — not flipped by the 2026-11-06 directive
-        Assert.True(o.WordCompletion);
+        Assert.False(o.SmartRank);
+        Assert.False(o.Predict);
+        Assert.False(o.FuzzyMatch); // parked (G2 under bar)
+        Assert.False(o.WordCompletion);
 
         // #135 toggle persistence dialect (pure C# twin of Rust
         // update_check_enabled): absent = ON, 0 = OFF, any nonzero = ON, and

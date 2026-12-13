@@ -75,7 +75,7 @@ public static class Persist
         TabBrowsing = YesParse(get, "TabBrowsing", true),
         FollowCaret = YesParse(get, "FollowCaretByDefault", true),
         SaveCandidate = YesParse(get, "SaveCandidate", true),
-        SmartRank = YesParse(get, "SmartRank", true),
+        SmartRank = YesParse(get, "SmartRank", false),
         // MERGED TOGGLE: absent/malformed -> inherits SaveCandidate.
         RestoreSavedCandidate = GetString0(get, "RestoreSavedCandidate") switch
         {
@@ -83,9 +83,9 @@ public static class Persist
             "NO" or "FALSE" or "0" => false,
             _ => YesParse(get, "SaveCandidate", true),
         },
-        Predict = YesParse(get, "Predict", true),
+        Predict = YesParse(get, "Predict", false),
         FuzzyMatch = YesParse(get, "FuzzyMatch", false),
-        WordCompletion = YesParse(get, "WordCompletion", true),
+        WordCompletion = YesParse(get, "WordCompletion", false),
     };
 
     static string? GetString0(Func<string, string?> get, string name) =>
