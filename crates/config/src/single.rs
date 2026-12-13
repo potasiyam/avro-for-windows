@@ -221,24 +221,41 @@ mod tests {
     fn config_show_signal_reaches_the_holder() {
         // Host→app reveal path (#65): the app holds its show event for its
         // lifetime, the host's signal_named must land on it, and the host's
-        // own (host-named) event must stay untouched — the two pairs are
-        // disjoint by name.
-        let name = format!("Local\\AvroKeyboardConfig.TestShow.{}", std::process::id());
-        let held = unsafe { CreateEventW(None, true, false, PCWSTR(wide(&name).as_ptr())) }
+        // own event must stay untouched — the two pairs are disjoint by
+        // name. Hermetic: both fixture events use per-run names, so neither
+        // a real tray host nor a parallel test can flake this check by
+        // touching the production events (issue #57).
+        assert_ne!(
+            SHOW_EVENT_NAME, CONFIG_SHOW_EVENT_NAME,
+            "the host and app event pairs must stay disjoint by name"
+        );
+        let app_name = format!(
+            "Local\\AvroKeyboardConfig.TestShowApp.{}",
+            std::process::id()
+        );
+        let host_name = format!(
+            "Local\\AvroKeyboardConfig.TestShowHost.{}",
+            std::process::id()
+        );
+        let app = unsafe { CreateEventW(None, true, false, PCWSTR(wide(&app_name).as_ptr())) }
             .expect("fixture event");
-        signal_named(&name);
+        let host = unsafe { CreateEventW(None, true, false, PCWSTR(wide(&host_name).as_ptr())) }
+            .expect("fixture event");
+        signal_named(&app_name);
         assert_eq!(
-            unsafe { WaitForSingleObject(held, 0) }.0,
+            unsafe { WaitForSingleObject(app, 0) }.0,
             WAIT_OBJECT_0.0,
             "signal_named must set the held event"
         );
-        assert!(
-            !show_signaled(),
-            "host's own show event must stay unsignaled"
+        assert_ne!(
+            unsafe { WaitForSingleObject(host, 0) }.0,
+            WAIT_OBJECT_0.0,
+            "the host's own show event must stay unsignaled"
         );
         unsafe {
-            let _ = ResetEvent(held);
-            let _ = CloseHandle(held);
+            let _ = ResetEvent(app);
+            let _ = CloseHandle(app);
+            let _ = CloseHandle(host);
         }
     }
 }
