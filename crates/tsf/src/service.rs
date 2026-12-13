@@ -2305,8 +2305,13 @@ impl TextService_Impl {
                 if let Some(pill) = pill {
                     // Same decision as sync_mode_pill_visibility: the strip
                     // showing must not re-show a pill the per-app opt-out
-                    // (or the foreground rule) hides.
-                    if self.mode_pill_should_show() {
+                    // (or the foreground rule) hides. The right-click menu
+                    // runs a modal loop on this thread, so while it is open
+                    // leave the pill alone: hiding it would dismiss the menu
+                    // the user is using.
+                    if crate::candidate_window::pill_menu_open() {
+                        // The menu owns the pill; neither move nor hide it.
+                    } else if self.mode_pill_should_show() {
                         pill.anchor_next_to(window.hwnd());
                     } else {
                         pill.hide();

@@ -137,7 +137,8 @@ pub fn load_touch_pill_hidden_apps() -> Vec<String> {
 /// Pure decode of the REG_SZ list: comma-separated, trimmed, lowercased,
 /// empty entries dropped. ASCII lowering matches the executable-name domain
 /// and `pill_hidden_for_app`'s case-insensitive compare (Persist.cs uses
-/// ToLowerInvariant on the same value).
+/// ToLowerInvariant on the same value). ASCII-only matching is by design:
+/// a non-ASCII exe name would not match (documented limitation).
 fn pill_hidden_apps_from_raw(raw: Option<&str>) -> Vec<String> {
     raw.unwrap_or_default()
         .split(',')
