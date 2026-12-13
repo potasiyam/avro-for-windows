@@ -244,9 +244,21 @@ fn fiks_commits_the_exact_row_over_higher_scoring_completions() {
         "space commits the exact row, not a completion"
     );
     assert_eq!(e.selected_index(), Some(0));
-    // The scenario is real: completions are still offered behind it.
+    // The scenario is real: the completion rows offered for `fiks` still
+    // follow the exact row. Derive them from a no-smartrank engine (as the
+    // `bha` test does) instead of accepting any non-exact row (#59 review) -
+    // a second transliteration variant would otherwise satisfy the assert
+    // even if completions disappeared entirely.
+    let classic = typed(&mut engine(true, true), "fiks");
+    let exact_only = typed(&mut engine(false, true), "fiks");
+    let completions: Vec<String> = classic
+        .iter()
+        .filter(|c| !exact_only.contains(c))
+        .cloned()
+        .collect();
+    assert!(!completions.is_empty(), "completions present: {classic:?}");
     assert!(
-        list.iter().skip(1).any(|c| c != &exact && *c != "fiks"),
+        list.iter().skip(1).any(|c| completions.contains(c)),
         "at least one completion row follows the exact row: {list:?}"
     );
 }
@@ -260,11 +272,7 @@ fn fiks_commits_the_exact_row_over_higher_scoring_completions() {
 #[test]
 fn smartrank_keeps_the_exact_group_above_the_first_completion() {
     require_real_db!();
-    let has_lm = FstLm::open(&common::lm_dir()).is_some();
-    if !has_lm {
-        eprintln!("skip: no lm blobs at data/lm — ranking not testable");
-        return;
-    }
+    require_real_lm!();
     let mut smart = Engine::new(EngineOptions {
         phonetic_mode: PhoneticMode::Dict,
         word_completion: true,

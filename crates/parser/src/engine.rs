@@ -627,11 +627,14 @@ impl Engine {
             // The raw-English row is always last (pushed just above).
             let english = list.pop().expect("the raw-English row is always present");
             let pinned = if pin_autocorrect {
-                let pos = list
-                    .iter()
-                    .position(|c| *c == t1)
-                    .expect("T1 heads the preview list");
-                Some(list.remove(pos))
+                // T1 is inserted at the head earlier in this function, so
+                // the position always exists today; but this runs in the
+                // IME's per-keystroke path, where a panic is worse than a
+                // demotion. Broken invariant → fall back to the unpinned
+                // ranking (debug builds still assert it, #59 review).
+                let pos = list.iter().position(|c| *c == t1);
+                debug_assert!(pos.is_some(), "T1 heads the preview list");
+                pos.map(|p| list.remove(p))
             } else {
                 None
             };
