@@ -1841,6 +1841,34 @@ mod tray_icon_tests {
     }
 }
 
+/// Checkmark flags for the tray "Toggle Avro" item: checked only when the
+/// ACHIEVED input state is known to be Bangla. English and unknown both stay
+/// plain — `None` must never look active, and the foreground HKL (the shell,
+/// when the tray is clicked) is never consulted.
+fn toggle_menu_flags(achieved: Option<bool>) -> MENU_ITEM_FLAGS {
+    if achieved == Some(true) {
+        MF_CHECKED
+    } else {
+        MENU_ITEM_FLAGS(0)
+    }
+}
+
+#[cfg(test)]
+mod toggle_menu_tests {
+    use super::*;
+
+    /// WO3.1: the tray Toggle checkmark follows the ACHIEVED input state
+    /// only. Bangla → checked; English → plain; unknown (`None`) must never
+    /// look active (the foreground HKL of the shell says nothing about the
+    /// mode the user actually gets).
+    #[test]
+    fn toggle_checkmark_only_for_achieved_bangla() {
+        assert_eq!(toggle_menu_flags(Some(true)), MF_CHECKED);
+        assert_eq!(toggle_menu_flags(Some(false)), MENU_ITEM_FLAGS(0));
+        assert_eq!(toggle_menu_flags(None), MENU_ITEM_FLAGS(0));
+    }
+}
+
 impl Host {
     // SAFETY: called from wndproc on the UI thread with the host's own hwnd; menu APIs use locals and failure paths return instead of panicking (release gate #66).
     unsafe fn popup_menu(&self, hwnd: HWND) -> u32 {
@@ -1853,7 +1881,7 @@ impl Host {
         };
         let _ = AppendMenuW(
             menu,
-            MENU_ITEM_FLAGS(0),
+            toggle_menu_flags(switch::achieved_mode()),
             MENU_TOGGLE as usize,
             PCWSTR(wide("Toggle Avro (অ/A)").as_ptr()),
         );
