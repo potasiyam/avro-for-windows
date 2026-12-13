@@ -78,12 +78,14 @@ const WM_APP_UPDATE_INSTALL_FAILED: u32 = WM_APP + 5;
 static BADGE_HWND: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
 
 /// EVENT_SYSTEM_FOREGROUND hook: every foreground change re-requests a badge
-/// sync. The hook must do no work — just post to our own queue.
+/// sync and carries the new foreground hwnd (0 = none) so the handler can
+/// remember the last NON-shell text window. The hook must do no work — just
+/// post to our own queue.
 // SAFETY: WinEventProc callback: the OS guarantees hhook/hwnd validity for the call; we only read event constants and forward to the host singleton — never unwraps, never blocks (COM-adjacent callback discipline).
 unsafe extern "system" fn badge_winevent_proc(
     _hook: windows::Win32::UI::Accessibility::HWINEVENTHOOK,
     _event: u32,
-    _hwnd: HWND,
+    hwnd: HWND,
     _idobject: i32,
     _idchild: i32,
     _thread: u32,
@@ -94,7 +96,7 @@ unsafe extern "system" fn badge_winevent_proc(
             Some(HWND(raw as *mut _)),
             WM_APP_BADGE,
             WPARAM(0),
-            LPARAM(0),
+            LPARAM(hwnd.0 as isize),
         );
     }
 }
@@ -619,6 +621,15 @@ struct Host {
     /// badge's truth for TSF-aware apps, where the HKL never moves
     /// (no public API reports another thread's active TIP — the DLL announces).
     active_tids: std::collections::HashMap<u32, u32>,
+    /// The last NON-shell text window (the fg WinEvent hook fills it): the
+    /// tray click leaves the shell foreground, so this is the window a
+    /// toggle must target and the only place a per-window HKL may come from.
+    /// Stored as an IDENTITY (hwnd, tid, pid, class) because HWNDs recycle.
+    last_text_target: Option<switch::TextTarget>,
+    /// Re-entrancy guard: the language sink also fires inside our own
+    /// `ActivateProfile`; badge evaluation is deferred while a toggle runs.
+    /// A COUNTER (nested toggles) managed by `SwitchGuard`.
+    switching: u32,
     /// Release page of the version announced in the tray balloon. Set only
     /// after the URL passes the `RELEASE_PAGE_PREFIX` guard; a balloon click
     /// opens this (Details), never a string straight from the API response.
@@ -668,6 +679,24 @@ fn wts_event_needs_republish(event: u32) -> bool {
         event,
         WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT | WTS_SESSION_LOGON | WTS_SESSION_UNLOCK
     )
+}
+
+/// Re-entrancy guard for [`Host::switching`]: a COUNTER (nested toggles)
+/// decremented on drop, so a panic cannot leave the badge permanently
+/// deferred and a nested toggle cannot clear the outer guard.
+struct SwitchGuard<'a>(&'a mut u32);
+
+impl<'a> SwitchGuard<'a> {
+    fn enter(counter: &'a mut u32) -> Self {
+        *counter += 1;
+        Self(counter)
+    }
+}
+
+impl Drop for SwitchGuard<'_> {
+    fn drop(&mut self) {
+        *self.0 = self.0.saturating_sub(1);
+    }
 }
 
 /// Tray tooltip: current mode + the action a left click performs. Pure so
@@ -853,15 +882,30 @@ mod tray_feedback_tests {
 }
 
 impl Host {
-    /// The badge's ONE truth (§badge-announce): the foreground HKL is Bangla, else
-    /// the TIP announced itself active on the foreground app's thread or
-    /// process — packaged apps run the TIP on a worker thread whose HKL
-    /// never moves, so HKL-only call sites snap the badge to EN mid-IME
-    /// until the next fg-hook wake corrects it. `None` = foreground
-    /// unreadable (caller logs "badge unchanged").
-    fn host_bangla(&self, fg: Option<(u32, u16, u32)>) -> Option<bool> {
-        let (fg_tid, langid, fg_pid) = fg?;
-        Some(badge_truth(&self.active_tids, fg_tid, langid, fg_pid))
+    /// The badge's OBSERVED truth from the ONE input source: the remembered
+    /// text window (identity-revalidated) while the shell is foreground,
+    /// else the foreground text window. The shell is never input truth.
+    /// HKL leg + TIP announce are combined by `badge_truth`.
+    fn observed_bangla(&self) -> Option<bool> {
+        let state = switch::input_state(self.last_text_target.as_ref())?;
+        Some(badge_truth(
+            &self.active_tids,
+            state.tid,
+            state.langid,
+            state.pid,
+        ))
+    }
+
+    /// The ONE reconciliation shared by the badge and the toggle
+    /// (achieve -> adopt): an observation is shown only when it was
+    /// achieved; otherwise the last achieved mode stays on screen. A state
+    /// that was merely REQUESTED is never displayed.
+    fn reconcile_badge(&mut self, attempted: Option<bool>, observed: Option<bool>) {
+        let achieved = switch::reconcile(attempted, observed).or_else(switch::achieved_mode);
+        if let Some(b) = achieved {
+            switch::adopt_mode(b);
+            self.apply_badge(b);
+        }
     }
 
     fn apply_badge(&mut self, is_bangla: bool) {
@@ -948,31 +992,39 @@ impl Host {
     }
 
     fn toggle(&mut self, session: bool) {
-        let before = self.host_bangla(switch::foreground_hkl());
-        let status = if session {
-            // Tray click / tray menu: the foreground is the shell or our own
-            // hidden window, so its HKL cannot judge the switch.
-            switch::toggle_status_session()
-        } else {
-            switch::toggle_status()
+        // A': ONE source for the badge and the toggle - the same observed
+        // truth (remembered text window, live HKL + TIP announce) feeds both,
+        // and the same closure re-reads it for the retry/status judgement.
+        let current = self.observed_bangla();
+        let outcome = {
+            // Field-disjoint borrows: the guard owns `switching`, the
+            // closure reads the remembered target and the announced tids.
+            let target = self.last_text_target.as_ref();
+            let tids = &self.active_tids;
+            let observe = move || {
+                let st = switch::input_state(target)?;
+                Some(badge_truth(tids, st.tid, st.langid, st.pid))
+            };
+            let _guard = SwitchGuard::enter(&mut self.switching);
+            switch::toggle(target, current, observe)
         };
+        // B's honest polarity: `ok` is false when the switch did not take.
+        let status = &outcome.status;
         probe(&format!(
             "host toggle: {} (ok={} failure={:?})",
             status.text, status.ok, status.failure
         ));
-        let after = self.host_bangla(switch::foreground_hkl());
+        // Badge from the ACHIEVED state only; a failed switch keeps the last
+        // achieved mode on screen. On success the shell HKL may still read
+        // the old mode, so B shows the mode we switched TO (the next
+        // foreground wake corrects any lie).
+        let after = self.observed_bangla();
+        let observed =
+            badge_after_switch(status.ok, status.target_bangla, after.or(outcome.observed));
+        self.reconcile_badge(Some(status.target_bangla), observed);
         // A swallowed switch used to die in the log; tell the user ONCE per
-        // failure episode, naming their own shortcut. The HKL-only verdict is
-        // blind to TSF windows (their TIP runs on a worker thread whose HKL
-        // never moves), so a mode that actually flipped on the badge truth
-        // counts as success no matter what the HKL said.
-        let ok = status.ok || matches!((before, after), (Some(b), Some(a)) if a != b);
-        // The shell HKL does not follow the switch: after a successful attempt
-        // show the mode we switched TO, not the stale foreground reading.
-        if let Some(b) = badge_after_switch(ok, status.target_bangla, after) {
-            self.apply_badge(b);
-        }
-        if should_balloon_switch_failure(&mut self.switch_failure_ballooned, ok) {
+        // failure episode, naming their own shortcut.
+        if should_balloon_switch_failure(&mut self.switch_failure_ballooned, status.ok) {
             let (vk, mods) = persist::load_mode_switch_key();
             let message = switch_failure_message(&shortcut_label(&vk, &mods));
             probe("host toggle: switch failed - showing balloon");
@@ -981,6 +1033,9 @@ impl Host {
                 self.switch_failure_ballooned = false;
             }
         }
+        // A' target selection already covers the session case (the shell is
+        // never input truth), so `session` needs no separate branch here.
+        let _ = session;
     }
 
     /// Tray "Touch keyboard" item (#188): on-demand TabTip toggle — the
@@ -1451,6 +1506,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let lp = lparam.0 as usize;
                 let (pid, tid) = ((lp >> 32) as u32, lp as u32);
                 match wparam.0 {
+                    0 => {
+                        // fg-hook: remember the last NON-shell text window as
+                        // an identity (hwnd, tid, pid, focus); the shell and
+                        // our own windows are rejected by capture.
+                        if lp != 0 {
+                            if let Some(t) = switch::TextTarget::capture(HWND(lp as *mut _)) {
+                                h.last_text_target = Some(t);
+                            }
+                        }
+                    }
+                    2 => {
+                        // Language sink: Win+Space moves the HKL with NO
+                        // foreground event, so the achieved cache is stale.
+                        // The sink only INVALIDATES; the live read below is
+                        // the truth.
+                        switch::invalidate_achieved();
+                    }
                     3 => {
                         h.active_tids.insert(tid, pid);
                     }
@@ -1459,24 +1531,30 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                     _ => {}
                 }
-                // Same truth as every other badge path (§badge-announce): HKL leg,
-                // else the announced tid/pid set.
-                let fg = switch::foreground_hkl();
-                let bangla = h.host_bangla(fg);
+                let fg = switch::foreground_input();
+                let bangla = h.observed_bangla();
                 probe(&format!(
-                    "host badge[{src}]: fg={fg:?} tids={} -> {}",
+                    "host badge[{src}]: fg={:?} shell={} tids={} last_text={:?} -> {}",
+                    fg.as_ref()
+                        .map(|s| (s.hwnd, s.tid, s.langid, s.pid, s.focus)),
+                    switch::foreground_is_shell(),
                     h.active_tids.len(),
+                    h.last_text_target.as_ref().map(|t| (t.hwnd, t.tid)),
                     match bangla {
                         Some(true) => "BN",
                         Some(false) => "EN",
-                        // No readable foreground (RDP logoff windows, secure
+                        // No readable text window (RDP logoff windows, secure
                         // desktops): truth unavailable until the next wake —
                         // say so instead of failing silently.
-                        None => "no foreground — unchanged",
+                        None => "no text input — keep achieved",
                     }
                 ));
-                if let Some(bangla) = bangla {
-                    h.apply_badge(bangla);
+                if h.switching > 0 {
+                    // Self-induced callback from our own ActivateProfile:
+                    // the toggle reconciles the badge when it finishes.
+                    probe("host badge: self-induced during toggle — deferred");
+                } else {
+                    h.reconcile_badge(None, bangla);
                 }
             });
             LRESULT(0)
@@ -1581,9 +1659,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             };
             if is_theme {
                 with_host(|h| {
-                    if let Some(b) = h.host_bangla(switch::foreground_hkl()) {
-                        h.apply_badge(b);
-                    }
+                    let observed = h.observed_bangla();
+                    h.reconcile_badge(None, observed);
                 });
             }
             LRESULT(0)
@@ -1592,9 +1669,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             // Resolution/scale change: the small-icon size may have moved —
             // re-render the tile on the next badge evaluation.
             with_host(|h| {
-                if let Some(b) = h.host_bangla(switch::foreground_hkl()) {
-                    h.apply_badge(b);
-                }
+                let observed = h.observed_bangla();
+                h.reconcile_badge(None, observed);
             });
             LRESULT(0)
         }
@@ -2076,6 +2152,10 @@ fn main() {
             last_version: 0,
             activation: None,
             active_tids: std::collections::HashMap::new(),
+            // Seed from the current foreground so the first tray click has a
+            // target even before the first fg-hook wake.
+            last_text_target: switch::foreground_window().and_then(switch::TextTarget::capture),
+            switching: 0,
             update_url: None,
             pending_update: None,
             update_install_running: false,
@@ -2090,12 +2170,11 @@ fn main() {
         // remaining 24 h + jitter / backoff interval from LastUpdateCheck).
         with_host(|h| h.schedule_update_timer());
 
-        // Initial badge sync: the icon starts as Bangla with an empty
-        // tooltip, so read the real mode once at boot.
+        // Initial badge sync: the icon is created as Bangla (tooltip set
+        // from the same assumption), so read the real mode once at boot.
         with_host(|h| {
-            if let Some(b) = h.host_bangla(switch::foreground_hkl()) {
-                h.apply_badge(b);
-            }
+            let observed = h.observed_bangla();
+            h.reconcile_badge(None, observed);
         });
 
         // Event sources (no polling): WM_HOTKEY / tray clicks on our queue;
