@@ -16,11 +16,20 @@
 #   pwsh -File tools/log-gate.ps1            # gate (CI + local)
 #   pwsh -File tools/log-gate.ps1 -Update    # regenerate the allowlist from
 #                                            # current sources (then REVIEW it)
-param([switch]$Update)
+#   pwsh -File tools/log-gate.ps1 -Repo <dir>  # gate another tree (fixtures;
+#                                            # tools/log-gate-selftest.ps1)
+# Every double-quoted literal in a log call is audited (issue #46), so branch
+# strings like the else arm of `probe(if ok { "A" } else { "B" })` must be
+# allowlisted too.
+param([switch]$Update, [string]$Repo)
 
 $ErrorActionPreference = 'Stop'
-$repo = Split-Path -Parent $PSScriptRoot
-$allowFile = Join-Path $PSScriptRoot 'log-allowlist.txt'
+$repo = if ($Repo) { $Repo } else { Split-Path -Parent $PSScriptRoot }
+$allowFile = Join-Path $repo 'tools/log-allowlist.txt'
+if (-not (Test-Path $allowFile) -and -not $Update) {
+  Write-Host "log-gate: allowlist missing: $allowFile - refusing to pass."
+  exit 1
+}
 
 function Get-ProductionLines([string]$path) {
   # Return (line numbers, text) of all lines OUTSIDE `#[cfg(test)] mod …{ }`
@@ -68,11 +77,15 @@ function Join-Call([object[]]$prod, [int]$startIdx) {
   return $text
 }
 
-function Get-FormatString([string]$callText) {
-  # First double-quoted string literal in the call (handles \" escapes).
-  $m = [regex]::Match($callText, '"((?:[^"\\]|\\.)*)"')
-  if (-not $m.Success) { return $null }
-  return $m.Groups[1].Value
+function Get-FormatStrings([string]$callText) {
+  # EVERY double-quoted string literal in the call (handles \" escapes).
+  # Issue #46: auditing only the first one hides branch strings such as the
+  # else arm of `probe(if ok { "A" } else { "B" })`.
+  $out = @()
+  foreach ($m in [regex]::Matches($callText, '"((?:[^"\\]|\\.)*)"')) {
+    $out += $m.Groups[1].Value
+  }
+  return ,$out
 }
 
 $violations = @()
@@ -87,6 +100,22 @@ $srcFiles = Get-ChildItem (Join-Path $repo 'crates') -Recurse -Filter *.rs |
 if ($srcFiles.Count -eq 0) {
   Write-Host 'log-gate: scanned 0 files - the source filter is broken on this platform; refusing to pass.'
   exit 1
+}
+
+# Allowlist entries, normalized once. .NET ReadAllLines = UTF-8 by default
+# (PS 5.1 Get-Content reads BOM-less UTF-8 as ANSI and the µs entries would
+# never match). Entry normalization: strip comments, surrounding whitespace
+# AND wrapping double quotes - hand-added entries (the documented workflow)
+# sometimes carry the source-side quoting (a3d547a did), and a quoted entry
+# can never equal the extracted format string, failing the gate on strings
+# that ARE audited.
+$allowEntries = New-Object 'System.Collections.Generic.HashSet[string]'
+if (Test-Path $allowFile) {
+  foreach ($line in [System.IO.File]::ReadAllLines($allowFile)) {
+    $entry = ($line -replace '^###\s*', '').Trim()
+    $entry = $entry -replace '^"', '' -replace '"$', ''
+    if ($entry) { [void]$allowEntries.Add($entry) }
+  }
 }
 
 foreach ($file in $srcFiles) {
@@ -107,26 +136,13 @@ foreach ($file in $srcFiles) {
     # identifiers like fresh_probe(.
     if ($t -match '(?:crate::)?(alog!|(?<![A-Za-z0-9_])(?<!fn )probe)\s*\(') {
       $call = Join-Call $prod $i
-      $fmt = Get-FormatString $call
-      if ($null -eq $fmt) {
+      $fmts = Get-FormatStrings $call
+      if ($fmts.Count -eq 0) {
         $violations += "${rel}:$($prod[$i].N): log call without a literal format string (cannot verify zero-user-content): $($t.Trim())"
       } else {
-        [void]$found.Add($fmt)
-        if (-not $Update) {
-          $allow = $false
-          # .NET ReadAllLines = UTF-8 by default (PS 5.1 Get-Content reads
-          # BOM-less UTF-8 as ANSI and the µs entries would never match).
-          # Entry normalization: strip comments, surrounding whitespace AND
-          # wrapping double quotes — hand-added entries (the documented
-          # workflow) sometimes carry the source-side quoting (a3d547a did),
-          # and a quoted entry can never equal the extracted format string,
-          # failing the gate on strings that ARE audited.
-          foreach ($line in [System.IO.File]::ReadAllLines($allowFile)) {
-            $entry = ($line -replace '^###\s*', '').Trim()
-            $entry = $entry -replace '^"', '' -replace '"$', ''
-            if ($entry -and $fmt -eq $entry) { $allow = $true; break }
-          }
-          if (-not $allow) {
+        foreach ($fmt in $fmts) {
+          [void]$found.Add($fmt)
+          if (-not $Update -and -not $allowEntries.Contains($fmt)) {
             $violations += "${rel}:$($prod[$i].N): format string not in tools/log-allowlist.txt (add it ONLY if it carries zero user content): `"$fmt`""
           }
         }

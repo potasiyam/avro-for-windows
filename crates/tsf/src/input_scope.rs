@@ -89,10 +89,13 @@ impl ITfEditSession_Impl for ReadScopeSession_Impl {
             let mut fetched = 0u32;
             // SAFETY: read-only GetSelection inside the read lock granted for this cookie; out-arrays are locals.
             unsafe { ctx.GetSelection(ec, TF_DEFAULT_SELECTION, &mut sel, &mut fetched)? };
+            // MSDN: release TF_SELECTION.range. Taking it out of ManuallyDrop
+            // lets the drop release the COM reference instead of leaking it.
+            let range = unsafe { std::mem::ManuallyDrop::take(&mut sel[0].range) };
             if fetched == 0 {
                 return Ok(()); // no focused range — None = fail open
             }
-            let Some(range) = (*sel[0].range).clone() else {
+            let Some(range) = range else {
                 return Ok(());
             };
             // SAFETY: GetAppProperty on the live context returns the app-owned property object; read-only.

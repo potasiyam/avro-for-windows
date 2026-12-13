@@ -1028,10 +1028,12 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
             // our pill window (a wndproc-context edit session inside the pop
             // frame is the re-entry shape that panicked hosts - the
             // WM_APP_PILL_TOGGLE precedent). With no pill window there is
-            // nothing to show: just forget the cached answer so the next
-            // event re-probes.
+            // nothing to show: forget the cached answer AND close the gate,
+            // or a pill created later by refresh_mode_pill would show from
+            // the popped context's stale 'editable' until the next event.
             if !self.post_deferred_pill_probe() {
                 *self.pill_probed_ctx.borrow_mut() = None;
+                self.pill_editable_context.set(false);
             }
             return Ok(());
         }
@@ -1110,9 +1112,15 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             // with the input context. A DIRECT hide, not a re-evaluation: a
             // same-process foreground must not resurrect it mid-loss. The
             // sync path (foreground hook / focus regain) re-shows it.
+            // The right-click menu runs a modal loop on this thread and
+            // owns the pill: hiding it would dismiss the menu. Same guard
+            // as sync_mode_pill_visibility / the candidate-strip anchor
+            // path; the menu's tail re-sync hides the pill once it closes.
             let pill = *self.mode_pill.borrow();
             if let Some(pill) = pill {
-                pill.hide();
+                if !crate::candidate_window::pill_menu_open() {
+                    pill.hide();
+                }
             }
         } else {
             // Focus (re)gained on this thread: re-advise the layout sink the
@@ -1645,14 +1653,18 @@ impl TextService_Impl {
         unsafe {
             let mut sel = [TF_SELECTION::default(); 1];
             let mut fetched = 0u32;
-            if ctx
+            let got = ctx
                 .GetSelection(ec, TF_DEFAULT_SELECTION, &mut sel, &mut fetched)
-                .is_err()
-                || fetched != 1
-            {
+                .is_ok();
+            // MSDN: the caller must release TF_SELECTION.range. windows-rs
+            // stores it in ManuallyDrop; take it out so the COM reference is
+            // released on every path (on an error path it is None - nothing to
+            // release).
+            let sel_range = std::mem::ManuallyDrop::take(&mut sel[0].range);
+            if !got || fetched != 1 {
                 return false; // can't tell — assume inside (conservative)
             }
-            let Some(sel_range) = (*sel[0].range).clone() else {
+            let Some(sel_range) = sel_range else {
                 return false;
             };
             let Ok(start_cmp) = comp_range.CompareStart(ec, &sel_range, TF_ANCHOR_START) else {
@@ -1735,10 +1747,14 @@ impl TextService_Impl {
                         let mut fetched = 0u32;
                         ctx.GetSelection(ec, TF_DEFAULT_SELECTION, &mut sel, &mut fetched)
                             .ok()?;
+                        // MSDN: release TF_SELECTION.range. Taking it out of
+                        // ManuallyDrop transfers ownership; the drop releases
+                        // the COM reference.
+                        let range = std::mem::ManuallyDrop::take(&mut sel[0].range);
                         if fetched == 0 {
                             return None;
                         }
-                        let range = (*sel[0].range).clone()?;
+                        let range = range?;
                         range.Collapse(ec, TF_ANCHOR_END).ok()?;
                         range
                     }
@@ -2106,20 +2122,35 @@ impl TextService_Impl {
         let Some(pill) = *self.mode_pill.borrow() else {
             return; // ModePill is Copy — the borrow ends before any Win32 call
         };
+        // The right-click menu runs a modal loop on this thread: a queued
+        // probe or foreground WinEvent dispatched inside it must not hide
+        // (and thereby dismiss) the menu's owner.
+        if crate::candidate_window::pill_menu_open() {
+            return;
+        }
+        if self.mode_pill_should_show() {
+            pill.show_near_foreground();
+        } else {
+            pill.hide();
+        }
+    }
+
+    /// The ONE pill visibility decision for this thread: the
+    /// foreground/editable rule plus the per-app opt-out veto, read live.
+    /// Shared by `sync_mode_pill_visibility` and the candidate strip's
+    /// anchor path, so typing in an opted-out app cannot re-show the pill.
+    fn mode_pill_should_show(&self) -> bool {
         // SAFETY: pointerless Win32 thread/state query; nothing to violate.
         let self_tid = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
         let (fg_tid, fg_pid) = crate::candidate_window::foreground_owner();
-        if crate::candidate_window::pill_visible(
+        crate::candidate_window::pill_show_decision(
             self_tid,
             std::process::id(),
             fg_tid,
             fg_pid,
             self.pill_editable_context.get(),
-        ) {
-            pill.show_near_foreground();
-        } else {
-            pill.hide();
-        }
+            crate::candidate_window::pill_hidden_for_foreground_pid(fg_pid),
+        )
     }
 
     /// Apply our display attribute to the composition range so hosts style
@@ -2288,7 +2319,19 @@ impl TextService_Impl {
                 // — they return above).
                 let pill = *self.mode_pill.borrow();
                 if let Some(pill) = pill {
-                    pill.anchor_next_to(window.hwnd());
+                    // Same decision as sync_mode_pill_visibility: the strip
+                    // showing must not re-show a pill the per-app opt-out
+                    // (or the foreground rule) hides. The right-click menu
+                    // runs a modal loop on this thread, so while it is open
+                    // leave the pill alone: hiding it would dismiss the menu
+                    // the user is using.
+                    if crate::candidate_window::pill_menu_open() {
+                        // The menu owns the pill; neither move nor hide it.
+                    } else if self.mode_pill_should_show() {
+                        pill.anchor_next_to(window.hwnd());
+                    } else {
+                        pill.hide();
+                    }
                 }
             }
         } else {
@@ -3406,9 +3449,10 @@ mod tests {
                 sink.OnPopContext(&ctx).unwrap();
                 assert_eq!(state.requests.borrow().len(), before, "no inline probe");
             }
-            // No pill window in a test: the cached answer is dropped and the
-            // next event re-probes.
+            // No pill window in a test: the cached answer is dropped, the
+            // gate is closed, and the next event re-probes.
             assert!(svc.pill_probed_ctx.borrow().is_none());
+            assert!(!svc.pill_editable_context.get());
         }
 
         #[test]

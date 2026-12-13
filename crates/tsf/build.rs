@@ -2,12 +2,38 @@
 //! (= workspace) version — PE stamping. winresource reads
 //! `env!("CARGO_PKG_VERSION")` on its own; only the descriptive strings
 //! are set here.
+//!
+//! Also embeds the amber app icon: the TSF language-profile entry points
+//! its icon at this DLL's path, so the PE must carry assets/avro.ico or
+//! Windows renders a generic icon.
 
 fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
     let mut res = winresource::WindowsResource::new();
+    // App icon: the amber app tile (D1) shown by the language profile.
+    // Absolute path — rc.exe resolves relatives against its own CWD, not
+    // the crate; the repo-root assets/avro.ico is committed.
+    let icon = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("assets")
+        .join("avro.ico");
+    // Cargo's default rule reruns a build script when *any* file in the
+    // package changes. Emitting even one explicit rerun directive replaces
+    // that default wholesale, so every input we actually depend on must be
+    // listed: build.rs itself, and the icon embedded below. Miss the icon
+    // and an edited avro.ico silently keeps the stale embedded resource.
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed={}", icon.display());
+    if !icon.exists() {
+        panic!("icon not found: {}", icon.display());
+    }
+    res.set_icon(
+        icon.to_str()
+            .unwrap_or_else(|| panic!("non-UTF-8 icon path: {:?}", icon)),
+    );
     res.set("ProductName", "Avro Keyboard");
     res.set(
         "FileDescription",

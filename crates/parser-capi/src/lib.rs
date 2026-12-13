@@ -177,6 +177,46 @@ fn parse(req: &Request) -> String {
     })
 }
 
+/// Best-effort debugger output. This is a native DLL: it has no logging sink
+/// of its own and the hosting app's stderr may not exist, so panic reports go
+/// to the debugger via OutputDebugStringW (no dependency). Callers pass only a
+/// fixed label: a panic payload can carry user content and this sink is not
+/// audited by `tools/log-gate.ps1`.
+fn debug_log(msg: &str) {
+    #[cfg(windows)]
+    {
+        let mut wide: Vec<u16> = msg.encode_utf16().collect();
+        wide.push(0);
+        // SAFETY: OutputDebugStringW reads a NUL-terminated wide string that
+        // outlives the call; it has no other contract and returns nothing.
+        unsafe { OutputDebugStringW(wide.as_ptr()) };
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = msg;
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" {
+    fn OutputDebugStringW(lpoutputstring: *const u16);
+}
+
+/// Runs one C ABI body and contains any unwind. Since Rust 1.81 a panic
+/// crossing `extern "C"` aborts the whole host process, so the barrier is
+/// mandatory even where the body "cannot" panic. A fixed label (never the
+/// payload, which can carry user content) is logged and `None` is returned;
+/// callers map that to their documented error/null value.
+fn catch_at_abi<R>(what: &str, f: impl FnOnce() -> R) -> Option<R> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(value) => Some(value),
+        Err(_payload) => {
+            debug_log(&format!("parser-capi: panic in {what} caught at the C ABI"));
+            None
+        }
+    }
+}
+
 fn into_cstring(s: String) -> *mut c_char {
     match CString::new(s) {
         Ok(c) => c.into_raw(),
@@ -184,26 +224,50 @@ fn into_cstring(s: String) -> *mut c_char {
     }
 }
 
+// Test-only one-shot trigger: forces a panic inside a C ABI body so the
+// barrier can be asserted without a real engine failure.
+#[cfg(test)]
+thread_local! {
+    static FORCE_ABI_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn abi_panic_hook() {
+    if FORCE_ABI_PANIC.with(|p| p.replace(false)) {
+        panic!("test-forced panic inside the C ABI");
+    }
+}
+
 /// Parse `{"input", "mode", ...}` → `{"output", "candidates", "db"}`.
 /// The caller owns the returned buffer and releases it with `avro_free`.
+///
+/// Returns null on either an invalid argument (null `json`, or output that
+/// cannot be represented as a C string) or a panic caught at the ABI
+/// boundary: both are the same documented error return, so callers cannot
+/// tell them apart and should treat null as "no output".
 ///
 /// # Safety
 /// `json` must be null or a valid NUL-terminated C string.
 #[no_mangle]
 pub unsafe extern "C" fn avro_parse(json: *const c_char) -> *mut c_char {
-    if json.is_null() {
-        return std::ptr::null_mut();
-    }
-    // SAFETY: C ABI contract — the caller passes a valid NUL-terminated pointer per avro_parse's documented contract; null-checked above.
-    let req: Request = match unsafe { CStr::from_ptr(json) }
-        .to_str()
-        .ok()
-        .and_then(|s| serde_json::from_str(s).ok())
-    {
-        Some(r) => r,
-        None => return into_cstring(r#"{"error":"bad request"}"#.to_string()),
-    };
-    into_cstring(parse(&req))
+    catch_at_abi("avro_parse", || {
+        #[cfg(test)]
+        abi_panic_hook();
+        if json.is_null() {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: C ABI contract — the caller passes a valid NUL-terminated pointer per avro_parse's documented contract; null-checked above.
+        let req: Request = match unsafe { CStr::from_ptr(json) }
+            .to_str()
+            .ok()
+            .and_then(|s| serde_json::from_str(s).ok())
+        {
+            Some(r) => r,
+            None => return into_cstring(r#"{"error":"bad request"}"#.to_string()),
+        };
+        into_cstring(parse(&req))
+    })
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// Free a buffer returned by `avro_parse`.
@@ -212,10 +276,14 @@ pub unsafe extern "C" fn avro_parse(json: *const c_char) -> *mut c_char {
 /// `ptr` must be null or a buffer returned by `avro_parse` (and not freed twice).
 #[no_mangle]
 pub unsafe extern "C" fn avro_free(ptr: *mut c_char) {
-    if !ptr.is_null() {
-        // SAFETY: the pointer was produced by into_cstring in this module; the API contract assigns ownership of returned buffers to avro_free (freeing a foreign pointer would be UB and is out of contract).
-        unsafe { drop(CString::from_raw(ptr)) };
-    }
+    // A panic while freeing is caught and the buffer is deliberately not
+    // retried: a leak beats an abort across the C ABI.
+    let _ = catch_at_abi("avro_free", || {
+        if !ptr.is_null() {
+            // SAFETY: the pointer was produced by into_cstring in this module; the API contract assigns ownership of returned buffers to avro_free (freeing a foreign pointer would be UB and is out of contract).
+            unsafe { drop(CString::from_raw(ptr)) }
+        }
+    });
 }
 
 #[cfg(test)]
@@ -323,5 +391,19 @@ mod tests {
                 "per-request reset() must not clear bigram history"
             );
         });
+    }
+
+    /// Since Rust 1.81 an unwind across `extern "C"` aborts the process. The
+    /// barrier must turn a panic into the documented null return instead.
+    #[test]
+    fn panic_at_the_c_abi_returns_null_instead_of_unwinding() {
+        FORCE_ABI_PANIC.with(|p| p.set(true));
+        let json = CString::new("{}").unwrap();
+        let out = unsafe { avro_parse(json.as_ptr()) };
+        assert!(out.is_null(), "a panic must map to the null error return");
+        // One-shot hook: the next call runs normally.
+        let out = unsafe { avro_parse(json.as_ptr()) };
+        assert!(!out.is_null());
+        unsafe { avro_free(out) };
     }
 }

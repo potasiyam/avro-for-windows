@@ -16,7 +16,7 @@ engine. A tray icon and a settings app come with it.
 - **Suggestions while you type.** Candidates appear in a window beside the
   caret that matches the Windows light, dark or high-contrast theme. They are
   re-ranked by a language model (SmartRank), with word completion and
-  next-word prediction. All three are on by default and can be turned off in
+  next-word prediction. All three are off by default and can be turned on in
   Settings.
 - **It keeps out of password fields**, where it does not compose.
 - **Settings app** for typing options, presets, theme, the user dictionary and
