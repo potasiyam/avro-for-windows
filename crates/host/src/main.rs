@@ -625,6 +625,9 @@ struct Host {
     hotkey_vk: u32,
     last_badge: Option<(bool, bool, u32)>,
     last_click_ms: i64,
+    /// Middle-click debounce, kept separate from `last_click_ms` so a
+    /// middle-click (Settings) never suppresses the next left-click toggle.
+    last_settings_click_ms: i64,
     last_version: u32,
     /// The advised input-profile activation sink — kept alive here,
     /// unadvised on exit.
@@ -1574,8 +1577,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
             }
             if mouse == WM_MBUTTONUP {
-                // Middle click is a shortcut to Settings; no debounce needed.
-                with_host(|h| h.spawn_settings());
+                // Middle click is a shortcut to Settings. Its own timestamp:
+                // reusing the left-click one would let a middle-click swallow
+                // the next left-click toggle (and vice versa).
+                with_host(|h| {
+                    let now = now_ms();
+                    if now - h.last_settings_click_ms >= click_debounce_ms() {
+                        h.last_settings_click_ms = now;
+                        probe("host: tray middle-click opening settings");
+                        h.spawn_settings();
+                    } else {
+                        probe("host: tray middle-click within debounce — ignored");
+                    }
+                });
             }
             if mouse == WM_LBUTTONUP {
                 with_host(|h| {
@@ -2155,6 +2169,7 @@ fn main() {
             hotkey_vk: 0,
             last_badge: None,
             last_click_ms: 0,
+            last_settings_click_ms: 0,
             last_version: 0,
             activation: None,
             active_tids: std::collections::HashMap::new(),
