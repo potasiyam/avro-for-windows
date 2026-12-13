@@ -1514,7 +1514,9 @@ struct DeferredMsg {
 /// hidden host window: the app-private WM_APP..=0xBFFF range (badge, tray,
 /// update-install/check results, pill...), WM_HOTKEY (posted by the OS), and
 /// the value-only WM_WTSSESSION_CHANGE/WM_DISPLAYCHANGE. Everything else -
-/// WM_TIMER/WM_PAINT (coalesced/recomputed, so dropping one loses nothing),
+/// WM_TIMER/WM_PAINT (WM_PAINT is coalesced/recomputed; the update-check timer
+/// is periodic, so a dropped tick is not lost forever - the check it would
+/// have run is delayed by at most one interval, up to 24 h),
 /// menu tracking, WM_SETTINGCHANGE, WM_NCCALCSIZE, WM_GETMINMAXINFO - falls
 /// through to exactly one DefWindowProcW as before.
 ///

@@ -179,7 +179,9 @@ fn parse(req: &Request) -> String {
 
 /// Best-effort debugger output. This is a native DLL: it has no logging sink
 /// of its own and the hosting app's stderr may not exist, so panic reports go
-/// to the debugger via OutputDebugStringW (no dependency, no user content).
+/// to the debugger via OutputDebugStringW (no dependency). Callers pass only a
+/// fixed label: a panic payload can carry user content and this sink is not
+/// audited by `tools/log-gate.ps1`.
 fn debug_log(msg: &str) {
     #[cfg(windows)]
     {
@@ -202,20 +204,14 @@ unsafe extern "system" {
 
 /// Runs one C ABI body and contains any unwind. Since Rust 1.81 a panic
 /// crossing `extern "C"` aborts the whole host process, so the barrier is
-/// mandatory even where the body "cannot" panic. The payload is logged and
-/// `None` is returned; callers map that to their documented error/null value.
+/// mandatory even where the body "cannot" panic. A fixed label (never the
+/// payload, which can carry user content) is logged and `None` is returned;
+/// callers map that to their documented error/null value.
 fn catch_at_abi<R>(what: &str, f: impl FnOnce() -> R) -> Option<R> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
         Ok(value) => Some(value),
-        Err(payload) => {
-            let msg = payload
-                .downcast_ref::<&str>()
-                .map(|s| (*s).to_string())
-                .or_else(|| payload.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "<non-string panic payload>".to_string());
-            debug_log(&format!(
-                "parser-capi: panic in {what} caught at the C ABI: {msg}"
-            ));
+        Err(_payload) => {
+            debug_log(&format!("parser-capi: panic in {what} caught at the C ABI"));
             None
         }
     }
