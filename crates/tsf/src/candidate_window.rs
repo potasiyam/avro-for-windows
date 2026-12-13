@@ -1273,9 +1273,14 @@ pub(crate) fn pill_hidden_for_app(hidden_apps: &[String], exe: &str) -> bool {
 }
 
 /// Per-app opt-out for the pill, read live: true when the executable of the
-/// foreground process is in the persisted hidden list. The hive is read per
-/// evaluation (foreground/focus events, not keystrokes) so a right-click
-/// menu flip or a settings-app edit applies without a restart.
+/// foreground process is in the persisted hidden list. The hive is read on
+/// every evaluation so a right-click menu flip or a settings-app edit
+/// applies without a restart. Evaluations happen on foreground/focus events
+/// AND on the anchor path (every composition update, i.e. per keystroke
+/// while composing) - that is one HKCU open + REG_SZ read per keystroke,
+/// accepted as negligible next to the TSF composition work itself, in
+/// exchange for no cache to invalidate (a pid-keyed cache would miss a
+/// settings edit while the same app stays foreground).
 ///
 /// `fg_pid` is the foreground owner the caller already read for
 /// `pill_visible`: taking it (instead of querying the foreground again)
@@ -1508,6 +1513,13 @@ unsafe fn show_pill_app_menu(hwnd: HWND) -> LRESULT {
         let Some(guard) = MenuOpenGuard::enter() else {
             return LRESULT(0);
         };
+        // Consume the captured app BEFORE the window-state check: an early
+        // return must not leave a stale target behind (the next right-click
+        // would overwrite it anyway - this just makes the invariant explicit).
+        let Some((exe, display)) = PILL_MENU_TARGET.with(|target| target.borrow_mut().take())
+        else {
+            return LRESULT(0); // no app to attribute the choice to
+        };
         let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
         if p == 0 {
             return LRESULT(0);
@@ -1517,10 +1529,6 @@ unsafe fn show_pill_app_menu(hwnd: HWND) -> LRESULT {
         // Captured at WM_RBUTTONUP (see there): never re-query here, or a
         // foreground change between click and dispatch would target a
         // different app than the one the user right-clicked.
-        let Some((exe, display)) = PILL_MENU_TARGET.with(|target| target.borrow_mut().take())
-        else {
-            return LRESULT(0); // no app to attribute the choice to
-        };
         // An app in the hidden list has its pill hidden, so it cannot be
         // right-clicked: this menu only ever offers to hide.
         let label = format!("Hide in {display}");
