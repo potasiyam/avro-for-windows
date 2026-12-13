@@ -122,6 +122,19 @@ public class PersistDialectTests
     }
 
     [Theory]
+    [InlineData(null, new string[0])]
+    [InlineData("", new string[0])]
+    [InlineData("  , ", new string[0])]
+    [InlineData("Notepad.exe", new[] { "notepad.exe" })]
+    [InlineData(" chrome.EXE , notepad.exe ", new[] { "chrome.exe", "notepad.exe" })]
+    public void Pill_hidden_apps_parse_is_comma_separated_and_lowercased(string? raw, string[] expected)
+    {
+        // Per-app pill opt-out: the C# twin of tsf/settings.rs
+        // pill_hidden_apps_from_raw (same wire format, same matching rule).
+        Assert.Equal(expected, Persist.ParsePillHiddenApps(raw));
+    }
+
+    [Theory]
     [InlineData(null, false)]
     [InlineData("", false)]
     [InlineData("  ", false)]

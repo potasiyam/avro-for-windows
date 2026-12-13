@@ -1112,9 +1112,15 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             // with the input context. A DIRECT hide, not a re-evaluation: a
             // same-process foreground must not resurrect it mid-loss. The
             // sync path (foreground hook / focus regain) re-shows it.
+            // The right-click menu runs a modal loop on this thread and
+            // owns the pill: hiding it would dismiss the menu. Same guard
+            // as sync_mode_pill_visibility / the candidate-strip anchor
+            // path; the menu's tail re-sync hides the pill once it closes.
             let pill = *self.mode_pill.borrow();
             if let Some(pill) = pill {
-                pill.hide();
+                if !crate::candidate_window::pill_menu_open() {
+                    pill.hide();
+                }
             }
         } else {
             // Focus (re)gained on this thread: re-advise the layout sink the
@@ -2116,20 +2122,35 @@ impl TextService_Impl {
         let Some(pill) = *self.mode_pill.borrow() else {
             return; // ModePill is Copy — the borrow ends before any Win32 call
         };
+        // The right-click menu runs a modal loop on this thread: a queued
+        // probe or foreground WinEvent dispatched inside it must not hide
+        // (and thereby dismiss) the menu's owner.
+        if crate::candidate_window::pill_menu_open() {
+            return;
+        }
+        if self.mode_pill_should_show() {
+            pill.show_near_foreground();
+        } else {
+            pill.hide();
+        }
+    }
+
+    /// The ONE pill visibility decision for this thread: the
+    /// foreground/editable rule plus the per-app opt-out veto, read live.
+    /// Shared by `sync_mode_pill_visibility` and the candidate strip's
+    /// anchor path, so typing in an opted-out app cannot re-show the pill.
+    fn mode_pill_should_show(&self) -> bool {
         // SAFETY: pointerless Win32 thread/state query; nothing to violate.
         let self_tid = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
         let (fg_tid, fg_pid) = crate::candidate_window::foreground_owner();
-        if crate::candidate_window::pill_visible(
+        crate::candidate_window::pill_show_decision(
             self_tid,
             std::process::id(),
             fg_tid,
             fg_pid,
             self.pill_editable_context.get(),
-        ) {
-            pill.show_near_foreground();
-        } else {
-            pill.hide();
-        }
+            crate::candidate_window::pill_hidden_for_foreground_pid(fg_pid),
+        )
     }
 
     /// Apply our display attribute to the composition range so hosts style
@@ -2298,7 +2319,19 @@ impl TextService_Impl {
                 // — they return above).
                 let pill = *self.mode_pill.borrow();
                 if let Some(pill) = pill {
-                    pill.anchor_next_to(window.hwnd());
+                    // Same decision as sync_mode_pill_visibility: the strip
+                    // showing must not re-show a pill the per-app opt-out
+                    // (or the foreground rule) hides. The right-click menu
+                    // runs a modal loop on this thread, so while it is open
+                    // leave the pill alone: hiding it would dismiss the menu
+                    // the user is using.
+                    if crate::candidate_window::pill_menu_open() {
+                        // The menu owns the pill; neither move nor hide it.
+                    } else if self.mode_pill_should_show() {
+                        pill.anchor_next_to(window.hwnd());
+                    } else {
+                        pill.hide();
+                    }
                 }
             }
         } else {

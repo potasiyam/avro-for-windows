@@ -91,6 +91,15 @@
                 </settings:SettingsCard.HeaderIcon>
                 <ToggleSwitch x:Name="PillToggle" OnContent="" OffContent="" Toggled="PillToggle_Toggled" AutomationProperties.Name="Touch mode pill" />
             </settings:SettingsCard>
+            <settings:SettingsCard x:Name="PillAppsCard">
+                <settings:SettingsCard.HeaderIcon>
+                    <SymbolIcon Symbol="TouchPointer" />
+                </settings:SettingsCard.HeaderIcon>
+                <StackPanel Spacing="6">
+                    <StackPanel x:Name="PillAppsPanel" Spacing="4" />
+                    <TextBlock x:Name="PillAppsEmpty" Style="{StaticResource CaptionTextBlockStyle}" />
+                </StackPanel>
+            </settings:SettingsCard>
             <settings:SettingsCard x:Name="TkbCard">
                 <settings:SettingsCard.HeaderIcon>
                     <SymbolIcon Symbol="TouchPointer" />
