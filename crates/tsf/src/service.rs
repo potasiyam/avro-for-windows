@@ -1110,9 +1110,15 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             // with the input context. A DIRECT hide, not a re-evaluation: a
             // same-process foreground must not resurrect it mid-loss. The
             // sync path (foreground hook / focus regain) re-shows it.
+            // The right-click menu runs a modal loop on this thread and
+            // owns the pill: hiding it would dismiss the menu. Same guard
+            // as sync_mode_pill_visibility / the candidate-strip anchor
+            // path; the menu's tail re-sync hides the pill once it closes.
             let pill = *self.mode_pill.borrow();
             if let Some(pill) = pill {
-                pill.hide();
+                if !crate::candidate_window::pill_menu_open() {
+                    pill.hide();
+                }
             }
         } else {
             // Focus (re)gained on this thread: re-advise the layout sink the
