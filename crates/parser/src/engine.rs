@@ -609,8 +609,10 @@ impl Engine {
         // #47: when autocorrect actually changed the conversion (T1 != T2) the
         // classic precedence table lets T1 beat the dictionary, so SmartRank
         // must not demote it. Pull T1 out, rank the rest, reinsert it first.
+        // The pin also requires the autocorrect OPTION: with it off the
+        // dictionary may still change T1, but classic selects T2.
         // No fire (T1 == T2) or SmartRank off → the old path, byte-identical.
-        let pin_autocorrect = lm_ordered && t1 != t2;
+        let pin_autocorrect = lm_ordered && self.options.autocorrect && t1 != t2;
         if lm_ordered {
             let lm = self.lm.as_ref().expect("checked above");
             let prev = self.history.back().map(|s| s.as_str());

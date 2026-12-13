@@ -312,3 +312,29 @@ fn autocorrect_still_wins_with_smartrank_off() {
     assert_eq!(committed, t1, "classic: autocorrect beats the dictionary");
     assert_eq!(e.selected_index(), Some(0));
 }
+
+/// #47 companion: with the autocorrect OPTION off the dictionary can still
+/// change T1 internally, but classic selects T2 - so SmartRank must not pin T1.
+#[test]
+fn autocorrect_option_off_does_not_pin() {
+    require_real_db!();
+    let t1 = format!("{B_1}{B_0}{B_M}"); // ১০ম
+    let t2 = format!("{B_1}{B_0}{B_TH}"); // ১০থ
+    let mut e = Engine::new(EngineOptions {
+        phonetic_mode: PhoneticMode::Dict,
+        smart_rank: true,
+        autocorrect: false,
+        ..Default::default()
+    });
+    e.attach_db(WordDb::open(&common::db_path()).expect("open Database.db3"));
+    e.with_autocorrect(Autocorrect::load(&common::repo_data("autodict.dct")));
+    e.attach_lm(std::sync::Arc::new(TestLm::new(&[(&t2, 999_999)])));
+    let committed = typed(&mut e, "10th");
+    assert_eq!(
+        e.last_candidates()[0],
+        t2,
+        "option off: the LM order stands, T1 is not pinned"
+    );
+    assert_eq!(committed, t2, "classic selects T2 when autocorrect is off");
+    assert_ne!(e.last_candidates()[0], t1);
+}
