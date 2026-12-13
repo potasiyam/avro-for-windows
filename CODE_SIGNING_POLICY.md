@@ -39,10 +39,13 @@ Get-FileHash .\AvroKeyboard-<version>.msi -Algorithm SHA256
 ```
 
 The published SHA-256 sidecar guards against download corruption and
-man-in-the-middle tampering; it does not protect against compromise of the
-release itself, because the artifact and its hash come from the same
-release. Authenticode signature verification is the user-verification path
-once release signing exists.
+tampering with a single artifact; it does not protect against compromise of
+the release itself, because the artifact and its hash come from the same
+release. It also does not stop a man in the middle: the sidecar is fetched
+from the same host over a separate connection, so anyone who can alter the
+bundle in transit can alter the sidecar too. TLS is what stops the man in
+the middle. Authenticode signature verification is the user-verification
+path once release signing exists.
 
 ## Reporting a problem
 
