@@ -1287,27 +1287,6 @@ impl Host {
         }
     }
 
-    /// Ask before a user-initiated Exit. Yes = exit, No (or a dismissed box)
-    /// = nothing happens. Owner is the host window, so the prompt cannot hide
-    /// behind another app. The post-install exit and WM_CLOSE teardown never
-    /// come through here.
-    fn confirm_exit(&self) -> bool {
-        let text = wide(EXIT_CONFIRM_TEXT);
-        let title = wide(EXIT_CONFIRM_TITLE);
-        // SAFETY: MessageBoxW with local wide buffers and our own hwnd; a
-        // declined prompt is a no-op. MB_DEFBUTTON2 keeps Enter on "No" for
-        // this destructive Yes/No question (same style as install_update).
-        let answer = unsafe {
-            MessageBoxW(
-                Some(self.hwnd),
-                PCWSTR(text.as_ptr()),
-                PCWSTR(title.as_ptr()),
-                MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
-            )
-        };
-        answer == IDYES
-    }
-
     fn spawn_settings(&mut self) {
         // Single instance first (#65): if the WinUI settings app already
         // holds its mutex, reveal the existing window via its show event
@@ -1448,6 +1427,32 @@ fn with_host<R>(f: impl FnOnce(&mut Host) -> R) -> Option<R> {
     unsafe { HOST.as_mut() }.map(f)
 }
 
+/// Ask before a user-initiated Exit. Yes = exit; No, or a box dismissed with
+/// Esc, = nothing happens (MB_YESNO maps Esc to No). Owner is the host window,
+/// so the prompt cannot hide behind another app. The post-install exit and
+/// WM_CLOSE teardown never come through here.
+///
+/// A free function on purpose: MessageBoxW runs a modal loop that pumps
+/// messages, so a re-entrant wndproc path could alias the `&mut Host` a
+/// `with_host` borrow would hold for the duration of the prompt.
+fn confirm_exit(owner: HWND) -> bool {
+    let text = wide(EXIT_CONFIRM_TEXT);
+    let title = wide(EXIT_CONFIRM_TITLE);
+    // SAFETY: MessageBoxW with local wide buffers and a window handle owned
+    // by this process; a declined prompt is a no-op. MB_DEFBUTTON2 keeps
+    // Enter on "No" for this destructive Yes/No question (same style as
+    // install_update).
+    let answer = unsafe {
+        MessageBoxW(
+            Some(owner),
+            PCWSTR(text.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+        )
+    };
+    answer == IDYES
+}
+
 // SAFETY: host window wndproc: HOST (below) is set before window creation and this is the process's only UI thread; every branch handles one message with locals — never unwraps, never re-enters TSF (the TIP posts WM_APP_BADGE here instead).
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
@@ -1546,16 +1551,27 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 unsafe {
                     let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
                 }
-                with_host(|h| match chosen {
-                    MENU_TOGGLE => h.toggle(true),
-                    MENU_SETTINGS => h.spawn_settings(),
-                    MENU_CHECK_UPDATES => h.check_and_reschedule(true),
-                    MENU_INSTALL_UPDATE => h.install_update(),
-                    MENU_TOUCH_KEYBOARD => h.toggle_touch_keyboard(),
-                    MENU_ABOUT => h.show_about(),
-                    MENU_EXIT if h.confirm_exit() => h.exit(),
-                    _ => {}
-                });
+                // MENU_EXIT is handled AFTER the borrow: the confirm prompt is
+                // modal (MessageBoxW pumps messages), and a re-entrant wndproc
+                // path while a `with_host` closure holds `&mut Host` would
+                // alias it. Capture the owner hwnd under the borrow, ask
+                // outside it, and re-enter only to actually exit.
+                if chosen == MENU_EXIT {
+                    let owner = with_host(|h| h.hwnd).unwrap_or(hwnd);
+                    if confirm_exit(owner) {
+                        with_host(|h| h.exit());
+                    }
+                } else {
+                    with_host(|h| match chosen {
+                        MENU_TOGGLE => h.toggle(true),
+                        MENU_SETTINGS => h.spawn_settings(),
+                        MENU_CHECK_UPDATES => h.check_and_reschedule(true),
+                        MENU_INSTALL_UPDATE => h.install_update(),
+                        MENU_TOUCH_KEYBOARD => h.toggle_touch_keyboard(),
+                        MENU_ABOUT => h.show_about(),
+                        _ => {}
+                    });
+                }
             }
             if mouse == WM_MBUTTONUP {
                 // Middle click is a shortcut to Settings; no debounce needed.
