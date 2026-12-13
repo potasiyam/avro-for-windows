@@ -706,6 +706,15 @@ mod tests {
         assert!(!o.enable_jo_nukta);
         let o = options_from_getter(&getter_of(&[("PipeToDot", "garbage")]));
         assert!(o.pipe_to_dot);
+        // The Smart trio defaults OFF: a malformed value must not turn any on.
+        let o = options_from_getter(&getter_of(&[
+            ("SmartRank", "garbage"),
+            ("Predict", "maybe"),
+            ("WordCompletion", ""),
+        ]));
+        assert!(!o.smart_rank);
+        assert!(!o.predict);
+        assert!(!o.word_completion);
     }
 
     #[test]
@@ -783,7 +792,7 @@ mod tests {
             restore_saved_candidate: true,
             predict: false,
             fuzzy_match: false,
-            word_completion: true,
+            word_completion: false,
             lm_bigram_weight: 1.0,
         };
         // Encode via the same dialect the DLL's `options_from_getter` accepts.
@@ -801,7 +810,7 @@ mod tests {
             ("TabBrowsing", "YES"),
             ("FollowCaretByDefault", "YES"),
             ("SaveCandidate", "YES"),
-            ("SmartRank", "NO"), // saved NO must survive (explicit NO ≠ absent key: absent now defaults YES)
+            ("SmartRank", "NO"), // saved NO must survive (explicit NO ≠ absent key: absent now defaults NO)
         ];
         let got = options_from_getter(&getter_of(&encoded));
         // Compare field-by-field (EngineOptions is not PartialEq).
@@ -825,6 +834,9 @@ mod tests {
         // RestoreSavedCandidate is absent in the encoded list and must
         // inherit SaveCandidate 'YES' (twin of the DLL).
         assert_eq!(got.restore_saved_candidate, want.restore_saved_candidate);
+        // WordCompletion is absent in the encoded list and must fall back to
+        // the OFF default rather than the old `true` fixture value.
+        assert_eq!(got.word_completion, want.word_completion);
     }
 
     #[test]
