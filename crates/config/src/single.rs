@@ -241,11 +241,12 @@ mod tests {
     fn config_show_signal_reaches_the_holder() {
         // Host→app reveal path (#65): the app holds its show event for its
         // lifetime, the host's signal_named must land on it, and the host's
-        // own event must stay untouched — the two pairs are disjoint by
-        // name. Hermetic: both fixture events use per-run names, so neither
-        // a real tray host nor a parallel test can flake this check by
-        // touching the production events (issue #57). Goes through the
-        // production primitives (`held_event_named`/`peek_signaled`, which
+        // own event must stay untouched until it is the target — the two
+        // pairs are disjoint by name. Hermetic: both fixture events use
+        // per-run names, so neither a real tray host nor a parallel test
+        // can flake this check by touching the production events (issue
+        // #57). Goes through the production primitives
+        // (`held_event_named`/`peek_signaled`, which
         // `held_show_event`/`show_signaled` wrap with the constant names).
         assert_ne!(
             SHOW_EVENT_NAME, CONFIG_SHOW_EVENT_NAME,
@@ -265,10 +266,19 @@ mod tests {
         assert!(peek_signaled(app), "signal_named must set the held event");
         assert!(
             !peek_signaled(host),
-            "the host's own show event must stay unsignaled"
+            "signal_named must target by name, not signal every event"
+        );
+        // And the other direction, so the pair check above is not just the
+        // namespace keeping two unrelated events apart (#58 review): the
+        // same primitive must be able to set the host event when asked.
+        signal_named(&host_name);
+        assert!(
+            peek_signaled(host),
+            "signal_named must also reach the host event by name"
         );
         unsafe {
             let _ = ResetEvent(app);
+            let _ = ResetEvent(host);
             let _ = CloseHandle(app);
             let _ = CloseHandle(host);
         }
