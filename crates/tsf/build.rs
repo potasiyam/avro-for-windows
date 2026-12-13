@@ -20,7 +20,20 @@ fn main() {
         .join("..")
         .join("assets")
         .join("avro.ico");
-    res.set_icon(icon.to_str().expect("repo path is utf-8"));
+    // Cargo's default rule reruns a build script when *any* file in the
+    // package changes. Emitting even one explicit rerun directive replaces
+    // that default wholesale, so every input we actually depend on must be
+    // listed: build.rs itself, and the icon embedded below. Miss the icon
+    // and an edited avro.ico silently keeps the stale embedded resource.
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed={}", icon.display());
+    if !icon.exists() {
+        panic!("icon not found: {}", icon.display());
+    }
+    res.set_icon(
+        icon.to_str()
+            .unwrap_or_else(|| panic!("non-UTF-8 icon path: {:?}", icon)),
+    );
     res.set("ProductName", "Avro Keyboard");
     res.set(
         "FileDescription",
