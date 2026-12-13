@@ -514,6 +514,9 @@ impl Engine {
 
         // The dictionary pipeline (:1188-1219).
         let mut w: Vec<String> = Vec::new();
+        // Length of `w`'s EXACT-search part: word completion appends after
+        // it, and SmartRank partitions on this boundary (group-aware rank).
+        let mut exact_len = 0usize;
         if (1..=MAX_ENGLISH_LENGTH).contains(&mid_len) {
             // Unreachable-panic proof (#66): compose() early-returns on
             // self.db.is_none() above, so Some is guaranteed here.
@@ -552,6 +555,7 @@ impl Engine {
             }
             self.pad_results(&s_ignore, &e_ignore, &mut results);
             w = results;
+            exact_len = w.len();
 
             // Word completion: full dictionary words extending the typed
             // prefix, appended AFTER the exact rows so the default selection
@@ -627,7 +631,24 @@ impl Engine {
             } else {
                 None
             };
-            list = smartrank_rank(lm.as_ref(), prev, self.options.lm_bigram_weight, list);
+            // Group-aware rank: G1 = rows that are EXACT dictionary matches
+            // for the buffer (a row is G1 iff it is one of w's exact rows;
+            // T1/T2 qualify iff they equal one), G2 = everything else
+            // (completion rows and non-dictionary T1/T2 transliterations).
+            // Each group is LM-ranked with the same scoring (stable, so ties
+            // keep classic order), then G1 precedes G2: a completion can
+            // never outrank the direct transliteration (`fiks` -> ফিক্স)
+            // while a junk T1 still cannot jump above the exact rows. String
+            // equality against the exact rows is the membership test - the
+            // rows are few and the boundary is exact_len.
+            let exact_rows = &w[..exact_len];
+            let (mut g1, mut g2): (Vec<String>, Vec<String>) = list
+                .into_iter()
+                .partition(|c| exact_rows.iter().any(|e| e == c));
+            g1 = smartrank_rank(lm.as_ref(), prev, self.options.lm_bigram_weight, g1);
+            g2 = smartrank_rank(lm.as_ref(), prev, self.options.lm_bigram_weight, g2);
+            g1.extend(g2);
+            list = g1;
             if let Some(pinned) = pinned {
                 list.insert(0, pinned);
             }

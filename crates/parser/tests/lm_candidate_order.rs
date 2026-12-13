@@ -3,10 +3,10 @@
 //! when SmartRank is off or no LM is attached.
 //!
 //! Real-DB facts (committed Database.db3): `ekta` classic list is
-//! [এক্টা, একতা, একটা, ekta] (issue #25 shows the same four rows in a
+//! [এক্তা, একতা, একটা, ekta] (issue #25 shows the same four rows in a
 //! different tie order) with the default selection on row 1 though the LM
 //! has never seen row 0. Verified unigrams, measured from the real data/lm
-//! pack (lm-pack-v1): একটা=79599, একতা=396, এক্টা=0 — the TestLm scores in
+//! pack (lm-pack-v1): একটা=79599, একতা=396, এক্তা=0 — the TestLm scores in
 //! these tests reproduce them.
 //!
 //! Needs the real DB (loud skip otherwise). The order tests use the shared
@@ -46,12 +46,15 @@ fn typed(e: &mut Engine, word: &str) -> String {
     out
 }
 
-/// The real-DB rows of `ekta`, built from bangla constants.
+/// The `ekta` preview rows, built from bangla constants: the two exact
+/// dictionary rows (একতা, একটা) and the non-dictionary conjunct
+/// transliteration T1 = এক্তা (U+098F U+0995 U+09CD U+09A4 U+09BE),
+/// which is absent from Database.db3.
 fn ekta_rows() -> (String, String, String) {
     (
         format!("{B_E}{B_K}{B_TT}{B_AAKAR}"),           // একটা
         format!("{B_E}{B_K}{B_T}{B_AAKAR}"),            // একতা
-        format!("{B_E}{B_K}{B_HASANTA}{B_T}{B_AAKAR}"), // এক্টা
+        format!("{B_E}{B_K}{B_HASANTA}{B_T}{B_AAKAR}"), // এক্তা
     )
 }
 
@@ -60,19 +63,19 @@ fn ekta_rows() -> (String, String, String) {
 #[test]
 fn ekta_is_lm_ordered_with_row_zero_selected() {
     require_real_db!();
-    let (ekta, ekta_alt, ekta_half) = ekta_rows();
+    let (ekta, ekta_alt, ekta_conjunct) = ekta_rows();
     let mut e = engine(
         true,
         Some(TestLm::new(&[
             (&ekta, 79599),
             (&ekta_alt, 396),
-            (&ekta_half, 0),
+            (&ekta_conjunct, 0),
         ])),
     );
     let committed = typed(&mut e, "ekta");
     assert_eq!(
         e.last_candidates(),
-        &[ekta.clone(), ekta_alt, ekta_half, "ekta".to_string()],
+        &[ekta.clone(), ekta_alt, ekta_conjunct, "ekta".to_string()],
         "whole Bengali list ordered by LM unigram, raw English last"
     );
     assert_eq!(committed, ekta, "row 0 is the default selection");
@@ -86,20 +89,20 @@ fn ekta_is_lm_ordered_with_row_zero_selected() {
 #[test]
 fn english_row_stays_last_even_when_the_lm_scores_it_highest() {
     require_real_db!();
-    let (ekta, ekta_alt, ekta_half) = ekta_rows();
+    let (ekta, ekta_alt, ekta_conjunct) = ekta_rows();
     let mut e = engine(
         true,
         Some(TestLm::new(&[
             (&ekta, 79599),
             (&ekta_alt, 396),
-            (&ekta_half, 0),
+            (&ekta_conjunct, 0),
             (&"ekta".to_string(), 999_999),
         ])),
     );
     let committed = typed(&mut e, "ekta");
     assert_eq!(
         e.last_candidates(),
-        &[ekta.clone(), ekta_alt, ekta_half, "ekta".to_string()],
+        &[ekta.clone(), ekta_alt, ekta_conjunct, "ekta".to_string()],
         "the raw English row stays last despite the top LM score"
     );
     assert_eq!(committed, ekta, "row 0 stays a Bengali candidate");
@@ -111,9 +114,9 @@ fn english_row_stays_last_even_when_the_lm_scores_it_highest() {
 #[test]
 fn ekta_classic_order_when_smartrank_is_off() {
     require_real_db!();
-    let (ekta, ekta_alt, ekta_half) = ekta_rows();
+    let (ekta, ekta_alt, ekta_conjunct) = ekta_rows();
     let classic = vec![
-        ekta_half,
+        ekta_conjunct,
         ekta_alt.clone(),
         ekta.clone(),
         "ekta".to_string(),
@@ -135,12 +138,12 @@ fn ekta_classic_order_when_smartrank_is_off() {
 #[test]
 fn ekta_classic_order_without_lm() {
     require_real_db!();
-    let (ekta, ekta_alt, ekta_half) = ekta_rows();
+    let (ekta, ekta_alt, ekta_conjunct) = ekta_rows();
     let mut e = engine(true, None);
     let committed = typed(&mut e, "ekta");
     assert_eq!(
         e.last_candidates(),
-        &[ekta_half, ekta_alt.clone(), ekta, "ekta".to_string()]
+        &[ekta_conjunct, ekta_alt.clone(), ekta, "ekta".to_string()]
     );
     assert_eq!(committed, ekta_alt);
     assert_eq!(e.selected_index(), Some(1));
@@ -188,18 +191,23 @@ fn tumi_is_lm_ordered_with_row_zero_selected() {
     assert_eq!(e.selected_index(), Some(0));
 }
 
-/// Ties in LM score keep the classic relative order (stable sort).
+/// Ties in LM score keep the classic relative order WITHIN each provenance
+/// group (stable sort). With all-zero unigrams the exact rows (একতা, একটা)
+/// keep their classic order in G1; the non-dictionary conjunct T1 (এক্তা)
+/// is G2 and follows them. There is deliberately no "all ties → classic
+/// order" fallback: with a real pack ties are unreachable, and such a
+/// fallback would mask LM-wiring failures.
 #[test]
-fn lm_ties_keep_classic_relative_order() {
+fn lm_ties_keep_classic_relative_order_within_group() {
     require_real_db!();
-    let (ekta, ekta_alt, ekta_half) = ekta_rows();
-    // All-zero unigrams: every score ties → classic order survives.
+    let (ekta, ekta_alt, ekta_conjunct) = ekta_rows();
+    // All-zero unigrams: every score ties → classic order survives per group.
     let mut e = engine(true, Some(TestLm::new(&[])));
     typed(&mut e, "ekta");
     assert_eq!(
         e.last_candidates(),
-        &[ekta_half, ekta_alt, ekta, "ekta".to_string()],
-        "stable sort: ties keep classic order"
+        &[ekta_alt, ekta, ekta_conjunct, "ekta".to_string()],
+        "stable sort: ties keep classic order inside each group, exact rows first"
     );
     assert_eq!(e.selected_index(), Some(0), "LM mode still selects row 0");
 }
@@ -213,7 +221,7 @@ fn lm_ties_keep_classic_relative_order() {
 fn ekta_is_lm_ordered_with_the_real_lm() {
     require_real_db!();
     let lm = require_real_lm!();
-    let (ekta, _ekta_alt, _ekta_half) = ekta_rows();
+    let (ekta, _ekta_alt, _ekta_conjunct) = ekta_rows();
     let mut e = Engine::new(EngineOptions {
         phonetic_mode: PhoneticMode::Dict,
         smart_rank: true,
@@ -232,6 +240,38 @@ fn ekta_is_lm_ordered_with_the_real_lm() {
         "the raw English row stays last"
     );
     assert_eq!(committed, ekta, "row 0 is the default selection");
+    assert_eq!(e.selected_index(), Some(0));
+}
+
+/// #57 regression with the REAL LM: the non-dictionary conjunct T1 (এক্তা)
+/// must not sit at the top of the preview list - the exact dictionary row
+/// একটা is row 0 and the default commit. The rest of the list is not pinned
+/// (exact rows and completions may shift with the pack).
+#[test]
+fn ekta_real_lm_keeps_the_conjunct_artifact_off_the_top() {
+    require_real_db!();
+    let lm = require_real_lm!();
+    let (ekta, _ekta_alt, ekta_conjunct) = ekta_rows();
+    let mut e = Engine::new(EngineOptions {
+        phonetic_mode: PhoneticMode::Dict,
+        smart_rank: true,
+        ..Default::default()
+    });
+    e.attach_db(WordDb::open(&common::db_path()).expect("open Database.db3"));
+    e.with_autocorrect(Autocorrect::load(&common::repo_data("autodict.dct")));
+    e.attach_lm(std::sync::Arc::new(lm));
+
+    let committed = typed(&mut e, "ekta");
+    let list = e.last_candidates();
+    assert_eq!(
+        list[0], ekta,
+        "the exact dictionary row heads the list: {list:?}"
+    );
+    assert_ne!(
+        list[0], ekta_conjunct,
+        "the non-dictionary conjunct T1 must not be promoted: {list:?}"
+    );
+    assert_eq!(committed, ekta, "একটা commits");
     assert_eq!(e.selected_index(), Some(0));
 }
 
@@ -280,20 +320,20 @@ fn autocorrected_row_is_pinned_first_under_smartrank() {
 #[test]
 fn no_autocorrect_fire_keeps_the_lm_order() {
     require_real_db!();
-    let (ekta, ekta_alt, ekta_half) = ekta_rows();
+    let (ekta, ekta_alt, ekta_conjunct) = ekta_rows();
     // `ekta` is not an autocorrect entry: T1 == T2, so nothing is pinned.
     let mut e = engine(
         true,
         Some(TestLm::new(&[
             (&ekta, 10),
             (&ekta_alt, 100),
-            (&ekta_half, 1),
+            (&ekta_conjunct, 1),
         ])),
     );
     let committed = typed(&mut e, "ekta");
     assert_eq!(
         e.last_candidates(),
-        &[ekta_alt.clone(), ekta, ekta_half, "ekta".to_string()],
+        &[ekta_alt.clone(), ekta, ekta_conjunct, "ekta".to_string()],
         "the pure LM order survives untouched"
     );
     assert_eq!(committed, ekta_alt);
@@ -337,4 +377,111 @@ fn autocorrect_option_off_does_not_pin() {
     );
     assert_eq!(committed, t2, "classic selects T2 when autocorrect is off");
     assert_ne!(e.last_candidates()[0], t1);
+}
+
+/// #57 requirement 3: the #47 autocorrect pin is unchanged by group-aware
+/// ranking. `capti` fires autocorrect (T1 != T2); even when the LM strongly
+/// prefers the next row, T1 stays pinned at index 0 and is committed.
+#[test]
+fn capti_autocorrect_pin_stays_row_zero() {
+    require_real_db!();
+    // Probe the list first to learn T1 and the runner-up row.
+    let mut probe = engine(true, Some(TestLm::new(&[])));
+    let t1 = probe.convert("capti");
+    typed(&mut probe, "capti");
+    assert_eq!(probe.last_candidates()[0], t1, "T1 heads the list");
+    let rival = probe.last_candidates()[1].clone();
+    assert_ne!(rival, t1);
+
+    let mut e = engine(true, Some(TestLm::new(&[(&rival, 999_999), (&t1, 0)])));
+    let committed = typed(&mut e, "capti");
+    assert_eq!(
+        e.last_candidates()[0],
+        t1,
+        "the #47 pin keeps T1 at row 0: {:?}",
+        e.last_candidates()
+    );
+    assert_eq!(committed, t1, "the pinned row is the default selection");
+    assert_eq!(e.selected_index(), Some(0));
+}
+
+/// #57 requirement 4: when T1 is a NON-dictionary transliteration but exact
+/// dictionary rows exist, an exact row must commit. `ttha` converts to
+/// ত্থা (absent from the DB) while তথা/থা/ঠা are exact matches; the LM is
+/// given a huge unigram for T1 to prove the GROUP boundary, not the score,
+/// decides.
+#[test]
+fn exact_dictionary_row_outranks_a_junk_t1() {
+    require_real_db!();
+    let mut probe = engine(false, None);
+    let t1 = probe.convert("ttha");
+    typed(&mut probe, "ttha");
+    let classic = probe.last_candidates().to_vec();
+    let exact_rows: Vec<String> = classic
+        .iter()
+        .filter(|c| **c != t1 && **c != "ttha")
+        .cloned()
+        .collect();
+    assert!(!exact_rows.is_empty(), "exact rows exist: {classic:?}");
+
+    let mut e = engine(true, Some(TestLm::new(&[(&t1, 999_999)])));
+    let committed = typed(&mut e, "ttha");
+    let list = e.last_candidates();
+    assert!(
+        exact_rows.contains(&committed),
+        "an exact row commits, got {committed:?}: {list:?}"
+    );
+    assert_ne!(committed, t1, "the junk T1 must not win");
+    assert_eq!(e.selected_index(), Some(0));
+    let pos_t1 = list.iter().position(|c| *c == t1).expect("T1 present");
+    for row in &exact_rows {
+        let p = list
+            .iter()
+            .position(|c| c == row)
+            .expect("exact row present");
+        assert!(
+            p < pos_t1,
+            "exact {row:?} must precede the junk T1: {list:?}"
+        );
+    }
+}
+
+/// #57 SaveCandidate guard: a remembered manual pick still wins the
+/// selection over BOTH the exact-group row and the #47 pin. The user picks
+/// a non-top row, then re-types the same buffer: the remembered row is
+/// present and selected while the pin still heads the list.
+#[test]
+fn remembered_pick_wins_over_exact_group_and_the_autocorrect_pin() {
+    require_real_db!();
+    let mut e = engine(true, Some(TestLm::new(&[])));
+    let t1 = e.convert("capti");
+    typed(&mut e, "capti");
+    assert_eq!(e.last_candidates()[0], t1, "pin heads the list");
+    let remembered = e.last_candidates()[3].clone();
+    assert_ne!(remembered, t1);
+    assert_ne!(remembered, e.last_candidates()[1].clone(), "a non-top row");
+    assert_eq!(e.select_candidate(3), Some(remembered.clone()));
+    e.reset();
+
+    let committed = typed(&mut e, "capti");
+    assert_eq!(
+        e.last_candidates()[0],
+        t1,
+        "the pin is still row 0 on re-type: {:?}",
+        e.last_candidates()
+    );
+    assert_eq!(
+        committed, remembered,
+        "the remembered pick wins over the pin and the exact group"
+    );
+    let pos = e
+        .last_candidates()
+        .iter()
+        .position(|c| *c == remembered)
+        .expect("remembered row present");
+    assert!(
+        pos > 1,
+        "the remembered row is not the pin or the top exact row"
+    );
+    assert_eq!(e.selected_index(), Some(pos));
 }
