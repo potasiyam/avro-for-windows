@@ -719,8 +719,15 @@ impl Engine {
                 let Some(b_suffix) = self.suffix.get(&is_suffix) else {
                     continue;
                 };
-                let stem_len = ilen - is_suffix.chars().count();
-                if let Some((_, stem_results)) = &self.phonetic_cache[stem_len] {
+                // to_lowercase can EXPAND ('İ' → "i" + combining dot, 2 chars),
+                // so the expanded suffix may be longer than the middle it came
+                // from. Underflowing here indexed phonetic_cache out of bounds.
+                let Some(stem_len) = ilen.checked_sub(is_suffix.chars().count()) else {
+                    continue;
+                };
+                if let Some((_, stem_results)) =
+                    self.phonetic_cache.get(stem_len).and_then(Option::as_ref)
+                {
                     for stem in stem_results {
                         temp.push(splice_suffix(stem, b_suffix));
                     }
@@ -1797,6 +1804,21 @@ mod tests {
         let mut rows = vec!["Z".to_string(), "A".to_string(), "A".to_string()];
         e.add_suffix("a", &mut rows);
         assert_eq!(rows, vec!["A".to_string(), "Z".to_string()]);
+    }
+
+    #[test]
+    fn add_suffix_expanding_lowercase_cannot_underflow_stem_len() {
+        // 'İ' (U+0130) lowercases to TWO chars ("i" + combining dot above).
+        // A Suffix row equal to that expanded tail is therefore LONGER than
+        // the tail it came from: `ilen - is_suffix.chars().count()` underflowed
+        // (debug panic) and indexed phonetic_cache out of bounds (release).
+        let mut e = Engine::new(EngineOptions::default());
+        let expanded = "İİ".to_lowercase();
+        e.attach_db(temp_db(&[("A", &["আমি"])], &[(expanded.as_str(), "ের")]));
+        let mut rows = Vec::new();
+        e.add_suffix("aİİ", &mut rows);
+        // No panic; the stem slot is empty so nothing splices.
+        assert!(rows.is_empty());
     }
 
     #[test]

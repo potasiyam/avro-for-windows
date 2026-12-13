@@ -1647,14 +1647,18 @@ impl TextService_Impl {
         unsafe {
             let mut sel = [TF_SELECTION::default(); 1];
             let mut fetched = 0u32;
-            if ctx
+            let got = ctx
                 .GetSelection(ec, TF_DEFAULT_SELECTION, &mut sel, &mut fetched)
-                .is_err()
-                || fetched != 1
-            {
+                .is_ok();
+            // MSDN: the caller must release TF_SELECTION.range. windows-rs
+            // stores it in ManuallyDrop; take it out so the COM reference is
+            // released on every path (on an error path it is None - nothing to
+            // release).
+            let sel_range = std::mem::ManuallyDrop::take(&mut sel[0].range);
+            if !got || fetched != 1 {
                 return false; // can't tell — assume inside (conservative)
             }
-            let Some(sel_range) = (*sel[0].range).clone() else {
+            let Some(sel_range) = sel_range else {
                 return false;
             };
             let Ok(start_cmp) = comp_range.CompareStart(ec, &sel_range, TF_ANCHOR_START) else {
@@ -1737,10 +1741,14 @@ impl TextService_Impl {
                         let mut fetched = 0u32;
                         ctx.GetSelection(ec, TF_DEFAULT_SELECTION, &mut sel, &mut fetched)
                             .ok()?;
+                        // MSDN: release TF_SELECTION.range. Taking it out of
+                        // ManuallyDrop transfers ownership; the drop releases
+                        // the COM reference.
+                        let range = std::mem::ManuallyDrop::take(&mut sel[0].range);
                         if fetched == 0 {
                             return None;
                         }
-                        let range = (*sel[0].range).clone()?;
+                        let range = range?;
                         range.Collapse(ec, TF_ANCHOR_END).ok()?;
                         range
                     }
