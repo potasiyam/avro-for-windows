@@ -245,6 +245,11 @@ fn abi_panic_hook() {
 /// Parse `{"input", "mode", ...}` → `{"output", "candidates", "db"}`.
 /// The caller owns the returned buffer and releases it with `avro_free`.
 ///
+/// Returns null on either an invalid argument (null `json`, or output that
+/// cannot be represented as a C string) or a panic caught at the ABI
+/// boundary: both are the same documented error return, so callers cannot
+/// tell them apart and should treat null as "no output".
+///
 /// # Safety
 /// `json` must be null or a valid NUL-terminated C string.
 #[no_mangle]
@@ -275,6 +280,8 @@ pub unsafe extern "C" fn avro_parse(json: *const c_char) -> *mut c_char {
 /// `ptr` must be null or a buffer returned by `avro_parse` (and not freed twice).
 #[no_mangle]
 pub unsafe extern "C" fn avro_free(ptr: *mut c_char) {
+    // A panic while freeing is caught and the buffer is deliberately not
+    // retried: a leak beats an abort across the C ABI.
     let _ = catch_at_abi("avro_free", || {
         if !ptr.is_null() {
             // SAFETY: the pointer was produced by into_cstring in this module; the API contract assigns ownership of returned buffers to avro_free (freeing a foreign pointer would be UB and is out of contract).
