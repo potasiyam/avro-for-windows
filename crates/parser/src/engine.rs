@@ -514,9 +514,13 @@ impl Engine {
 
         // The dictionary pipeline (:1188-1219).
         let mut w: Vec<String> = Vec::new();
-        // Length of `w`'s EXACT-search part: word completion appends after
-        // it, and SmartRank partitions on this boundary (group-aware rank).
-        let mut exact_len = 0usize;
+        // Length of `w`'s classic-pipeline part - EVERYTHING before word
+        // completion (the exact search, fuzzy-on-miss rows, add_suffix,
+        // similar_sort, abbreviation and affix padding): word completion
+        // appends after it, and SmartRank partitions on this boundary
+        // (group-aware rank: G1 = classic rows, G2 = completions +
+        // non-dictionary transliterations).
+        let mut classic_len = 0usize;
         if (1..=MAX_ENGLISH_LENGTH).contains(&mid_len) {
             // Unreachable-panic proof (#66): compose() early-returns on
             // self.db.is_none() above, so Some is guaranteed here.
@@ -555,7 +559,7 @@ impl Engine {
             }
             self.pad_results(&s_ignore, &e_ignore, &mut results);
             w = results;
-            exact_len = w.len();
+            classic_len = w.len();
 
             // Word completion: full dictionary words extending the typed
             // prefix, appended AFTER the exact rows so the default selection
@@ -631,20 +635,23 @@ impl Engine {
             } else {
                 None
             };
-            // Group-aware rank: G1 = rows that are EXACT dictionary matches
-            // for the buffer (a row is G1 iff it is one of w's exact rows;
-            // T1/T2 qualify iff they equal one), G2 = everything else
-            // (completion rows and non-dictionary T1/T2 transliterations).
+            // Group-aware rank: G1 = the classic pipeline's rows for the
+            // buffer (everything before completions - a row is G1 iff it is
+            // one of w[..classic_len]; T1/T2 qualify iff they equal one),
+            // G2 = everything else (completion rows and non-dictionary
+            // T1/T2 transliterations). Note G1 is the whole classic output,
+            // not only strict exact-search hits: with FuzzyMatch on, fuzzy
+            // rows are G1 too.
             // Each group is LM-ranked with the same scoring (stable, so ties
             // keep classic order), then G1 precedes G2: a completion can
             // never outrank the direct transliteration (`fiks` -> ফিক্স)
-            // while a junk T1 still cannot jump above the exact rows. String
-            // equality against the exact rows is the membership test - the
-            // rows are few and the boundary is exact_len.
-            let exact_rows = &w[..exact_len];
+            // while a junk T1 still cannot jump above the classic rows.
+            // String equality against those rows is the membership test -
+            // the rows are few and the boundary is classic_len.
+            let classic_rows = &w[..classic_len];
             let (mut g1, mut g2): (Vec<String>, Vec<String>) = list
                 .into_iter()
-                .partition(|c| exact_rows.iter().any(|e| e == c));
+                .partition(|c| classic_rows.iter().any(|e| e == c));
             g1 = smartrank_rank(lm.as_ref(), prev, self.options.lm_bigram_weight, g1);
             g2 = smartrank_rank(lm.as_ref(), prev, self.options.lm_bigram_weight, g2);
             g1.extend(g2);
