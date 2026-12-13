@@ -5,6 +5,7 @@
 # and static labels - NEVER search queries, composition, or candidate text.
 # Regenerate with -Update, but REVIEW the diff: the gate is only as good
 # as the audit behind this file.
+?
 {}: committing word
 {}: no context, word state dropped
 {tag}: hkl=0x{:X}
@@ -36,10 +37,15 @@ badge: announced activate tid={tid}
 badge: announced deactivate tid={tid}
 badge: PostMessageW failed for hwnd=0x{hwnd:X}: {e}
 badge: published hwnd=0x{hwnd:X} not alive — announce dropped
+Bangla
+BN
 cand: first show cloak_hr={:?} cloak={cloak}
 candidate window created
 candidate window destroyed
 caret anchor [{}] (GetTextExt): {:?}
+cleared
+closed
+Closed
 composition terminated by host; engine reset
 deactivate: keystroke-mgr cast failed: {err}
 deactivate: thread-mgr ITfSource cast failed: {err}
@@ -54,8 +60,11 @@ DllRegisterServer: TSF sees bn-BD profile immediately: {visible}
 DoEditSession Cancel (empty)
 DoEditSession Commit
 DoEditSession PredictSelect({idx})
+EN
 EndComposition (cancel) failed: {e}
 EndComposition failed: {e}
+FAILED
+FAILED ({e})
 host badge: {}
 host badge: ChangeWindowMessageFilterEx failed: {e}
 host badge: icon build FAILED — keeping the previous icon
@@ -75,6 +84,7 @@ host startup: CreateWindowExW failed 10x — exiting
 host startup: GetModuleHandleW(None) failed — exiting
 host toggle: {} (ok={} failure={:?})
 host toggle: switch failed - showing balloon
+host touch keyboard: toggle FAILED
 host touch keyboard: toggled
 host update: check failed (failures={failures})
 host update: install failed (code={code})
@@ -132,6 +142,7 @@ langbar: GetIcon queried
 langbar: GetInfo queried
 langbar: GetStatus queried
 langbar: Show({})
+Latin
 latin-preedit final SetText failed: {e}
 layout reanchor: edit session refused hr={:?} — fail open
 lm attached: {:?} variant={}
@@ -140,13 +151,17 @@ loading bundled autocorrect from {:?}
 loading user autocorrect from {:?}
 mode pill: created
 mode pill: destroyed
+no text input — keep achieved
+open
 openclose compartment: {}
 openclose: advised (initial {})
+Opened
 pill gate: edit session not granted hr=0x{:08X} editable={:?} - hidden
 pill gate: edit session refused hr={:?} - hidden
 pill gate: granted, read-only decided in phrSession editable={:?}
 pill: click toggled compartment
 pill: editable text context={}
+posted
 process_key vk=0x{:02X} eaten={} composing={} predicting={}
 provider: AdviseSingleSink FAILED hr={e:?}
 provider: FnConfigure Show - opening settings
@@ -177,6 +192,7 @@ reconvert StartComposition failed: {e}
 request {} -> {:?}
 selection left composition range: finalizing word
 session-active gate: ours={} hkl_bangla={} en_avro={} (was={})
+set
 SetCompositionLanguage failed: {e}
 settings version {ver}: re-reading registry
 StartComposition failed: {e}
@@ -189,6 +205,7 @@ switch_to_english: {text}
 tabtip: COM toggle failed ({e}) — trying tabtip.exe
 tabtip: COM toggle ok
 tabtip: killed for preference re-read — relaunching
+tabtip: layout preference already in sync — no restart
 tabtip: layout preference synced (TabTip restarted)
 tabtip: not running — no relaunch needed
 tabtip: spawn {} failed: {e}
