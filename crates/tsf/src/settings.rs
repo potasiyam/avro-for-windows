@@ -117,6 +117,67 @@ fn touch_pill_from_getter(get: impl Fn(&str) -> Option<String>) -> bool {
     }
 }
 
+/// Per-app pill opt-out (`TouchModePillHiddenApps` REG_SZ, comma-separated
+/// executable file names matched case-insensitively). Absent = no per-app
+/// opt-outs. The global `TouchModePill` still decides whether the pill exists
+/// at all; this list only hides it in the named apps. Mirrors
+/// `Core/Persist.cs::ParsePillHiddenApps`.
+pub const KEY_TOUCH_PILL_HIDDEN_APPS: &str = "TouchModePillHiddenApps";
+
+/// The persisted per-app opt-out list (lowercase exe names, order kept).
+pub fn load_touch_pill_hidden_apps() -> Vec<String> {
+    let key = CURRENT_USER.open(APP_KEY).ok();
+    pill_hidden_apps_from_raw(
+        key.as_ref()
+            .and_then(|k| k.get_string(KEY_TOUCH_PILL_HIDDEN_APPS).ok())
+            .as_deref(),
+    )
+}
+
+/// Pure decode of the REG_SZ list: comma-separated, trimmed, lowercased,
+/// empty entries dropped. ASCII lowering matches the executable-name domain
+/// and `pill_hidden_for_app`'s case-insensitive compare (Persist.cs uses
+/// ToLowerInvariant on the same value). ASCII-only matching is by design:
+/// a non-ASCII exe name would not match (documented limitation).
+fn pill_hidden_apps_from_raw(raw: Option<&str>) -> Vec<String> {
+    raw.unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// Add or remove one app in the per-app pill opt-out list. Returns false
+/// when the hive is not writable. Removing the last entry DELETES the value
+/// (absent key = the default: no opt-outs).
+pub fn set_touch_pill_hidden_app(app: &str, hidden: bool) -> bool {
+    let app = app.trim().to_ascii_lowercase();
+    if app.is_empty() {
+        return false;
+    }
+    let mut apps = load_touch_pill_hidden_apps();
+    let present = apps.iter().any(|a| a == &app);
+    if hidden == present {
+        return true; // already in the desired state
+    }
+    if hidden {
+        apps.push(app);
+    } else {
+        apps.retain(|a| a != &app);
+    }
+    apps.sort();
+    apps.dedup();
+    let Ok(key) = CURRENT_USER.create(APP_KEY) else {
+        return false;
+    };
+    if apps.is_empty() {
+        key.remove_value(KEY_TOUCH_PILL_HIDDEN_APPS).is_ok()
+    } else {
+        key.set_string(KEY_TOUCH_PILL_HIDDEN_APPS, apps.join(","))
+            .is_ok()
+    }
+}
+
 /// Pure mapping from a (name → REG_SZ string) getter to `EngineOptions`, with
 /// Avro's documented defaults baked in. Split out so the mapping is unit-
 /// testable without touching the real registry.
@@ -159,10 +220,10 @@ fn options_from_getter(get: impl Fn(&str) -> Option<String>) -> EngineOptions {
         tab_browsing: yes("TabBrowsing", true),        // reg 'YES'
         follow_caret: yes("FollowCaretByDefault", true), // reg 'Yes'
         save_candidate: yes("SaveCandidate", true),    // reg 'YES'
-        // OUR option (classic has no such key): default YES since the
-        // 2026-11-06 full-installer directive (LM pack bundles in the MSI);
-        // an explicit NO restores classic exact-only ordering.
-        smart_rank: yes("SmartRank", true),
+        // OUR option (classic has no such key): OFF by default (issue #6);
+        // an explicit YES enables LM re-ranking (the LM pack still bundles
+        // in the MSI). An explicit NO keeps classic exact-only ordering.
+        smart_rank: yes("SmartRank", false),
         // OUR extension: inject a remembered CandidateDict pick when the
         // search can't produce it (classic's override is contains()-gated,
         // so such memories were stored but never shown). MERGED TOGGLE: one
@@ -178,17 +239,16 @@ fn options_from_getter(get: impl Fn(&str) -> Option<String>) -> EngineOptions {
             _ => yes("SaveCandidate", true), // absent/malformed → merged default
         },
         // Next-word prediction: after each commit, offer the LM's top
-        // successors. Inert until an LM pack passes the DLL's probe (bundled
-        // since the 2026-11-06 full-installer directive); default YES.
-        predict: yes("Predict", true),
+        // successors. Inert until an LM pack passes the DLL's probe; OFF by
+        // default (issue #6) — opt in via the registry/GUI.
+        predict: yes("Predict", false),
         // Fuzzy-on-miss: zero exact match → bounded-distance dictionary
         // rows. PARKED (reach below the bar) — key exists so resumption is
         // a registry flip.
         fuzzy_match: yes("FuzzyMatch", false),
         // Word completion: mid-word, offer full words that extend the
-        // prefix. Default YES (2026-11-06 full-installer directive); an
-        // explicit NO restores classic exact-only.
-        word_completion: yes("WordCompletion", true),
+        // prefix. OFF by default (issue #6) — opt in via the registry/GUI.
+        word_completion: yes("WordCompletion", false),
         // SmartRank context weight β (measured baseline 1.0). Deliberately
         // NOT registry-exposed: the config GUI has no knob for it.
         lm_bigram_weight: 1.0,
@@ -528,7 +588,7 @@ mod tests {
     #[test]
     fn absent_keys_use_defaults() {
         // Avro-faithful except the OUR-default keys: phonetic_mode is DICT,
-        // and the smart trio is YES (2026-11-06 full-installer directive).
+        // and the smart trio is OFF (issue #6).
         let o = options_from_getter(|_| None);
         assert!(!o.enable_jo_nukta); // 'NO'
         assert!(o.pipe_to_dot); // 'YES'
@@ -546,11 +606,10 @@ mod tests {
         assert!(o.save_candidate); // reg 'YES'
                                    // MERGED TOGGLE: absent RSC inherits SaveCandidate 'YES'.
         assert!(o.restore_saved_candidate);
-        // OUR options: absent = YES (2026-11-06 full-installer directive);
-        // an explicit NO restores classic behavior.
-        assert!(o.smart_rank);
-        assert!(o.predict);
-        assert!(o.word_completion);
+        // OUR options: absent = NO (issue #6); an explicit YES turns them on.
+        assert!(!o.smart_rank);
+        assert!(!o.predict);
+        assert!(!o.word_completion);
     }
 
     #[test]
@@ -618,6 +677,54 @@ mod tests {
         assert!(!latin_preedit_from_getter(|_| None));
         assert!(!latin_preedit_from_getter(|_| Some("garbage".into())));
         assert!(latin_preedit_from_getter(|_| Some("yes".into())));
+    }
+
+    #[test]
+    fn pill_hidden_apps_parse_comma_list() {
+        // Per-app pill opt-out: a comma-separated REG_SZ of executable file
+        // names, matched case-insensitively. Absent/blank entries vanish.
+        assert!(pill_hidden_apps_from_raw(None).is_empty());
+        assert!(pill_hidden_apps_from_raw(Some("  , ")).is_empty());
+        assert_eq!(
+            pill_hidden_apps_from_raw(Some("Notepad.exe, chrome.EXE")),
+            vec!["notepad.exe".to_string(), "chrome.exe".to_string()]
+        );
+    }
+
+    /// RAII restore for the per-app list in the real hive: a panic in the
+    /// round-trip test below must not leave the user's registry modified.
+    struct HiveRestore(Option<String>);
+
+    impl Drop for HiveRestore {
+        fn drop(&mut self) {
+            if let Ok(k) = CURRENT_USER.create(APP_KEY) {
+                match &self.0 {
+                    Some(v) => {
+                        let _ = k.set_string(KEY_TOUCH_PILL_HIDDEN_APPS, v);
+                    }
+                    None => {
+                        let _ = k.remove_value(KEY_TOUCH_PILL_HIDDEN_APPS);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pill_hidden_app_round_trips_in_the_hive() {
+        // Real-hive round trip (the publish_mode_open precedent), with the
+        // user's own list saved and restored around it (RAII: also on panic).
+        let before = CURRENT_USER
+            .open(APP_KEY)
+            .ok()
+            .and_then(|k| k.get_string(KEY_TOUCH_PILL_HIDDEN_APPS).ok());
+        let _restore = HiveRestore(before);
+        let app = format!("avro-selftest-{}.exe", std::process::id());
+        assert!(set_touch_pill_hidden_app(&app, true));
+        assert!(load_touch_pill_hidden_apps().iter().any(|a| a == &app));
+        assert!(set_touch_pill_hidden_app(&app, true)); // idempotent
+        assert!(set_touch_pill_hidden_app(&app, false));
+        assert!(!load_touch_pill_hidden_apps().iter().any(|a| a == &app));
     }
 
     #[test]

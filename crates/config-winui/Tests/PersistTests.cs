@@ -29,10 +29,10 @@ public class PersistDialectTests
         Assert.True(o.TabBrowsing);
         Assert.True(o.FollowCaret);
         Assert.True(o.SaveCandidate);
-        Assert.True(o.SmartRank);
-        Assert.True(o.Predict);
-        Assert.False(o.FuzzyMatch); // parked (G2 under bar) — not flipped by the 2026-11-06 directive
-        Assert.True(o.WordCompletion);
+        Assert.False(o.SmartRank);
+        Assert.False(o.Predict);
+        Assert.False(o.FuzzyMatch); // parked (G2 under bar)
+        Assert.False(o.WordCompletion);
 
         // #135 toggle persistence dialect (pure C# twin of Rust
         // update_check_enabled): absent = ON, 0 = OFF, any nonzero = ON, and
@@ -119,6 +119,19 @@ public class PersistDialectTests
         // #133 Ruling C: the pill is ON by default; TouchModePill is the
         // opt-out (the C# twin of tsf/settings.rs touch_pill_from_getter).
         Assert.Equal(expected, Persist.TouchPillFromGetter(_ => raw));
+    }
+
+    [Theory]
+    [InlineData(null, new string[0])]
+    [InlineData("", new string[0])]
+    [InlineData("  , ", new string[0])]
+    [InlineData("Notepad.exe", new[] { "notepad.exe" })]
+    [InlineData(" chrome.EXE , notepad.exe ", new[] { "chrome.exe", "notepad.exe" })]
+    public void Pill_hidden_apps_parse_is_comma_separated_and_lowercased(string? raw, string[] expected)
+    {
+        // Per-app pill opt-out: the C# twin of tsf/settings.rs
+        // pill_hidden_apps_from_raw (same wire format, same matching rule).
+        Assert.Equal(expected, Persist.ParsePillHiddenApps(raw));
     }
 
     [Theory]

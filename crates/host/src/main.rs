@@ -6,6 +6,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::os::windows::ffi::OsStrExt;
 use std::time::Duration;
 
@@ -47,21 +49,26 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, ChangeWindowMessageFilterEx, CreateIconIndirect, CreatePopupMenu, CreateWindowExW,
     DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, EnumWindows,
-    GetCursorPos, GetWindowThreadProcessId, IsWindow, KillTimer, MessageBoxW,
+    GetCursorPos, GetWindowThreadProcessId, InSendMessageEx, IsWindow, KillTimer, MessageBoxW,
     MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW,
     SetForegroundWindow, SetTimer, TrackPopupMenu, TranslateMessage, EVENT_SYSTEM_FOREGROUND,
-    HICON, ICONINFO, IDYES, MB_DEFBUTTON2, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO,
-    MENU_ITEM_FLAGS, MF_CHECKED, MSG, MSGFLT_ALLOW, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT,
-    SM_CXSMICON, SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE,
-    WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_LBUTTONUP,
-    WM_NULL, WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW,
-    WS_OVERLAPPED, WTS_CONSOLE_CONNECT, WTS_REMOTE_CONNECT, WTS_SESSION_LOGON, WTS_SESSION_UNLOCK,
+    HICON, ICONINFO, IDYES, ISMEX_CALLBACK, ISMEX_NOTIFY, ISMEX_SEND, MB_DEFBUTTON2,
+    MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO, MENU_ITEM_FLAGS, MF_CHECKED, MSG,
+    MSGFLT_ALLOW, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SM_CXSMICON, SW_SHOWNORMAL,
+    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT, WM_APP,
+    WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_QUIT,
+    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_OVERLAPPED,
+    WTS_CONSOLE_CONNECT, WTS_REMOTE_CONNECT, WTS_SESSION_LOGON, WTS_SESSION_UNLOCK,
 };
 
 mod activation_sink;
 mod fetch;
 mod tabtip;
 mod update;
+
+// App-private host messages (`WM_APP`-range). They are re-posted across modal
+// loops (see `defer_while_borrowed`), so their lParam must stay value-only:
+// never a pointer.
 
 /// Tray callback message (`WM_APP`-range).
 const WM_APP_TRAY: u32 = WM_APP + 1;
@@ -78,12 +85,14 @@ const WM_APP_UPDATE_INSTALL_FAILED: u32 = WM_APP + 5;
 static BADGE_HWND: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
 
 /// EVENT_SYSTEM_FOREGROUND hook: every foreground change re-requests a badge
-/// sync. The hook must do no work — just post to our own queue.
+/// sync and carries the new foreground hwnd (0 = none) so the handler can
+/// remember the last NON-shell text window. The hook must do no work — just
+/// post to our own queue.
 // SAFETY: WinEventProc callback: the OS guarantees hhook/hwnd validity for the call; we only read event constants and forward to the host singleton — never unwraps, never blocks (COM-adjacent callback discipline).
 unsafe extern "system" fn badge_winevent_proc(
     _hook: windows::Win32::UI::Accessibility::HWINEVENTHOOK,
     _event: u32,
-    _hwnd: HWND,
+    hwnd: HWND,
     _idobject: i32,
     _idchild: i32,
     _thread: u32,
@@ -94,7 +103,7 @@ unsafe extern "system" fn badge_winevent_proc(
             Some(HWND(raw as *mut _)),
             WM_APP_BADGE,
             WPARAM(0),
-            LPARAM(0),
+            LPARAM(hwnd.0 as isize),
         );
     }
 }
@@ -619,6 +628,15 @@ struct Host {
     /// badge's truth for TSF-aware apps, where the HKL never moves
     /// (no public API reports another thread's active TIP — the DLL announces).
     active_tids: std::collections::HashMap<u32, u32>,
+    /// The last NON-shell text window (the fg WinEvent hook fills it): the
+    /// tray click leaves the shell foreground, so this is the window a
+    /// toggle must target and the only place a per-window HKL may come from.
+    /// Stored as an IDENTITY (hwnd, tid, pid, class) because HWNDs recycle.
+    last_text_target: Option<switch::TextTarget>,
+    /// Re-entrancy guard: the language sink also fires inside our own
+    /// `ActivateProfile`; badge evaluation is deferred while a toggle runs.
+    /// A COUNTER (nested toggles) managed by `SwitchGuard`.
+    switching: u32,
     /// Release page of the version announced in the tray balloon. Set only
     /// after the URL passes the `RELEASE_PAGE_PREFIX` guard; a balloon click
     /// opens this (Details), never a string straight from the API response.
@@ -668,6 +686,24 @@ fn wts_event_needs_republish(event: u32) -> bool {
         event,
         WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT | WTS_SESSION_LOGON | WTS_SESSION_UNLOCK
     )
+}
+
+/// Re-entrancy guard for [`Host::switching`]: a COUNTER (nested toggles)
+/// decremented on drop, so a panic cannot leave the badge permanently
+/// deferred and a nested toggle cannot clear the outer guard.
+struct SwitchGuard<'a>(&'a mut u32);
+
+impl<'a> SwitchGuard<'a> {
+    fn enter(counter: &'a mut u32) -> Self {
+        *counter += 1;
+        Self(counter)
+    }
+}
+
+impl Drop for SwitchGuard<'_> {
+    fn drop(&mut self) {
+        *self.0 = self.0.saturating_sub(1);
+    }
 }
 
 /// Tray tooltip: current mode + the action a left click performs. Pure so
@@ -853,15 +889,30 @@ mod tray_feedback_tests {
 }
 
 impl Host {
-    /// The badge's ONE truth (§badge-announce): the foreground HKL is Bangla, else
-    /// the TIP announced itself active on the foreground app's thread or
-    /// process — packaged apps run the TIP on a worker thread whose HKL
-    /// never moves, so HKL-only call sites snap the badge to EN mid-IME
-    /// until the next fg-hook wake corrects it. `None` = foreground
-    /// unreadable (caller logs "badge unchanged").
-    fn host_bangla(&self, fg: Option<(u32, u16, u32)>) -> Option<bool> {
-        let (fg_tid, langid, fg_pid) = fg?;
-        Some(badge_truth(&self.active_tids, fg_tid, langid, fg_pid))
+    /// The badge's OBSERVED truth from the ONE input source: the remembered
+    /// text window (identity-revalidated) while the shell is foreground,
+    /// else the foreground text window. The shell is never input truth.
+    /// HKL leg + TIP announce are combined by `badge_truth`.
+    fn observed_bangla(&self) -> Option<bool> {
+        let state = switch::input_state(self.last_text_target.as_ref())?;
+        Some(badge_truth(
+            &self.active_tids,
+            state.tid,
+            state.langid,
+            state.pid,
+        ))
+    }
+
+    /// The ONE reconciliation shared by the badge and the toggle
+    /// (achieve -> adopt): an observation is shown only when it was
+    /// achieved; otherwise the last achieved mode stays on screen. A state
+    /// that was merely REQUESTED is never displayed.
+    fn reconcile_badge(&mut self, attempted: Option<bool>, observed: Option<bool>) {
+        let achieved = switch::reconcile(attempted, observed).or_else(switch::achieved_mode);
+        if let Some(b) = achieved {
+            switch::adopt_mode(b);
+            self.apply_badge(b);
+        }
     }
 
     fn apply_badge(&mut self, is_bangla: bool) {
@@ -948,31 +999,39 @@ impl Host {
     }
 
     fn toggle(&mut self, session: bool) {
-        let before = self.host_bangla(switch::foreground_hkl());
-        let status = if session {
-            // Tray click / tray menu: the foreground is the shell or our own
-            // hidden window, so its HKL cannot judge the switch.
-            switch::toggle_status_session()
-        } else {
-            switch::toggle_status()
+        // A': ONE source for the badge and the toggle - the same observed
+        // truth (remembered text window, live HKL + TIP announce) feeds both,
+        // and the same closure re-reads it for the retry/status judgement.
+        let current = self.observed_bangla();
+        let outcome = {
+            // Field-disjoint borrows: the guard owns `switching`, the
+            // closure reads the remembered target and the announced tids.
+            let target = self.last_text_target.as_ref();
+            let tids = &self.active_tids;
+            let observe = move || {
+                let st = switch::input_state(target)?;
+                Some(badge_truth(tids, st.tid, st.langid, st.pid))
+            };
+            let _guard = SwitchGuard::enter(&mut self.switching);
+            switch::toggle(target, current, observe)
         };
+        // B's honest polarity: `ok` is false when the switch did not take.
+        let status = &outcome.status;
         probe(&format!(
             "host toggle: {} (ok={} failure={:?})",
             status.text, status.ok, status.failure
         ));
-        let after = self.host_bangla(switch::foreground_hkl());
+        // Badge from the ACHIEVED state only; a failed switch keeps the last
+        // achieved mode on screen. On success the shell HKL may still read
+        // the old mode, so B shows the mode we switched TO (the next
+        // foreground wake corrects any lie).
+        let after = self.observed_bangla();
+        let observed =
+            badge_after_switch(status.ok, status.target_bangla, after.or(outcome.observed));
+        self.reconcile_badge(Some(status.target_bangla), observed);
         // A swallowed switch used to die in the log; tell the user ONCE per
-        // failure episode, naming their own shortcut. The HKL-only verdict is
-        // blind to TSF windows (their TIP runs on a worker thread whose HKL
-        // never moves), so a mode that actually flipped on the badge truth
-        // counts as success no matter what the HKL said.
-        let ok = status.ok || matches!((before, after), (Some(b), Some(a)) if a != b);
-        // The shell HKL does not follow the switch: after a successful attempt
-        // show the mode we switched TO, not the stale foreground reading.
-        if let Some(b) = badge_after_switch(ok, status.target_bangla, after) {
-            self.apply_badge(b);
-        }
-        if should_balloon_switch_failure(&mut self.switch_failure_ballooned, ok) {
+        // failure episode, naming their own shortcut.
+        if should_balloon_switch_failure(&mut self.switch_failure_ballooned, status.ok) {
             let (vk, mods) = persist::load_mode_switch_key();
             let message = switch_failure_message(&shortcut_label(&vk, &mods));
             probe("host toggle: switch failed - showing balloon");
@@ -981,6 +1040,9 @@ impl Host {
                 self.switch_failure_ballooned = false;
             }
         }
+        // A' target selection already covers the session case (the shell is
+        // never input truth), so `session` needs no separate branch here.
+        let _ = session;
     }
 
     /// Tray "Touch keyboard" item (#188): on-demand TabTip toggle — the
@@ -1407,14 +1469,222 @@ impl Host {
 
 static mut HOST: Option<Host> = None;
 
+thread_local! {
+    /// True while a `&mut Host` borrow is live on this thread. Modal loops
+    /// inside the borrow (TrackPopupMenu, MessageBoxW) pump messages, so a
+    /// nested wndproc call would otherwise create a second live `&mut Host`.
+    static HOST_BORROWED: Cell<bool> = const { Cell::new(false) };
+    /// Messages dispatched while [`HOST_BORROWED`] is set, waiting for the
+    /// outermost borrow guard to release before they are re-posted.
+    static DEFERRED: RefCell<DeferredQueue> = RefCell::new(DeferredQueue::default());
+}
+
+/// Bound on [`DEFERRED`]: a process spamming our window must not grow the
+/// queue without limit. Anything beyond this is dropped with a probe line.
+const DEFERRED_CAP: usize = 64;
+
+/// A message held back during a modal loop, with the window it was sent to.
+#[derive(Clone, Copy, Debug)]
+struct DeferredMsg {
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+}
+
+/// Must a message dispatched while a HOST borrow is live be deferred?
+///
+/// Only a message that came from the queue (posted) may be re-posted. A
+/// message *sent* by another thread carries an lparam that points at
+/// sender-owned memory valid only for the duration of the original call
+/// (WM_SETTINGCHANGE's string, WM_NCCALCSIZE's NCCALCSIZE_PARAMS*,
+/// WM_GETMINMAXINFO's MINMAXINFO*, WM_WINDOWPOSCHANGING's WINDOWPOS*,
+/// WM_COPYDATA, WM_DPICHANGED's RECT*, WM_SETTEXT). Re-posting it and letting
+/// DefWindowProcW handle it a second time would dereference a dangling
+/// pointer, so sent messages are handled once, now, and never queued.
+///
+/// The not-sent-by-another-thread guard alone is not enough: messages sent by
+/// *our own* thread report ISMEX_NOSEND, indistinguishable from posted ones.
+/// Menu tracking (TrackPopupMenu runs on this thread inside the borrow) sends
+/// WM_MENUSELECT/WM_ENTERIDLE/WM_ACTIVATE through this wndproc, so a
+/// hover-heavy menu could fill the 64-entry queue and evict the state-carrying
+/// WM_APP_* messages deferral exists to protect (and the menu messages would
+/// get a duplicate DefWindowProcW pass). Deferral is therefore a whitelist of
+/// messages that are state-carrying, pointer-free and meaningful to this
+/// hidden host window: the app-private WM_APP..=0xBFFF range (badge, tray,
+/// update-install/check results, pill...), WM_HOTKEY (posted by the OS), and
+/// the value-only WM_WTSSESSION_CHANGE/WM_DISPLAYCHANGE. Everything else -
+/// WM_TIMER/WM_PAINT (WM_PAINT is coalesced/recomputed; the update-check timer
+/// is periodic, so a dropped tick is not lost forever - the check it would
+/// have run is delayed by at most one interval, up to 24 h),
+/// menu tracking, WM_SETTINGCHANGE, WM_NCCALCSIZE, WM_GETMINMAXINFO - falls
+/// through to exactly one DefWindowProcW as before.
+///
+/// WM_CLOSE is deferred too, but [`borrowed_action`] handles it separately
+/// because it is deferred whatever its origin: it is never handed to
+/// DefWindowProcW under the borrow (that calls DestroyWindow, and the
+/// synchronous WM_DESTROY it sends is itself a no-op under the borrow, so the
+/// window would be destroyed without `Host::exit` cleanup and without a
+/// WM_QUIT) and never re-posted synchronously (the modal loop would
+/// immediately redispatch it and spin).
+/// A sent WM_SETTINGCHANGE is not re-posted: the palette/badge re-resolve on
+/// the next broadcast or WM_THEMECHANGED. The whitelist is pointer-free by
+/// construction, so re-posting cannot dangle, and the bounded queue stays
+/// meaningful because only genuine state messages can occupy it.
+fn defer_while_borrowed(msg: u32, is_sent_by_other_thread: bool) -> bool {
+    !is_sent_by_other_thread
+        && ((WM_APP..=0xBFFF).contains(&msg)
+            || matches!(msg, WM_HOTKEY | WM_WTSSESSION_CHANGE | WM_DISPLAYCHANGE))
+}
+
+/// What the wndproc does with one message that arrives while
+/// [`HOST_BORROWED`] is set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BorrowedAction {
+    /// Queue it for redelivery once the outermost borrow guard releases.
+    Defer,
+    /// Handle it once with DefWindowProcW, exactly as if no borrow were live.
+    DefProc,
+}
+
+/// Decide how a message dispatched during a live HOST borrow is handled.
+///
+/// WM_CLOSE is deferred whatever its origin, never defaulted and never
+/// re-posted synchronously: DefWindowProcW(WM_CLOSE) destroys the window, and
+/// the synchronous WM_DESTROY is swallowed by the borrow, so the host would die
+/// without `Host::exit` cleanup and without posting WM_QUIT; and a synchronous
+/// re-post is immediately redispatched by the modal loop inside the borrow,
+/// which spins and starves input for the whole menu/MessageBox duration. The
+/// deferral path re-posts it from `drain_deferred` once the borrow is released,
+/// where the normal WM_CLOSE branch runs. A sent WM_CLOSE is safe to defer: the
+/// message carries no pointer payload.
+fn borrowed_action(msg: u32, is_sent_by_other_thread: bool) -> BorrowedAction {
+    if msg == WM_CLOSE || defer_while_borrowed(msg, is_sent_by_other_thread) {
+        BorrowedAction::Defer
+    } else {
+        BorrowedAction::DefProc
+    }
+}
+
+/// FIFO of [`DeferredMsg`], bounded by [`DEFERRED_CAP`]. Pure data so the
+/// decide/queue/cap/drain logic is unit-testable without a window.
+#[derive(Default)]
+struct DeferredQueue {
+    entries: VecDeque<DeferredMsg>,
+}
+
+impl DeferredQueue {
+    /// Queue one message; false when full (the message is then dropped).
+    fn push(&mut self, m: DeferredMsg) -> bool {
+        if self.entries.len() >= DEFERRED_CAP {
+            return false;
+        }
+        self.entries.push_back(m);
+        true
+    }
+
+    /// Oldest queued message (FIFO redelivery order).
+    fn drain_one(&mut self) -> Option<DeferredMsg> {
+        self.entries.pop_front()
+    }
+
+    /// Test-only: the drain loop below stops on `drain_one`, not on this.
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// Re-post every message deferred during the borrow, now that the `&mut Host`
+/// is gone. PostMessageW (not SendMessageW) keeps redelivery asynchronous and
+/// outside this drop; a dead hwnd makes it fail harmlessly.
+fn drain_deferred() {
+    while let Some(m) = DEFERRED.with(|q| q.borrow_mut().drain_one()) {
+        // SAFETY: Win32 call with the message's own hwnd/wparam/lparam; a
+        // destroyed window simply makes PostMessageW return an error.
+        unsafe {
+            let _ = PostMessageW(Some(m.hwnd), m.msg, m.wparam, m.lparam);
+        }
+    }
+}
+
+/// Runs `f` only when no Host borrow is already live on this thread. A
+/// nested call is logged and refused instead of aliasing the outer borrow.
+fn with_borrow_guard<R>(f: impl FnOnce() -> R) -> Option<R> {
+    if HOST_BORROWED.with(|b| b.replace(true)) {
+        probe("host: re-entrant HOST borrow ignored");
+        return None;
+    }
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            HOST_BORROWED.with(|b| b.set(false));
+            // The &mut Host is gone now: redeliver what the modal loop pumped
+            // in while it was live.
+            drain_deferred();
+        }
+    }
+    let _guard = Guard;
+    Some(f())
+}
+
 fn with_host<R>(f: impl FnOnce(&mut Host) -> R) -> Option<R> {
-    #[allow(static_mut_refs)]
-    // SAFETY: HOST is a process-wide static initialized before the window exists; every wndproc callback runs on the single UI thread that created it, so the mutable access is exclusive.
-    unsafe { HOST.as_mut() }.map(f)
+    with_borrow_guard(|| {
+        #[allow(static_mut_refs)]
+        // SAFETY: HOST is a process-wide static initialized before the window exists; every access runs on the single UI thread that created it, and `with_borrow_guard` refuses a nested borrow while a modal loop pumps messages.
+        let host = unsafe { HOST.as_mut() };
+        host.map(f)
+    })
+    .flatten()
 }
 
 // SAFETY: host window wndproc: HOST (below) is set before window creation and this is the process's only UI thread; every branch handles one message with locals — never unwraps, never re-enters TSF (the TIP posts WM_APP_BADGE here instead).
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // A modal loop inside a live HOST borrow pumps messages back here. Never
+    // re-enter the Host (two &mut would alias). Only whitelisted state-carrying
+    // pointer-free messages (WM_APP range, WM_HOTKEY, WM_WTSSESSION_CHANGE,
+    // WM_DISPLAYCHANGE) are queued for redelivery when the outermost borrow
+    // guard is released. Messages *sent* by another thread are not queued:
+    // their lparam may point at sender-owned memory that dies with the send,
+    // so they get DefWindowProcW exactly once; menu tracking, TIMER/PAINT and
+    // everything else likewise fall through once (see `defer_while_borrowed`).
+    // WM_CLOSE is deferred too, whatever its origin: DefWindowProcW(WM_CLOSE)
+    // destroys the window and the synchronous WM_DESTROY would be swallowed by
+    // the borrow, and a synchronous re-post would spin in the modal loop (see
+    // `borrowed_action`).
+    if HOST_BORROWED.with(Cell::get) {
+        // SAFETY: InSendMessageEx only reads this thread's current-message
+        // state; lpreserved is reserved and must be NULL.
+        let is_sent_by_other_thread =
+            unsafe { InSendMessageEx(None) } & (ISMEX_SEND | ISMEX_NOTIFY | ISMEX_CALLBACK) != 0;
+        match borrowed_action(msg, is_sent_by_other_thread) {
+            BorrowedAction::Defer => {
+                let queued = DEFERRED.with(|q| {
+                    q.borrow_mut().push(DeferredMsg {
+                        hwnd,
+                        msg,
+                        wparam,
+                        lparam,
+                    })
+                });
+                if !queued {
+                    probe(&format!(
+                        "host: re-entrant message 0x{msg:04x} dropped (deferred queue full)"
+                    ));
+                }
+                // The message is re-posted by `drain_deferred` once the borrow
+                // is released, so never fall through to DefWindowProcW here: a
+                // deferred WM_CLOSE would call DestroyWindow, and its
+                // synchronous WM_DESTROY is swallowed by the borrow. For the
+                // whitelisted messages DefWindowProcW is a no-op anyway; a
+                // WM_CLOSE dropped on a full queue just leaves the window open
+                // (fail-safe).
+                return LRESULT(0);
+            }
+            BorrowedAction::DefProc => {}
+        }
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    }
     match msg {
         WM_HOTKEY if wparam.0 as i32 == HOTKEY_ID => {
             with_host(|h| {
@@ -1451,6 +1721,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let lp = lparam.0 as usize;
                 let (pid, tid) = ((lp >> 32) as u32, lp as u32);
                 match wparam.0 {
+                    0 => {
+                        // fg-hook: remember the last NON-shell text window as
+                        // an identity (hwnd, tid, pid, focus); the shell and
+                        // our own windows are rejected by capture.
+                        if lp != 0 {
+                            if let Some(t) = switch::TextTarget::capture(HWND(lp as *mut _)) {
+                                h.last_text_target = Some(t);
+                            }
+                        }
+                    }
+                    2 => {
+                        // Language sink: Win+Space moves the HKL with NO
+                        // foreground event, so the achieved cache is stale.
+                        // The sink only INVALIDATES; the live read below is
+                        // the truth.
+                        switch::invalidate_achieved();
+                    }
                     3 => {
                         h.active_tids.insert(tid, pid);
                     }
@@ -1459,24 +1746,30 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                     _ => {}
                 }
-                // Same truth as every other badge path (§badge-announce): HKL leg,
-                // else the announced tid/pid set.
-                let fg = switch::foreground_hkl();
-                let bangla = h.host_bangla(fg);
+                let fg = switch::foreground_input();
+                let bangla = h.observed_bangla();
                 probe(&format!(
-                    "host badge[{src}]: fg={fg:?} tids={} -> {}",
+                    "host badge[{src}]: fg={:?} shell={} tids={} last_text={:?} -> {}",
+                    fg.as_ref()
+                        .map(|s| (s.hwnd, s.tid, s.langid, s.pid, s.focus)),
+                    switch::foreground_is_shell(),
                     h.active_tids.len(),
+                    h.last_text_target.as_ref().map(|t| (t.hwnd, t.tid)),
                     match bangla {
                         Some(true) => "BN",
                         Some(false) => "EN",
-                        // No readable foreground (RDP logoff windows, secure
+                        // No readable text window (RDP logoff windows, secure
                         // desktops): truth unavailable until the next wake —
                         // say so instead of failing silently.
-                        None => "no foreground — unchanged",
+                        None => "no text input — keep achieved",
                     }
                 ));
-                if let Some(bangla) = bangla {
-                    h.apply_badge(bangla);
+                if h.switching > 0 {
+                    // Self-induced callback from our own ActivateProfile:
+                    // the toggle reconciles the badge when it finishes.
+                    probe("host badge: self-induced during toggle — deferred");
+                } else {
+                    h.reconcile_badge(None, bangla);
                 }
             });
             LRESULT(0)
@@ -1570,31 +1863,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             LRESULT(0)
         }
-        WM_SETTINGCHANGE if lparam.0 != 0 => {
-            // Taskbar theme flips broadcast this; re-render the badge tile.
-            // SAFETY: reads the lparam string pointer the OS provides with WM_SETTINGCHANGE; null/UTF-16 conversion is fallible and mapped to false.
-            let is_theme = unsafe {
-                PCWSTR(lparam.0 as *const u16)
-                    .to_string()
-                    .map(|v| v == "ImmersiveColorSet")
-                    .unwrap_or(false)
-            };
-            if is_theme {
-                with_host(|h| {
-                    if let Some(b) = h.host_bangla(switch::foreground_hkl()) {
-                        h.apply_badge(b);
-                    }
-                });
-            }
+        WM_SETTINGCHANGE => {
+            // Taskbar theme flips broadcast this, but ANY same-desktop
+            // process can send it with a garbage lParam: never dereference
+            // it. Re-rendering the badge is cheap and idempotent.
+            with_host(|h| {
+                let observed = h.observed_bangla();
+                h.reconcile_badge(None, observed);
+            });
             LRESULT(0)
         }
         WM_DISPLAYCHANGE => {
             // Resolution/scale change: the small-icon size may have moved —
             // re-render the tile on the next badge evaluation.
             with_host(|h| {
-                if let Some(b) = h.host_bangla(switch::foreground_hkl()) {
-                    h.apply_badge(b);
-                }
+                let observed = h.observed_bangla();
+                h.reconcile_badge(None, observed);
             });
             LRESULT(0)
         }
@@ -1695,6 +1979,175 @@ mod wait_branch_tests {
         // No leg matches a different process/thread.
         assert!(!badge_truth(&tids, 8, 0x0409, 43));
     }
+
+    /// A modal loop inside a `&mut Host` borrow pumps messages back into the
+    /// wndproc; the nested dispatch must not obtain a second `&mut Host`.
+    #[test]
+    fn nested_host_borrow_is_refused_and_released() {
+        let outer = with_borrow_guard(|| {
+            assert!(
+                with_borrow_guard(|| ()).is_none(),
+                "nested borrow must be refused"
+            );
+            7
+        });
+        assert_eq!(outer, Some(7));
+        assert_eq!(
+            with_borrow_guard(|| 8),
+            Some(8),
+            "guard must be released after the outer call"
+        );
+    }
+
+    /// A panic inside the borrow still drops the guard (no poisoned state).
+    #[test]
+    fn host_borrow_guard_releases_on_panic() {
+        let r = std::panic::catch_unwind(|| with_borrow_guard(|| panic!("boom")));
+        assert!(r.is_err());
+        assert_eq!(with_borrow_guard(|| 9), Some(9));
+    }
+
+    fn dummy_msg(n: usize) -> DeferredMsg {
+        DeferredMsg {
+            hwnd: HWND(std::ptr::null_mut()),
+            msg: WM_APP_BADGE,
+            wparam: WPARAM(n),
+            lparam: LPARAM(0),
+        }
+    }
+
+    /// Posted state-carrying messages on the whitelist are redelivered. A
+    /// future state-carrying posted message must be added to
+    /// `defer_while_borrowed`'s whitelist (and to this test), or it will be
+    /// handled once by DefWindowProcW and lost.
+    #[test]
+    fn posted_state_messages_are_deferred() {
+        for msg in [
+            WM_HOTKEY,
+            WM_APP_BADGE,
+            WM_APP_TRAY,
+            WM_APP_UPDATE_INSTALLED,
+            WM_APP_UPDATE_INSTALL_FAILED,
+            WM_WTSSESSION_CHANGE,
+            WM_DISPLAYCHANGE,
+        ] {
+            assert!(
+                defer_while_borrowed(msg, false),
+                "posted 0x{msg:04x} must be deferred"
+            );
+        }
+    }
+
+    /// Anything *sent* by another thread is handled once by DefWindowProcW
+    /// and never re-posted (its lparam may point at memory that dies with the
+    /// send) - even a whitelisted message.
+    #[test]
+    fn sent_messages_are_never_deferred() {
+        use windows::Win32::UI::WindowsAndMessaging::WM_NCCALCSIZE;
+        for msg in [
+            WM_APP_BADGE,
+            WM_HOTKEY,
+            WM_WTSSESSION_CHANGE,
+            WM_DISPLAYCHANGE,
+            WM_SETTINGCHANGE,
+            WM_NCCALCSIZE,
+        ] {
+            assert!(
+                !defer_while_borrowed(msg, true),
+                "sent 0x{msg:04x} must not be deferred"
+            );
+        }
+    }
+
+    /// Menu tracking sends a flood of these from our own thread
+    /// (ISMEX_NOSEND, indistinguishable from posted), and WM_SETTINGCHANGE is
+    /// not pointer-free state: `defer_while_borrowed` never queues them,
+    /// whatever their origin, so they cannot evict WM_APP_* state. (WM_CLOSE is
+    /// deferred separately by `borrowed_action`.)
+    #[test]
+    fn non_whitelisted_messages_are_never_deferred() {
+        use windows::Win32::UI::WindowsAndMessaging::{WM_ACTIVATE, WM_MENUSELECT, WM_NCCALCSIZE};
+        for msg in [
+            WM_SETTINGCHANGE,
+            WM_NCCALCSIZE,
+            WM_MENUSELECT,
+            WM_ACTIVATE,
+            WM_CLOSE,
+        ] {
+            for sent in [false, true] {
+                assert!(
+                    !defer_while_borrowed(msg, sent),
+                    "0x{msg:04x} (sent={sent}) must not be deferred"
+                );
+            }
+        }
+    }
+
+    /// TIMER/PAINT are system-coalesced and dropped whatever their origin.
+    #[test]
+    fn timer_and_paint_are_never_deferred() {
+        use windows::Win32::UI::WindowsAndMessaging::WM_PAINT;
+        for sent in [false, true] {
+            assert!(!defer_while_borrowed(WM_TIMER, sent));
+            assert!(!defer_while_borrowed(WM_PAINT, sent));
+        }
+    }
+
+    /// WM_CLOSE must be deferred while the borrow is live, never handed to
+    /// DefWindowProcW and never re-posted synchronously: DefWindowProcW
+    /// destroys the window (and the synchronous WM_DESTROY is swallowed by the
+    /// borrow, so `Host::exit` cleanup and the WM_QUIT would be skipped), while
+    /// a synchronous re-post is redispatched by the modal loop and spins,
+    /// starving input for the whole menu/MessageBox duration. Deferral re-posts
+    /// it after the borrow is released. Everything else keeps its action.
+    #[test]
+    fn wm_close_is_deferred_while_borrowed() {
+        for sent in [false, true] {
+            assert_eq!(
+                borrowed_action(WM_CLOSE, sent),
+                BorrowedAction::Defer,
+                "WM_CLOSE (sent={sent}) must be deferred: re-posting spins in the modal loop, defaulting destroys the window"
+            );
+        }
+        assert_eq!(borrowed_action(WM_APP, false), BorrowedAction::Defer);
+        assert_eq!(borrowed_action(WM_TIMER, false), BorrowedAction::DefProc);
+    }
+
+    /// Redelivery preserves arrival order (FIFO): a badge insert must not
+    /// overtake the remove it followed.
+    #[test]
+    fn deferred_messages_drain_in_fifo_order() {
+        let mut q = DeferredQueue::default();
+        assert!(q.push(dummy_msg(1)));
+        assert!(q.push(dummy_msg(2)));
+        assert!(q.push(dummy_msg(3)));
+        assert_eq!(q.drain_one().unwrap().wparam.0, 1);
+        assert_eq!(q.drain_one().unwrap().wparam.0, 2);
+        assert_eq!(q.drain_one().unwrap().wparam.0, 3);
+        assert!(q.drain_one().is_none());
+    }
+
+    /// The cap bounds the queue; draining frees a slot again.
+    #[test]
+    fn deferred_queue_cap_holds_and_frees_on_drain() {
+        let mut q = DeferredQueue::default();
+        for i in 0..DEFERRED_CAP {
+            assert!(q.push(dummy_msg(i)), "entry {i} is within the cap");
+        }
+        assert!(!q.push(dummy_msg(999)), "the cap must reject overflow");
+        assert!(q.drain_one().is_some());
+        assert!(q.push(dummy_msg(999)), "draining makes room again");
+    }
+
+    #[test]
+    fn deferred_queue_is_empty_after_drain() {
+        let mut q = DeferredQueue::default();
+        for i in 0..5 {
+            q.push(dummy_msg(i));
+        }
+        while q.drain_one().is_some() {}
+        assert!(q.is_empty());
+    }
 }
 
 #[cfg(test)]
@@ -1765,6 +2218,34 @@ mod tray_icon_tests {
     }
 }
 
+/// Checkmark flags for the tray "Toggle Avro" item: checked only when the
+/// ACHIEVED input state is known to be Bangla. English and unknown both stay
+/// plain — `None` must never look active, and the foreground HKL (the shell,
+/// when the tray is clicked) is never consulted.
+fn toggle_menu_flags(achieved: Option<bool>) -> MENU_ITEM_FLAGS {
+    if achieved == Some(true) {
+        MF_CHECKED
+    } else {
+        MENU_ITEM_FLAGS(0)
+    }
+}
+
+#[cfg(test)]
+mod toggle_menu_tests {
+    use super::*;
+
+    /// WO3.1: the tray Toggle checkmark follows the ACHIEVED input state
+    /// only. Bangla → checked; English → plain; unknown (`None`) must never
+    /// look active (the foreground HKL of the shell says nothing about the
+    /// mode the user actually gets).
+    #[test]
+    fn toggle_checkmark_only_for_achieved_bangla() {
+        assert_eq!(toggle_menu_flags(Some(true)), MF_CHECKED);
+        assert_eq!(toggle_menu_flags(Some(false)), MENU_ITEM_FLAGS(0));
+        assert_eq!(toggle_menu_flags(None), MENU_ITEM_FLAGS(0));
+    }
+}
+
 impl Host {
     // SAFETY: called from wndproc on the UI thread with the host's own hwnd; menu APIs use locals and failure paths return instead of panicking (release gate #66).
     unsafe fn popup_menu(&self, hwnd: HWND) -> u32 {
@@ -1777,7 +2258,7 @@ impl Host {
         };
         let _ = AppendMenuW(
             menu,
-            MENU_ITEM_FLAGS(0),
+            toggle_menu_flags(switch::achieved_mode()),
             MENU_TOGGLE as usize,
             PCWSTR(wide("Toggle Avro (অ/A)").as_ptr()),
         );
@@ -2076,6 +2557,10 @@ fn main() {
             last_version: 0,
             activation: None,
             active_tids: std::collections::HashMap::new(),
+            // Seed from the current foreground so the first tray click has a
+            // target even before the first fg-hook wake.
+            last_text_target: switch::foreground_window().and_then(switch::TextTarget::capture),
+            switching: 0,
             update_url: None,
             pending_update: None,
             update_install_running: false,
@@ -2090,12 +2575,11 @@ fn main() {
         // remaining 24 h + jitter / backoff interval from LastUpdateCheck).
         with_host(|h| h.schedule_update_timer());
 
-        // Initial badge sync: the icon starts as Bangla with an empty
-        // tooltip, so read the real mode once at boot.
+        // Initial badge sync: the icon is created as Bangla (tooltip set
+        // from the same assumption), so read the real mode once at boot.
         with_host(|h| {
-            if let Some(b) = h.host_bangla(switch::foreground_hkl()) {
-                h.apply_badge(b);
-            }
+            let observed = h.observed_bangla();
+            h.reconcile_badge(None, observed);
         });
 
         // Event sources (no polling): WM_HOTKEY / tray clicks on our queue;

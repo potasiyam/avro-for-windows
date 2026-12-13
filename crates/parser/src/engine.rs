@@ -163,11 +163,12 @@ impl EngineOptions {
             old_style_reph: true,
             numpad_bangla: true,
             restore_saved_candidate: true,
-            // Smart trio ON (2026-11-06 full-installer directive); the
-            // `default()` base below stays classic-false for the test corpus.
-            smart_rank: true,
-            predict: true,
-            word_completion: true,
+            // Smart trio OFF by default (issue #6) — same as the classic
+            // `default()` base; spelled out so a future flip of either is a
+            // deliberate edit, not an inherited one.
+            smart_rank: false,
+            predict: false,
+            word_completion: false,
             ..Self::default()
         }
     }
@@ -597,9 +598,9 @@ impl Engine {
         }
         list.push(self.english.clone());
 
-        // SmartRank (default ON since the 2026-11-06 full-installer
-        // directive): with an LM attached, rank the WHOLE Bengali preview
-        // list by LM weight and make row 0 the default selection (#25).
+        // SmartRank (default OFF, issue #6): with an LM attached, rank the
+        // WHOLE Bengali preview list by LM weight and make row 0 the default
+        // selection (#25).
         // The raw-English row never ranks (it stays last), and a single
         // letter keeps classic SelectFirstItem = T1 (:1242). Off or no LM →
         // classic order and the classic precedence table stay
@@ -722,8 +723,15 @@ impl Engine {
                 let Some(b_suffix) = self.suffix.get(&is_suffix) else {
                     continue;
                 };
-                let stem_len = ilen - is_suffix.chars().count();
-                if let Some((_, stem_results)) = &self.phonetic_cache[stem_len] {
+                // to_lowercase can EXPAND ('İ' → "i" + combining dot, 2 chars),
+                // so the expanded suffix may be longer than the middle it came
+                // from. Underflowing here indexed phonetic_cache out of bounds.
+                let Some(stem_len) = ilen.checked_sub(is_suffix.chars().count()) else {
+                    continue;
+                };
+                if let Some((_, stem_results)) =
+                    self.phonetic_cache.get(stem_len).and_then(Option::as_ref)
+                {
                     for stem in stem_results {
                         temp.push(splice_suffix(stem, b_suffix));
                     }
@@ -1800,6 +1808,21 @@ mod tests {
         let mut rows = vec!["Z".to_string(), "A".to_string(), "A".to_string()];
         e.add_suffix("a", &mut rows);
         assert_eq!(rows, vec!["A".to_string(), "Z".to_string()]);
+    }
+
+    #[test]
+    fn add_suffix_expanding_lowercase_cannot_underflow_stem_len() {
+        // 'İ' (U+0130) lowercases to TWO chars ("i" + combining dot above).
+        // A Suffix row equal to that expanded tail is therefore LONGER than
+        // the tail it came from: `ilen - is_suffix.chars().count()` underflowed
+        // (debug panic) and indexed phonetic_cache out of bounds (release).
+        let mut e = Engine::new(EngineOptions::default());
+        let expanded = "İİ".to_lowercase();
+        e.attach_db(temp_db(&[("A", &["আমি"])], &[(expanded.as_str(), "ের")]));
+        let mut rows = Vec::new();
+        e.add_suffix("aİİ", &mut rows);
+        // No panic; the stem slot is empty so nothing splices.
+        assert!(rows.is_empty());
     }
 
     #[test]

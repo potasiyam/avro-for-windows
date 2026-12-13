@@ -209,15 +209,19 @@ impl ITfEditSession_Impl for EditableContextSession_Impl {
             let mut fetched = 0u32;
             // SAFETY: focused-selection read under the cookie granted for this session; out-array is a local.
             unsafe { ctx.GetSelection(ec, TF_DEFAULT_SELECTION, &mut sel, &mut fetched)? };
+            // MSDN: the caller must release TF_SELECTION.range. windows-rs
+            // wraps it in ManuallyDrop; take it out so the value is dropped
+            // (releasing the COM reference) instead of leaked.
+            let range = unsafe { ManuallyDrop::take(&mut sel[0].range) };
             if fetched == 0 {
                 // Nothing was written: the array default is
                 // ManuallyDrop(None), so there is nothing to release.
                 return Ok(false); // no focused range: non-text surface
             }
             // SAFETY: GetSelection filled sel[0].range for the fetched count;
-            // take the owned interface out of ManuallyDrop so it is released
-            // on every path (the windows-rs out-param struct never drops it).
-            let Some(range) = (unsafe { ManuallyDrop::take(&mut sel[0].range) }) else {
+            // the owned interface was taken above so it is released on every
+            // path (the windows-rs out-param struct never drops it).
+            let Some(range) = range else {
                 return Ok(false);
             };
             // Editable-range read test: a text range answers a text read
