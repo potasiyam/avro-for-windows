@@ -28,6 +28,10 @@ activation sink: thread-mgr AdviseSink failed: {e}
 activation sink: thread-mgr ITfSource QI failed: {e}
 activation sink: thread-mgr UnadviseSink failed: {e}
 activation sink: unadvised
+alternates: edit session refused hr={:?} — empty list
+alternates: range has no context hr={:?} — empty list
+alternates: range read failed hr={:?} — empty list
+alternates: read range len={} chars
 badge: announced activate tid={tid}
 badge: announced deactivate tid={tid}
 badge: PostMessageW failed for hwnd=0x{hwnd:X}: {e}
@@ -56,7 +60,8 @@ host badge: {}
 host badge: ChangeWindowMessageFilterEx failed: {e}
 host badge: icon build FAILED — keeping the previous icon
 host badge: NIM_MODIFY failed
-host badge[{src}]: fg={fg:?} tids={} -> {}
+host badge: self-induced during toggle — deferred
+host badge[{src}]: fg={:?} shell={} tids={} last_text={:?} -> {}
 host exit: settings windows asked to close
 host exit: tray removed, posting quit
 host hotkey: persisted combo unparsable ({vk_str} / {mods_str})
@@ -70,7 +75,6 @@ host startup: CreateWindowExW failed 10x — exiting
 host startup: GetModuleHandleW(None) failed — exiting
 host toggle: {} (ok={} failure={:?})
 host toggle: switch failed - showing balloon
-host touch keyboard: toggle FAILED
 host touch keyboard: toggled
 host update: check failed (failures={failures})
 host update: install failed (code={code})
@@ -105,7 +109,7 @@ host: WM_QUIT — exiting
 host: WTS session event {event} — republished badge hwnd
 host: WTS session registration failed: {e}
 hostclass: [{}] flags=0x{flags:08X} ({})
-hotkey: {result}
+hotkey: {}
 hotkey: re-armed
 hotkey: repeat while held ignored (release-gate)
 hotkey: WM_HOTKEY received (armed={armed})
@@ -123,7 +127,6 @@ keystroke: total {:?} µs
 lang profile sink: advised (global language broadcast)
 lang profile sink: AdviseSink failed: {e}
 lang profile sink: UnadviseSink failed: {e}
-layout reanchor: edit session refused hr={:?} — fail open
 langbar: button added
 langbar: button removed
 langbar: click toggled compartment
@@ -132,6 +135,7 @@ langbar: GetInfo queried
 langbar: GetStatus queried
 langbar: Show({})
 latin-preedit final SetText failed: {e}
+layout reanchor: edit session refused hr={:?} — fail open
 lm attached: {:?} variant={}
 lm blobs unreadable: {:?}
 loading bundled autocorrect from {:?}
@@ -150,14 +154,14 @@ provider: AdviseSingleSink FAILED hr={e:?}
 provider: FnConfigure Show - opening settings
 provider: function provider advised
 provider: function provider unadvised
-provider: GetFunction -> configure
-provider: GetFunction -> reconversion
-provider: GetFunction -> search provider
-provider: GetFunction -> linguistic alternates
-provider: GetFunction -> show help
-provider: GetFunction no match guid={guid:?} iid={iid:?}
 provider: GetAlternates len={} -> {} candidates
 provider: GetAlternates with no range -> E_INVALIDARG
+provider: GetFunction -> configure
+provider: GetFunction -> linguistic alternates
+provider: GetFunction -> reconversion
+provider: GetFunction -> search provider
+provider: GetFunction -> show help
+provider: GetFunction no match guid={guid:?} iid={iid:?}
 provider: GetSearchCandidates len={} -> {} candidates
 provider: self-cast to IUnknown failed
 provider: SetResult len={} (ignored)
@@ -166,8 +170,8 @@ provider: ShowHelp invoked - opening config GUI
 reconversion: GetReconversion len={} -> {} candidates
 reconversion: in-session range text mismatch -> abort
 reconversion: QueryRange range text mismatch -> refuse
-reconversion: Reconvert range text mismatch -> refuse
 reconversion: Reconvert has no context; composition not reopened
+reconversion: Reconvert range text mismatch -> refuse
 reconversion: Reconvert session requested
 reconvert GetRange failed: {e}
 reconvert SetText failed: {e}
@@ -181,26 +185,24 @@ StartComposition failed: {e}
 switch_back: {s}
 switch_back: remembered input failed ({e}); falling back to English
 switch_back: restoring {}
-switch_to_bangla: {status}
 switch_to_bangla: {text}
-switch_to_english: {status}
+switch_to_bangla: {text} (posted={posted})
 switch_to_english: {text}
 tabtip: COM toggle failed ({e}) — trying tabtip.exe
 tabtip: COM toggle ok
-tabtip: TabTip.exe not found under Program Files
 tabtip: killed for preference re-read — relaunching
-tabtip: layout preference already in sync — no restart
 tabtip: layout preference synced (TabTip restarted)
 tabtip: not running — no relaunch needed
 tabtip: spawn {} failed: {e}
 tabtip: spawned {} /ManualLaunch
+tabtip: TabTip.exe not found under Program Files
 tkb: Hiding
 tkb: InputPane advised (cookie={cookie})
 tkb: InputPane unadvised
 tkb: Showing -> {:?}
-toggle: propagation lag — re-activating
-toggle: switch did not take effect on this window
-toggle: switching_to_bangla={switching_to_bangla} fg={fg_bangla:?} current={}
+toggle: NOT achieved - wanted {} combined-observed {} last_achieved={:?}
+toggle: retry {attempt} - wanted {} combined-observed {}; re-posting
+toggle: switching_to_bangla={switching_to_bangla} current={current:?} last_achieved={:?} per_window={per_window} target={:?} tid={:?}
 UILess element begun (host-drawn), id={id}
 UILess element ended
 uiless: Abort
@@ -216,17 +218,9 @@ uiless: SetIntegrationStyle searchbox={}
 uiless: SetSelection({nindex})
 uiless: UpdateUIElement id={id} ok={}
 WM_INPUTLANGCHANGEREQUEST hkl=0x{:X} -> focus window {:?}: {}
-WM_INPUTLANGCHANGEREQUEST hkl=0x{:X} -> foreground {:?}: {} (targets {targets})
+WM_INPUTLANGCHANGEREQUEST hkl=0x{:X} -> target {:?}: {} (targets {targets})
+WM_INPUTLANGCHANGEREQUEST: no target window
+WM_INPUTLANGCHANGEREQUEST: shell foreground is not a target
 word db attached: {:?} (open+suffix load {:?})
 word db not found near {:?} (installed or dev layout); dictionary candidates inactive
 word db open FAILED: {:?}
-
-deactivate: UnadviseKeyEventSink failed: {err}
-deactivate: keystroke-mgr cast failed: {err}
-deactivate: UnadviseSink({cookie}) failed: {err}
-deactivate: thread-mgr ITfSource cast failed: {err}
-
-alternates: edit session refused hr={:?} — empty list
-alternates: range has no context hr={:?} — empty list
-alternates: range read failed hr={:?} — empty list
-alternates: read range len={} chars

@@ -25,14 +25,13 @@ public sealed class EngineOptions
     public bool TabBrowsing { get; set; } = true;
     public bool FollowCaret { get; set; } = true;
     public bool SaveCandidate { get; set; } = true;
-    // Smart trio YES since the 2026-11-06 full-installer directive (LM pack
-    // bundles in the MSI) — must mirror tsf settings.rs + parser
-    // product_defaults() (the drift test owns the lockstep).
-    public bool SmartRank { get; set; } = true;
+    // Smart trio OFF by default (issue #6) — must mirror tsf settings.rs +
+    // parser product_defaults() (the drift test owns the lockstep).
+    public bool SmartRank { get; set; } = false;
     public bool RestoreSavedCandidate { get; set; } = true;
-    public bool Predict { get; set; } = true;
+    public bool Predict { get; set; } = false;
     public bool FuzzyMatch { get; set; } = false;
-    public bool WordCompletion { get; set; } = true;
+    public bool WordCompletion { get; set; } = false;
 }
 
 /// Mirror of crates/config/src/lang.rs.

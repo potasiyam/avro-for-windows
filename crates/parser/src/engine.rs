@@ -163,11 +163,12 @@ impl EngineOptions {
             old_style_reph: true,
             numpad_bangla: true,
             restore_saved_candidate: true,
-            // Smart trio ON (2026-11-06 full-installer directive); the
-            // `default()` base below stays classic-false for the test corpus.
-            smart_rank: true,
-            predict: true,
-            word_completion: true,
+            // Smart trio OFF by default (issue #6) — same as the classic
+            // `default()` base; spelled out so a future flip of either is a
+            // deliberate edit, not an inherited one.
+            smart_rank: false,
+            predict: false,
+            word_completion: false,
             ..Self::default()
         }
     }
@@ -597,9 +598,9 @@ impl Engine {
         }
         list.push(self.english.clone());
 
-        // SmartRank (default ON since the 2026-11-06 full-installer
-        // directive): with an LM attached, rank the WHOLE Bengali preview
-        // list by LM weight and make row 0 the default selection (#25).
+        // SmartRank (default OFF, issue #6): with an LM attached, rank the
+        // WHOLE Bengali preview list by LM weight and make row 0 the default
+        // selection (#25).
         // The raw-English row never ranks (it stays last), and a single
         // letter keeps classic SelectFirstItem = T1 (:1242). Off or no LM →
         // classic order and the classic precedence table stay
