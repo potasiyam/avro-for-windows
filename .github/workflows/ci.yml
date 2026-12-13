@@ -12,6 +12,13 @@
 # Database.db3 is committed in-repo, so the DB-golden tests run on every clone;
 # `require_real_db!` (Reference-Comment-Policy-2026-10-31 §placeholder-db) stays
 # as the loud guard if it vanishes.
+#
+# Tests: EVERY crate that builds on ubuntu runs its full suite here with a hard
+# `cargo test -p` (maintainer ruling 2026-12-13: Windows runners are for
+# deployments, not tests). The windows-only crates (tsf/config/host) are listed
+# explicitly in the test job and skipped on ubuntu; a guard step there fails if
+# a workspace member is classified in neither list, so a portable crate cannot
+# silently stop being tested.
 name: CI
 
 on:
@@ -83,6 +90,11 @@ jobs:
       - shell: pwsh
         run: pwsh -File tools/log-gate.ps1
 
+  # Tests for EVERY ubuntu-portable crate (maintainer ruling 2026-12-13:
+  # Windows runners are for deployments, not tests). The job id/name predate
+  # the ruling and are kept as-is: "parser (ubuntu)" is a REQUIRED
+  # branch-protection check, so renaming it would block merges until the
+  # protection is updated in an attended turn.
   parser:
     name: parser (ubuntu)
     runs-on: ubuntu-latest
@@ -90,4 +102,35 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test -p avro-keyboard-parser
+      # Portable = builds/tests on ubuntu (no `windows`/`windows-*`
+      # dependency). The windows-only crates are skipped HERE and their suites
+      # run in ci-windows.yml (on demand) and the release pipeline. A new
+      # workspace crate that lands in neither list fails this step.
+      - name: every workspace crate is classified
+        shell: bash
+        run: |
+          PORTABLE="avro-keyboard-parser parser-capi avro-build-lm avro-junk-nominator avro-keyboard-installer"
+          WINDOWS_ONLY="avro-keyboard avro-keyboard-config avro-keyboard-host"
+          MEMBERS=$(cargo metadata --no-deps --format-version 1 --quiet \
+            | python3 -c 'import json,sys; print(" ".join(sorted(p["name"] for p in json.load(sys.stdin)["packages"])))')
+          echo "workspace members: $MEMBERS"
+          echo "windows-only crates SKIPPED on ubuntu (tested in ci-windows.yml on demand / release): $WINDOWS_ONLY"
+          unclassified=""
+          for m in $MEMBERS; do
+            case " $PORTABLE $WINDOWS_ONLY " in
+              *" $m "*) ;;
+              *) unclassified="$unclassified $m" ;;
+            esac
+          done
+          if [ -n "$unclassified" ]; then
+            echo "::error::workspace crate(s) in neither the ubuntu-tested list nor the windows-only list:$unclassified - add each to PORTABLE (builds without the windows crate) or WINDOWS_ONLY"
+            exit 1
+          fi
+      - name: test every portable crate
+        shell: bash
+        run: |
+          for c in avro-keyboard-parser parser-capi avro-build-lm avro-junk-nominator avro-keyboard-installer; do
+            echo "::group::cargo test -p $c"
+            cargo test -p "$c"
+            echo "::endgroup::"
+          done
