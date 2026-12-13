@@ -66,6 +66,10 @@ mod fetch;
 mod tabtip;
 mod update;
 
+// App-private host messages (`WM_APP`-range). They are re-posted across modal
+// loops (see `defer_while_borrowed`), so their lParam must stay value-only:
+// never a pointer.
+
 /// Tray callback message (`WM_APP`-range).
 const WM_APP_TRAY: u32 = WM_APP + 1;
 /// Badge re-sync request: the WinEvent hook posts it on focus changes, the
@@ -1514,11 +1518,13 @@ struct DeferredMsg {
 /// menu tracking, WM_SETTINGCHANGE, WM_NCCALCSIZE, WM_GETMINMAXINFO - falls
 /// through to exactly one DefWindowProcW as before.
 ///
-/// WM_CLOSE is not deferred either, but the wndproc does *not* hand it to
-/// DefWindowProcW while borrowed: DefWindowProcW(WM_CLOSE) calls DestroyWindow,
-/// and the synchronous WM_DESTROY it sends is itself a no-op under the borrow,
-/// so the window would be destroyed without `Host::exit` cleanup and without a
-/// WM_QUIT. It is re-posted instead (see [`borrowed_action`]).
+/// WM_CLOSE is deferred too, but [`borrowed_action`] handles it separately
+/// because it is deferred whatever its origin: it is never handed to
+/// DefWindowProcW under the borrow (that calls DestroyWindow, and the
+/// synchronous WM_DESTROY it sends is itself a no-op under the borrow, so the
+/// window would be destroyed without `Host::exit` cleanup and without a
+/// WM_QUIT) and never re-posted synchronously (the modal loop would
+/// immediately redispatch it and spin).
 /// A sent WM_SETTINGCHANGE is not re-posted: the palette/badge re-resolve on
 /// the next broadcast or WM_THEMECHANGED. The whitelist is pointer-free by
 /// construction, so re-posting cannot dangle, and the bounded queue stays
@@ -1535,25 +1541,23 @@ fn defer_while_borrowed(msg: u32, is_sent_by_other_thread: bool) -> bool {
 enum BorrowedAction {
     /// Queue it for redelivery once the outermost borrow guard releases.
     Defer,
-    /// Put it back in the queue and return now: a fresh, unborrowed dispatch
-    /// will handle it.
-    Repost,
     /// Handle it once with DefWindowProcW, exactly as if no borrow were live.
     DefProc,
 }
 
 /// Decide how a message dispatched during a live HOST borrow is handled.
 ///
-/// WM_CLOSE is re-posted rather than defaulted: DefWindowProcW(WM_CLOSE)
-/// destroys the window, and the synchronous WM_DESTROY is swallowed by the
-/// borrow, so the host would die without `Host::exit` cleanup and without
-/// posting WM_QUIT. Re-posting defers it to the next unborrowed dispatch, where
-/// the normal WM_CLOSE branch runs. A sent WM_CLOSE is re-posted too: the
-/// message carries no pointer payload, so re-posting cannot dangle.
+/// WM_CLOSE is deferred whatever its origin, never defaulted and never
+/// re-posted synchronously: DefWindowProcW(WM_CLOSE) destroys the window, and
+/// the synchronous WM_DESTROY is swallowed by the borrow, so the host would die
+/// without `Host::exit` cleanup and without posting WM_QUIT; and a synchronous
+/// re-post is immediately redispatched by the modal loop inside the borrow,
+/// which spins and starves input for the whole menu/MessageBox duration. The
+/// deferral path re-posts it from `drain_deferred` once the borrow is released,
+/// where the normal WM_CLOSE branch runs. A sent WM_CLOSE is safe to defer: the
+/// message carries no pointer payload.
 fn borrowed_action(msg: u32, is_sent_by_other_thread: bool) -> BorrowedAction {
-    if msg == WM_CLOSE {
-        BorrowedAction::Repost
-    } else if defer_while_borrowed(msg, is_sent_by_other_thread) {
+    if msg == WM_CLOSE || defer_while_borrowed(msg, is_sent_by_other_thread) {
         BorrowedAction::Defer
     } else {
         BorrowedAction::DefProc
@@ -1642,24 +1646,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     // their lparam may point at sender-owned memory that dies with the send,
     // so they get DefWindowProcW exactly once; menu tracking, TIMER/PAINT and
     // everything else likewise fall through once (see `defer_while_borrowed`).
-    // WM_CLOSE is the exception: it is re-posted rather than defaulted, because
-    // DefWindowProcW(WM_CLOSE) destroys the window and the synchronous
-    // WM_DESTROY would be swallowed by the borrow (see `borrowed_action`).
+    // WM_CLOSE is deferred too, whatever its origin: DefWindowProcW(WM_CLOSE)
+    // destroys the window and the synchronous WM_DESTROY would be swallowed by
+    // the borrow, and a synchronous re-post would spin in the modal loop (see
+    // `borrowed_action`).
     if HOST_BORROWED.with(Cell::get) {
         // SAFETY: InSendMessageEx only reads this thread's current-message
         // state; lpreserved is reserved and must be NULL.
         let is_sent_by_other_thread =
             unsafe { InSendMessageEx(None) } & (ISMEX_SEND | ISMEX_NOTIFY | ISMEX_CALLBACK) != 0;
         match borrowed_action(msg, is_sent_by_other_thread) {
-            BorrowedAction::Repost => {
-                // SAFETY: Win32 call with the message's own hwnd/wparam/lparam;
-                // WM_CLOSE carries no pointer payload, so re-posting cannot
-                // dangle, and a dead hwnd makes it fail harmlessly.
-                unsafe {
-                    let _ = PostMessageW(Some(hwnd), WM_CLOSE, wparam, lparam);
-                }
-                return LRESULT(0);
-            }
             BorrowedAction::Defer => {
                 let queued = DEFERRED.with(|q| {
                     q.borrow_mut().push(DeferredMsg {
@@ -1674,6 +1670,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         "host: re-entrant message 0x{msg:04x} dropped (deferred queue full)"
                     ));
                 }
+                // The message is re-posted by `drain_deferred` once the borrow
+                // is released, so never fall through to DefWindowProcW here: a
+                // deferred WM_CLOSE would call DestroyWindow, and its
+                // synchronous WM_DESTROY is swallowed by the borrow. For the
+                // whitelisted messages DefWindowProcW is a no-op anyway; a
+                // WM_CLOSE dropped on a full queue just leaves the window open
+                // (fail-safe).
+                return LRESULT(0);
             }
             BorrowedAction::DefProc => {}
         }
@@ -2054,9 +2058,10 @@ mod wait_branch_tests {
     }
 
     /// Menu tracking sends a flood of these from our own thread
-    /// (ISMEX_NOSEND, indistinguishable from posted), and WM_SETTINGCHANGE /
-    /// WM_CLOSE are not pointer-free state: never queue them, whatever their
-    /// origin, so they cannot evict WM_APP_* state.
+    /// (ISMEX_NOSEND, indistinguishable from posted), and WM_SETTINGCHANGE is
+    /// not pointer-free state: `defer_while_borrowed` never queues them,
+    /// whatever their origin, so they cannot evict WM_APP_* state. (WM_CLOSE is
+    /// deferred separately by `borrowed_action`.)
     #[test]
     fn non_whitelisted_messages_are_never_deferred() {
         use windows::Win32::UI::WindowsAndMessaging::{WM_ACTIVATE, WM_MENUSELECT, WM_NCCALCSIZE};
@@ -2086,18 +2091,20 @@ mod wait_branch_tests {
         }
     }
 
-    /// WM_CLOSE must be re-posted while the borrow is live, never handed to
-    /// DefWindowProcW: that would destroy the window, and the synchronous
-    /// WM_DESTROY is swallowed by the borrow, so `Host::exit` cleanup and the
-    /// WM_QUIT would be skipped. Sent or posted, WM_CLOSE carries no pointer
-    /// payload, so re-posting cannot dangle. Everything else keeps its action.
+    /// WM_CLOSE must be deferred while the borrow is live, never handed to
+    /// DefWindowProcW and never re-posted synchronously: DefWindowProcW
+    /// destroys the window (and the synchronous WM_DESTROY is swallowed by the
+    /// borrow, so `Host::exit` cleanup and the WM_QUIT would be skipped), while
+    /// a synchronous re-post is redispatched by the modal loop and spins,
+    /// starving input for the whole menu/MessageBox duration. Deferral re-posts
+    /// it after the borrow is released. Everything else keeps its action.
     #[test]
-    fn wm_close_is_reposted_while_borrowed() {
+    fn wm_close_is_deferred_while_borrowed() {
         for sent in [false, true] {
             assert_eq!(
                 borrowed_action(WM_CLOSE, sent),
-                BorrowedAction::Repost,
-                "WM_CLOSE (sent={sent}) must be re-posted, never defaulted"
+                BorrowedAction::Defer,
+                "WM_CLOSE (sent={sent}) must be deferred: re-posting spins in the modal loop, defaulting destroys the window"
             );
         }
         assert_eq!(borrowed_action(WM_APP, false), BorrowedAction::Defer);

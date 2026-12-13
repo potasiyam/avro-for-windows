@@ -1651,8 +1651,9 @@ impl TextService_Impl {
                 .GetSelection(ec, TF_DEFAULT_SELECTION, &mut sel, &mut fetched)
                 .is_ok();
             // MSDN: the caller must release TF_SELECTION.range. windows-rs
-            // stores it in ManuallyDrop, so take it out: dropping the taken
-            // value releases the COM reference.
+            // stores it in ManuallyDrop; take it out so the COM reference is
+            // released on every path (on an error path it is None - nothing to
+            // release).
             let sel_range = std::mem::ManuallyDrop::take(&mut sel[0].range);
             if !got || fetched != 1 {
                 return false; // can't tell — assume inside (conservative)
