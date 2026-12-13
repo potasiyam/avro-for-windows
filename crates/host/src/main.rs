@@ -2181,12 +2181,15 @@ fn main() {
             balloon_opens_release: false,
         });
         with_host(|h| h.load_combo());
-        // #170: bring up Settings alongside the tray on a clean startup.
-        with_host(|h| h.spawn_settings());
-        // First run only: one balloon teaching the left-click toggle. The
-        // latch is written ONLY when the shell accepted the balloon, so a
+        // First run only: one balloon teaching the left-click toggle. Post it
+        // BEFORE Settings comes up: the balloon anchors to the tray icon and
+        // is easily missed behind the window that takes focus.
+        // The latch is written ONLY when the shell accepted the balloon, so a
         // headless start (no tray) retries on the next run instead of losing
         // the hint. Its click does nothing (opens_release = false).
+        // Caveat: Shell_NotifyIconW returning TRUE does not mean the user SAW
+        // it - focus assist or notifications off can suppress the balloon
+        // silently, consuming the one-time hint unseen (follow-up on PR #44).
         with_host(|h| {
             if h.tray_added
                 && !persist::tray_first_run_shown()
@@ -2200,6 +2203,8 @@ fn main() {
                 let _ = persist::set_tray_first_run_shown();
             }
         });
+        // #170: bring up Settings alongside the tray on a clean startup.
+        with_host(|h| h.spawn_settings());
         // Arm the first automatic check (first run: ~1 s; otherwise the
         // remaining 24 h + jitter / backoff interval from LastUpdateCheck).
         with_host(|h| h.schedule_update_timer());
