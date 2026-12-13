@@ -89,6 +89,11 @@ jobs:
       - uses: actions/checkout@v7
       - shell: pwsh
         run: pwsh -File tools/log-gate.ps1
+      # #46: the gate's own logic is tested on fixtures (a missing branch
+      # string used to pass because only the first literal of a call was
+      # audited).
+      - shell: pwsh
+        run: pwsh -File tools/log-gate-selftest.ps1
 
   # Tests for EVERY ubuntu-portable crate (maintainer ruling 2026-12-13:
   # Windows runners are for deployments, not tests). The job id/name predate
