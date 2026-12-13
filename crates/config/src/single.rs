@@ -196,18 +196,29 @@ mod tests {
 
     #[test]
     fn show_signal_survives_signaler_close() {
-        // Production sequence on the production name: first instance holds
-        // the event, a second instance signals and exits (closing its
-        // handle), the holder must still observe the signal. In-process
-        // this is hermetic; a REAL running first instance could race its
-        // 50 ms poll against our reset, but only in the microseconds this
-        // test runs — accepted.
-        hold_show_event();
-        assert!(!show_signaled(), "fresh event must be unsignaled");
-        signal_show();
-        assert!(show_signaled(), "signal must survive the signaler's close");
-        reset_show_event();
-        assert!(!show_signaled(), "reset must clear the signal");
+        // Holder rule, hermetically: a first instance holds the event, a
+        // second instance signals and exits (closing its handle), and the
+        // holder must still observe the signal. Per-run name, so a real
+        // tray host can neither flake the unsignaled asserts nor have its
+        // pending show request swallowed by our reset (WO5.11).
+        let name = format!(
+            "Local\\AvroKeyboardConfig.TestSurvive.{}",
+            std::process::id()
+        );
+        let held = held_event_named(&name).expect("fixture event");
+        assert!(!peek_signaled(held), "fresh event must be unsignaled");
+        signal_named(&name);
+        assert!(
+            peek_signaled(held),
+            "signal must survive the signaler's close"
+        );
+        unsafe {
+            let _ = ResetEvent(held);
+        }
+        assert!(!peek_signaled(held), "reset must clear the signal");
+        unsafe {
+            let _ = CloseHandle(held);
+        }
     }
 
     #[test]
