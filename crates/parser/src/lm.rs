@@ -53,16 +53,21 @@ impl FstLm {
             let mut opts = std::fs::OpenOptions::new();
             opts.read(true);
             // The pack lives in user-writable %APPDATA%. Without an explicit
-            // share mode the file stays writable/truncatable/deletable while
-            // mapped, and touching a page past the new EOF on Windows is
+            // share mode the file stays writable/truncatable while mapped, and
+            // touching a page past the new EOF on Windows is
             // EXCEPTION_IN_PAGE_ERROR — process death, not a Rust error.
-            // FILE_SHARE_READ makes the OS refuse those operations for as
-            // long as the mapping lives.
+            // FILE_SHARE_READ makes the OS refuse writes and truncation for as
+            // long as the mapping lives. FILE_SHARE_DELETE is added because the
+            // blobs are MSI-owned and versioned: an upgrade, repair or uninstall
+            // must be able to replace them while apps with the TIP loaded still
+            // map them (read-only sharing alone would turn every such install
+            // into files-in-use / reboot). A rename keeps the mapping readable.
             #[cfg(windows)]
             {
                 use std::os::windows::fs::OpenOptionsExt;
                 const FILE_SHARE_READ: u32 = 0x0000_0001;
-                opts.share_mode(FILE_SHARE_READ);
+                const FILE_SHARE_DELETE: u32 = 0x0000_0004;
+                opts.share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE);
             }
             let file = opts.open(path).ok()?;
             // Refuse to map an empty blob: an empty mapping has no page to
@@ -71,11 +76,12 @@ impl FstLm {
                 return None;
             }
             // SAFETY: memory-mapped read of our own immutable blob file. On
-            // Windows the FILE_SHARE_READ open above keeps writers/truncation/
-            // deletion out while the mapping is alive (share_mode is a Windows-
-            // only guarantee, and the product ships Windows-only); a
-            // short-but-nonempty blob is validated by fst against the mapping
-            // length before any read.
+            // Windows the FILE_SHARE_READ open above keeps writers and
+            // truncation out while the mapping is alive (share_mode is a
+            // Windows-only guarantee, and the product ships Windows-only); a
+            // concurrent rename/delete is allowed by FILE_SHARE_DELETE and does
+            // not invalidate the mapping's pages; a short-but-nonempty blob is
+            // validated by fst against the mapping length before any read.
             unsafe { memmap2::Mmap::map(&file) }.ok()
         }
         Some(Self {
@@ -246,10 +252,11 @@ mod tests {
     /// The pack lives in user-writable %APPDATA%; a writer truncating a
     /// mapped blob turns the next touched page into EXCEPTION_IN_PAGE_ERROR
     /// (process death). Opening with FILE_SHARE_READ makes the OS refuse
-    /// writes/truncation/deletion while the mapping is alive.
+    /// writes/truncation while the mapping is alive, and FILE_SHARE_DELETE
+    /// still lets an installer replace (rename) the blob under it.
     #[cfg(windows)]
     #[test]
-    fn mapped_blobs_cannot_be_truncated_while_open() {
+    fn mapped_blobs_cannot_be_truncated_but_can_be_replaced() {
         let dir = std::env::temp_dir().join(format!(
             "avro-lm-lock-{}",
             DIR_SEQ.fetch_add(1, Ordering::Relaxed)
@@ -271,11 +278,17 @@ mod tests {
             Some(32),
             "expected ERROR_SHARING_VIOLATION, got {err:?}"
         );
+        // The MSI replaces a versioned blob by rename while hosts map it.
+        let moved = dir.join("unigram.fst.moved");
+        std::fs::rename(dir.join("unigram.fst"), &moved)
+            .expect("a mapped blob must be replaceable (FILE_SHARE_DELETE)");
+        // The mapping survives the rename and still serves the same data.
+        assert_eq!(lm.unigram("আমি"), 120);
         drop(lm);
         // Released mapping: writing is allowed again.
         std::fs::OpenOptions::new()
             .write(true)
-            .open(dir.join("unigram.fst"))
+            .open(&moved)
             .expect("mapping dropped");
         let _ = std::fs::remove_dir_all(&dir);
     }
