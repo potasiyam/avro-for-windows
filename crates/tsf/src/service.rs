@@ -1028,10 +1028,12 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
             // our pill window (a wndproc-context edit session inside the pop
             // frame is the re-entry shape that panicked hosts - the
             // WM_APP_PILL_TOGGLE precedent). With no pill window there is
-            // nothing to show: just forget the cached answer so the next
-            // event re-probes.
+            // nothing to show: forget the cached answer AND close the gate,
+            // or a pill created later by refresh_mode_pill would show from
+            // the popped context's stale 'editable' until the next event.
             if !self.post_deferred_pill_probe() {
                 *self.pill_probed_ctx.borrow_mut() = None;
+                self.pill_editable_context.set(false);
             }
             return Ok(());
         }
@@ -3406,9 +3408,10 @@ mod tests {
                 sink.OnPopContext(&ctx).unwrap();
                 assert_eq!(state.requests.borrow().len(), before, "no inline probe");
             }
-            // No pill window in a test: the cached answer is dropped and the
-            // next event re-probes.
+            // No pill window in a test: the cached answer is dropped, the
+            // gate is closed, and the next event re-probes.
             assert!(svc.pill_probed_ctx.borrow().is_none());
+            assert!(!svc.pill_editable_context.get());
         }
 
         #[test]
