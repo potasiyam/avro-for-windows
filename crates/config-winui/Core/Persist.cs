@@ -190,6 +190,9 @@ public static class Persist
 
     /// Internal getter-based twin of tsf/settings.rs
     /// pill_hidden_apps_from_raw (tested pure, never against the live hive).
+    /// Divergence by design: this side lowercases with ToLowerInvariant
+    /// (Unicode-aware) while the Rust twin uses to_ascii_lowercase, which the
+    /// Rust side documents as an accepted non-ASCII exe-name limitation.
     internal static List<string> ParsePillHiddenApps(string? raw) =>
         (raw ?? string.Empty)
             .Split(',')

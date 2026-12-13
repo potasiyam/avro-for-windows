@@ -1100,8 +1100,9 @@ const WM_APP_PILL_PROBE: u32 = WM_APP + 3;
 /// no work in the raw mouse frame).
 const WM_APP_PILL_MENU: u32 = WM_APP + 5;
 
-/// The one command in the pill's right-click menu: hide/show the pill in
-/// the foreground app.
+/// The one command in the pill's right-click menu: hide the pill in the
+/// foreground app (an opted-out app's pill is hidden, so there is nothing
+/// to right-click to show it again there).
 const PILL_MENU_TOGGLE_APP: usize = 1;
 
 /// Closed (Latin) pill background — slate, matching the lang-bar closed
