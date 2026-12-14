@@ -128,6 +128,12 @@ const FIRST_RUN_BALLOON_TITLE: &str = "Avro Keyboard";
 const FIRST_RUN_BALLOON_TEXT: &str =
     "Left-click the tray icon to switch between Bangla and English.";
 
+/// Progress balloon after the user consents to an update: the ~28 MB
+/// download runs before the UAC prompt, so the tray explains the wait
+/// (issue #50). Sentence case, no em dash (host string style).
+const UPDATE_PROGRESS_BALLOON_TITLE: &str = "Avro Keyboard update";
+const UPDATE_PROGRESS_BALLOON_TEXT: &str = "Downloading update...";
+
 /// Tray Exit confirmation. User-initiated Exit only: the post-install exit and
 /// the WM_CLOSE teardown keep their silent, deterministic path.
 const EXIT_CONFIRM_TITLE: &str = "Avro Keyboard";
@@ -322,6 +328,54 @@ fn update_temp_path() -> std::path::PathBuf {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     std::env::temp_dir().join(format!("avro-setup-{}-{nanos}.exe", std::process::id()))
+}
+
+/// Is `name` exactly one of our setup bundles (`avro-setup-<pid>-<nanos>.exe`)?
+/// The shape is pinned to what `update_temp_path` writes: a lowercase prefix,
+/// two non-empty decimal runs and the `.exe` suffix, nothing else. Anything
+/// broader would let the startup sweep delete a file that is not ours.
+fn is_setup_bundle_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("avro-setup-") else {
+        return false;
+    };
+    let Some(rest) = rest.strip_suffix(".exe") else {
+        return false;
+    };
+    let Some((pid, nanos)) = rest.split_once('-') else {
+        return false;
+    };
+    let decimal = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    decimal(pid) && decimal(nanos)
+}
+
+/// Remove leftover setup bundles from interrupted installs (issue #50) and
+/// return how many were deleted. The MSI can close the host mid-download, so
+/// the worker thread dies before `run_update_install`'s cleanup and the
+/// ~28 MB bundle stays in %TEMP%. Only exact `is_setup_bundle_name` matches
+/// that are regular files are removed, and every error (locked file,
+/// permission, unreadable directory) is ignored: a stale bundle is a
+/// disk-space nuisance, never a reason to fail startup.
+fn sweep_stale_setup_bundles(dir: &std::path::Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !is_setup_bundle_name(name) {
+            continue;
+        }
+        if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+            continue;
+        }
+        if std::fs::remove_file(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 /// User-facing text for a failed install attempt (never a raw error: the
@@ -520,6 +574,74 @@ mod update_install_tests {
         );
         drop(file);
         let _ = std::fs::remove_file(&path);
+    }
+}
+
+#[cfg(test)]
+mod setup_sweep_tests {
+    use super::*;
+
+    /// Unique throwaway root; no tempfile dev-dependency, manual teardown.
+    fn temp_root(tag: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|t| t.as_nanos())
+            .unwrap_or(0);
+        let d = std::env::temp_dir().join(format!(
+            "avro-host-sweep-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&d).expect("create temp root");
+        d
+    }
+
+    /// The sweep predicate is deliberately narrow: only the exact
+    /// `avro-setup-<digits>-<digits>.exe` shape `update_temp_path` writes.
+    /// Anything else in %TEMP% belongs to somebody else and is never touched.
+    #[test]
+    fn only_exact_setup_bundle_names_match() {
+        assert!(is_setup_bundle_name(
+            "avro-setup-1234-1700000000000000000.exe"
+        ));
+        assert!(is_setup_bundle_name("avro-setup-4-0.exe"));
+        // Prefix/suffix alone are not enough.
+        assert!(!is_setup_bundle_name("avro-setup.exe"));
+        assert!(!is_setup_bundle_name("avro-setup-.exe"));
+        assert!(!is_setup_bundle_name("avro-setup-12-.exe"));
+        assert!(!is_setup_bundle_name("avro-setup--12.exe"));
+        // Wrong extension, extra part, non-decimal part.
+        assert!(!is_setup_bundle_name("avro-setup-12-34.dll"));
+        assert!(!is_setup_bundle_name("avro-setup-12-34-56.exe"));
+        assert!(!is_setup_bundle_name("avro-setup-12x-34.exe"));
+        assert!(!is_setup_bundle_name("avro-setup-12-34.exe.bak"));
+        assert!(!is_setup_bundle_name("avro-setup-12-34"));
+        // Case matters (our writer always emits lowercase).
+        assert!(!is_setup_bundle_name("Avro-setup-12-34.exe"));
+        assert!(!is_setup_bundle_name(""));
+        assert!(!is_setup_bundle_name("avro_debug.log"));
+    }
+
+    /// Only matching regular files go; a same-named directory, an
+    /// unrelated lookalike and a missing directory are all left alone and
+    /// every error is ignored.
+    #[test]
+    fn sweep_removes_only_our_bundles_and_ignores_everything_else() {
+        let dir = temp_root("mixed");
+        let bundle = dir.join("avro-setup-99-123.exe");
+        let other = dir.join("avro-setup-not-ours.exe");
+        std::fs::write(&bundle, b"x").expect("write bundle");
+        std::fs::write(&other, b"y").expect("write other");
+        let matching_dir = dir.join("avro-setup-7-8.exe");
+        std::fs::create_dir(&matching_dir).expect("create matching dir");
+
+        assert_eq!(sweep_stale_setup_bundles(&dir), 1);
+        assert!(!bundle.exists(), "the stale bundle must be gone");
+        assert!(other.exists(), "a lookalike was swept");
+        assert!(matching_dir.exists(), "a directory was swept");
+        // Idempotent, and a missing directory is a no-op, not a panic.
+        assert_eq!(sweep_stale_setup_bundles(&dir), 0);
+        assert_eq!(sweep_stale_setup_bundles(&dir.join("missing")), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -847,6 +969,27 @@ fn badge_after_switch(ok: bool, target_bangla: bool, after: Option<bool>) -> Opt
     }
 }
 
+/// The install stages the tray balloon distinguishes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InstallStage {
+    /// Consent given: the worker is downloading (the UAC prompt comes later).
+    Downloading,
+    /// The worker reported back: its result owns the screen from here.
+    Finished,
+}
+
+/// Balloon copy for an install stage, or None when the progress balloon must
+/// be cleared. Pure so the show/hide rule and the copy are unit-tested
+/// without a tray.
+fn install_balloon(stage: InstallStage) -> Option<(&'static str, &'static str)> {
+    match stage {
+        InstallStage::Downloading => {
+            Some((UPDATE_PROGRESS_BALLOON_TITLE, UPDATE_PROGRESS_BALLOON_TEXT))
+        }
+        InstallStage::Finished => None,
+    }
+}
+
 #[cfg(test)]
 mod tray_feedback_tests {
     use super::*;
@@ -948,6 +1091,23 @@ mod tray_feedback_tests {
             should_balloon_switch_failure(&mut latched, false),
             "a new episode after a success balloons again"
         );
+    }
+
+    /// Item 4 (#50): Yes must produce visible feedback while the ~28 MB
+    /// download runs before the UAC prompt, and the balloon must be retired
+    /// once the worker reports back (the result box or the exit takes over).
+    #[test]
+    fn consented_install_explains_the_download_then_retires_the_balloon() {
+        let (title, text) = install_balloon(InstallStage::Downloading)
+            .expect("a consented install shows the download notice");
+        assert_eq!(title, "Avro Keyboard update");
+        assert_eq!(text, "Downloading update...");
+        // Host string style: sentence case, no em/en dash.
+        for s in [title, text] {
+            assert!(!s.contains('\u{2014}'), "em dash in {s:?}");
+            assert!(!s.contains('\u{2013}'), "en dash in {s:?}");
+        }
+        assert_eq!(install_balloon(InstallStage::Finished), None);
     }
 }
 
@@ -1274,6 +1434,37 @@ impl Host {
         shown
     }
 
+    /// Clear the tray balloon. The shell keeps the last balloon until it is
+    /// replaced or removed, so a finished install must retire the progress
+    /// notice instead of leaving "Downloading update..." on screen: an empty
+    /// szInfo with NIF_INFO is the documented removal. Failures are ignored
+    /// (a stale balloon is cosmetic; the result box still shows).
+    fn hide_balloon(&mut self) {
+        if !self.tray_added {
+            return;
+        }
+        set_wide(&mut self.nid.szInfo, "");
+        set_wide(&mut self.nid.szInfoTitle, "");
+        self.nid.uFlags |= NIF_INFO;
+        // SAFETY: NOTIFYICONDATA is owned by this Host (written at NIM_ADD);
+        // only handle values and local wide buffers cross the call.
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &self.nid);
+        }
+        self.nid.uFlags &= !NIF_INFO;
+        self.balloon_opens_release = false;
+    }
+
+    /// Apply the progress-balloon decision for an install stage.
+    fn show_install_progress(&mut self, stage: InstallStage) {
+        match install_balloon(stage) {
+            Some((title, text)) => {
+                self.show_balloon(title, text, NIIF_INFO, false);
+            }
+            None => self.hide_balloon(),
+        }
+    }
+
     /// Details action: open the release page in the default browser. The URL
     /// is checked again here, so a corrupt state cannot turn this into a
     /// `file://`/`cmd.exe` launch.
@@ -1333,6 +1524,9 @@ impl Host {
             return;
         }
         self.update_install_running = true;
+        // Explain the wait before the UAC prompt (issue #50): the download is
+        // tens of MB and the tray menu item is hidden meanwhile.
+        self.show_install_progress(InstallStage::Downloading);
         // HWND is not Send: pass its raw value and rebuild it on the worker.
         let hwnd = self.hwnd.0 as usize;
         std::thread::spawn(move || {
@@ -2039,6 +2233,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             with_host(|h| {
                 h.update_install_running = false;
                 probe(&format!("host update: install failed (code={code})"));
+                // The error box explains the failure; retire the progress
+                // balloon so it cannot sit under it claiming a download.
+                h.show_install_progress(InstallStage::Finished);
                 h.info_box("Avro Keyboard update", install_failure_text(code));
             });
             LRESULT(0)
@@ -2822,6 +3019,13 @@ fn main() {
     // Holder rule: the show-settings event handle lives for the process
     // lifetime (the tray worker used to hold it).
     single::hold_show_event();
+    // Interrupted installs leave their downloaded setup bundle behind: the
+    // MSI can close this host mid-download, killing the worker before its
+    // cleanup runs (issue #50). Sweep only our own naming pattern.
+    let swept = sweep_stale_setup_bundles(&std::env::temp_dir());
+    if swept > 0 {
+        probe(&format!("host update: swept {swept} stale setup bundles"));
+    }
 
     // SAFETY: GetModuleHandleW(None) returns our own exe module; the null branch exits with a log line instead of unwinding (release gate #66).
     unsafe {
