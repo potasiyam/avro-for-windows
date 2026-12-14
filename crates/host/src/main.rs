@@ -185,6 +185,13 @@ fn click_debounce_ms() -> i64 {
     unsafe { GetDoubleClickTime().max(CLICK_DEBOUNCE_MIN_MS as u32) as i64 }
 }
 
+/// Debounce decision shared by the tray left click and middle click.
+/// Each gesture keeps its OWN timestamp, so one gesture can never swallow
+/// the other: a middle click inside the left-click window still passes.
+fn debounce_accepts(last_ms: i64, now: i64, debounce_ms: i64) -> bool {
+    now - last_ms >= debounce_ms
+}
+
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -1874,7 +1881,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 // the next left-click toggle (and vice versa).
                 with_host(|h| {
                     let now = now_ms();
-                    if now - h.last_settings_click_ms >= click_debounce_ms() {
+                    if debounce_accepts(h.last_settings_click_ms, now, click_debounce_ms()) {
                         h.last_settings_click_ms = now;
                         probe("host: tray middle-click opening settings");
                         h.spawn_settings();
@@ -1886,7 +1893,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             if mouse == WM_LBUTTONUP {
                 with_host(|h| {
                     let now = now_ms();
-                    if now - h.last_click_ms >= click_debounce_ms() {
+                    if debounce_accepts(h.last_click_ms, now, click_debounce_ms()) {
                         h.last_click_ms = now;
                         probe("host: tray left-click toggling");
                         h.toggle(true);
@@ -2339,6 +2346,33 @@ mod tray_extras_tests {
         assert!(!FIRST_RUN_BALLOON_TEXT.contains('—'));
         assert!(!FIRST_RUN_BALLOON_TEXT.contains('–'));
     }
+
+    /// The one piece of real logic in the tray extras: middle and left
+    /// clicks debounce against SEPARATE timestamps, so neither gesture can
+    /// swallow the other inside the same window.
+    #[test]
+    fn middle_and_left_click_debounce_independently() {
+        let d = 1000i64;
+        // A left click at 1200 must not block a middle click at 1500...
+        let left = 1200i64;
+        let middle = 0i64;
+        assert!(
+            !debounce_accepts(left, 1500, d),
+            "left is inside its window"
+        );
+        assert!(
+            debounce_accepts(middle, 1500, d),
+            "middle has its own stamp"
+        );
+        // ...and after the middle click stamps itself, the left click is
+        // still judged only by its own timestamp.
+        let middle = 1500i64;
+        assert!(!debounce_accepts(left, 1600, d));
+        assert!(!debounce_accepts(middle, 1600, d));
+        // Both pass again once their own windows elapse.
+        assert!(debounce_accepts(left, 2200, d));
+        assert!(debounce_accepts(middle, 2500, d));
+    }
 }
 
 impl Host {
@@ -2674,9 +2708,13 @@ fn main() {
         // Caveat: Shell_NotifyIconW returning TRUE does not mean the user SAW
         // it - focus assist or notifications off can suppress the balloon
         // silently, consuming the one-time hint unseen (follow-up on PR #44).
+        // The latch decision is made BEFORE the host borrow so the closure
+        // stays trivial (review on #44): a persist read/write never runs
+        // inside with_host.
+        let first_run_pending = !persist::tray_first_run_shown();
         with_host(|h| {
-            if h.tray_added
-                && !persist::tray_first_run_shown()
+            if first_run_pending
+                && h.tray_added
                 && h.show_balloon(
                     FIRST_RUN_BALLOON_TITLE,
                     FIRST_RUN_BALLOON_TEXT,
