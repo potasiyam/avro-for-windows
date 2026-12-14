@@ -80,6 +80,15 @@ const WM_APP_BADGE: u32 = WM_APP + 2;
 /// WM_APP + 3 is `badge::WM_APP_UPDATE_CHECK` (settings About page).
 const WM_APP_UPDATE_INSTALLED: u32 = WM_APP + 4;
 const WM_APP_UPDATE_INSTALL_FAILED: u32 = WM_APP + 5;
+/// A mode switch (with its retry loop) finished on the worker thread; the
+/// outcome waits in [`TOGGLE_DONE`]. Value-only, never a pointer.
+const WM_APP_TOGGLE_DONE: u32 = WM_APP + 6;
+
+/// Toggle outcomes completed on the switch worker, drained by the UI thread
+/// on `WM_APP_TOGGLE_DONE`. `None` marks a worker panic so the host's
+/// in-flight counter is released even then.
+static TOGGLE_DONE: std::sync::Mutex<Vec<Option<switch::ToggleOutcome>>> =
+    std::sync::Mutex::new(Vec::new());
 
 /// The hidden window's handle for the WinEvent callback (fn pointer, no
 /// closures). Set once after window creation.
@@ -782,7 +791,10 @@ struct Host {
     last_text_target: Option<switch::TextTarget>,
     /// Re-entrancy guard: the language sink also fires inside our own
     /// `ActivateProfile`; badge evaluation is deferred while a toggle runs.
-    /// A COUNTER (nested toggles) managed by `SwitchGuard`.
+    /// 0 or 1 (a toggle request is refused while one is in flight, exactly
+    /// like the old blocking toggle could never nest): raised on the UI
+    /// thread before the switch worker starts, lowered on
+    /// `WM_APP_TOGGLE_DONE`.
     switching: u32,
     /// Release page of the version announced in the tray balloon. Set only
     /// after the URL passes the `RELEASE_PAGE_PREFIX` guard; a balloon click
@@ -870,24 +882,6 @@ fn balloon_latch_action(event: u32, first_run_armed: bool) -> LatchAction {
         LatchAction::Latch
     } else {
         LatchAction::Keep
-    }
-}
-
-/// Re-entrancy guard for [`Host::switching`]: a COUNTER (nested toggles)
-/// decremented on drop, so a panic cannot leave the badge permanently
-/// deferred and a nested toggle cannot clear the outer guard.
-struct SwitchGuard<'a>(&'a mut u32);
-
-impl<'a> SwitchGuard<'a> {
-    fn enter(counter: &'a mut u32) -> Self {
-        *counter += 1;
-        Self(counter)
-    }
-}
-
-impl Drop for SwitchGuard<'_> {
-    fn drop(&mut self) {
-        *self.0 = self.0.saturating_sub(1);
     }
 }
 
@@ -1221,23 +1215,57 @@ impl Host {
         self.last_version = reload::settings_version();
     }
 
-    fn toggle(&mut self, session: bool) {
+    /// Tray/hotkey toggle. The switch itself - including its 3 x 120 ms
+    /// retry loop - runs on a worker thread: the window procedure only
+    /// snapshots the target state, marks the toggle in flight (badge
+    /// evaluation stays deferred) and returns. The outcome comes back as
+    /// `WM_APP_TOGGLE_DONE` and is finished by [`Host::finish_toggle`].
+    fn toggle(&mut self) {
+        // The old blocking toggle could never nest; refuse a second request
+        // while the worker runs so the retry state stays single-owner.
+        if self.switching > 0 {
+            probe("host toggle: ignored - previous toggle still running");
+            return;
+        }
         // A': ONE source for the badge and the toggle - the same observed
         // truth (remembered text window, live HKL + TIP announce) feeds both,
         // and the same closure re-reads it for the retry/status judgement.
         let current = self.observed_bangla();
-        let outcome = {
-            // Field-disjoint borrows: the guard owns `switching`, the
-            // closure reads the remembered target and the announced tids.
-            let target = self.last_text_target.as_ref();
-            let tids = &self.active_tids;
-            let observe = move || {
-                let st = switch::input_state(target)?;
-                Some(badge_truth(tids, st.tid, st.langid, st.pid))
-            };
-            let _guard = SwitchGuard::enter(&mut self.switching);
-            switch::toggle(target, current, observe)
-        };
+        let target = self.last_text_target.clone();
+        let tids = self.active_tids.clone();
+        let hwnd = self.hwnd.0 as usize;
+        self.switching += 1;
+        spawn_off_thread(
+            move || {
+                let observe = || {
+                    let st = switch::input_state(target.as_ref())?;
+                    Some(badge_truth(&tids, st.tid, st.langid, st.pid))
+                };
+                switch::toggle(target.as_ref(), current, observe)
+            },
+            move |result| {
+                TOGGLE_DONE
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(result);
+                // SAFETY: PostMessageW to our own host window with
+                // value-only arguments; a destroyed window just fails.
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(HWND(hwnd as *mut _)),
+                        WM_APP_TOGGLE_DONE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            },
+        );
+    }
+
+    /// UI-thread tail of a toggle once the switch worker (and its retries)
+    /// finished: report the status, reconcile the badge from the ACHIEVED
+    /// state and balloon a failure once per episode.
+    fn finish_toggle(&mut self, outcome: switch::ToggleOutcome) {
         // B's honest polarity: `ok` is false when the switch did not take.
         let status = &outcome.status;
         probe(&format!(
@@ -1263,9 +1291,6 @@ impl Host {
                 self.switch_failure_ballooned = false;
             }
         }
-        // A' target selection already covers the session case (the shell is
-        // never input truth), so `session` needs no separate branch here.
-        let _ = session;
     }
 
     /// Tray "Touch keyboard" item (#188): on-demand TabTip toggle — the
@@ -1967,6 +1992,68 @@ fn ask_install_consent(owner: HWND, tag: &str) -> bool {
     answer == IDYES
 }
 
+/// Run `job` on a worker thread and hand its result to `deliver` there
+/// (`None` = the job panicked). Returns immediately: the UI thread - and so
+/// the window procedure - never waits for the job, e.g. the mode switch and
+/// its 3 x 120 ms retry sleeps. `deliver` runs on the worker, so it must post
+/// anything the UI thread needs (see the toggle path).
+fn spawn_off_thread<T, J, D>(job: J, deliver: D)
+where
+    T: Send + 'static,
+    J: FnOnce() -> T + Send + 'static,
+    D: FnOnce(Option<T>) + Send + 'static,
+{
+    std::thread::spawn(move || {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).ok();
+        deliver(result);
+    });
+}
+
+#[cfg(test)]
+mod toggle_dispatch_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Instant;
+
+    /// The wndproc must never wait for the switch (or its 3 x 120 ms retry
+    /// sleeps): dispatch returns while the job is still running, and the
+    /// result comes back through the delivery callback afterwards.
+    #[test]
+    fn dispatch_returns_before_the_job_finishes() {
+        let (done_tx, done_rx) = mpsc::channel();
+        let started = Instant::now();
+        spawn_off_thread(
+            || {
+                std::thread::sleep(Duration::from_millis(400));
+                7
+            },
+            move |result| done_tx.send(result).unwrap(),
+        );
+        let dispatch = started.elapsed();
+        assert!(
+            dispatch < Duration::from_millis(200),
+            "dispatch blocked for {dispatch:?}: the switch ran on the UI thread"
+        );
+        assert_eq!(
+            done_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Some(7),
+            "the result is delivered after the job runs"
+        );
+    }
+
+    /// A panicking job still reports completion (`None`), so the host's
+    /// in-flight counter can never leak and leave the badge deferred forever.
+    #[test]
+    fn panicking_job_still_reports_completion() {
+        let (done_tx, done_rx) = mpsc::channel();
+        spawn_off_thread(
+            || -> u8 { panic!("toggle job exploded") },
+            move |result| done_tx.send(result).unwrap(),
+        );
+        assert_eq!(done_rx.recv_timeout(Duration::from_secs(5)).unwrap(), None);
+    }
+}
+
 // SAFETY: host window wndproc: HOST (below) is set before window creation and this is the process's only UI thread; every branch handles one message with locals — never unwraps, never re-enters TSF (the TIP posts WM_APP_BADGE here instead).
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // A modal loop inside a live HOST borrow pumps messages back here. Never
@@ -2025,7 +2112,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     return;
                 }
                 h.armed = false;
-                h.toggle(false);
+                h.toggle();
             });
             LRESULT(0)
         }
@@ -2179,7 +2266,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     );
                 } else {
                     with_host(|h| match chosen {
-                        MENU_TOGGLE => h.toggle(true),
+                        MENU_TOGGLE => h.toggle(),
                         MENU_SETTINGS => h.spawn_settings(),
                         MENU_CHECK_UPDATES => h.check_and_reschedule(true),
                         MENU_TOUCH_KEYBOARD => h.toggle_touch_keyboard(),
@@ -2209,7 +2296,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     if debounce_accepts(h.last_click_ms, now, click_debounce_ms()) {
                         h.last_click_ms = now;
                         probe("host: tray left-click toggling");
-                        h.toggle(true);
+                        h.toggle();
                     } else {
                         probe("host: tray left-click within debounce — ignored");
                     }
@@ -2237,6 +2324,26 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 // balloon so it cannot sit under it claiming a download.
                 h.show_install_progress(InstallStage::Finished);
                 h.info_box("Avro Keyboard update", install_failure_text(code));
+            });
+            LRESULT(0)
+        }
+        WM_APP_TOGGLE_DONE => {
+            // The switch worker (with its retry sleeps) finished: apply the
+            // outcome here, on the UI thread, and release the badge deferral.
+            let result = TOGGLE_DONE.lock().unwrap_or_else(|e| e.into_inner()).pop();
+            with_host(|h| {
+                h.switching = h.switching.saturating_sub(1);
+                match result {
+                    Some(Some(outcome)) => h.finish_toggle(outcome),
+                    Some(None) => {
+                        // The worker panicked: the switch state is unknown,
+                        // so re-derive the badge from a live read.
+                        probe("host toggle: switch worker panicked - badge resynced");
+                        let observed = h.observed_bangla();
+                        h.reconcile_badge(None, observed);
+                    }
+                    None => probe("host toggle: completion without a queued outcome"),
+                }
             });
             LRESULT(0)
         }
@@ -2419,6 +2526,7 @@ mod wait_branch_tests {
             WM_APP_TRAY,
             WM_APP_UPDATE_INSTALLED,
             WM_APP_UPDATE_INSTALL_FAILED,
+            WM_APP_TOGGLE_DONE,
             WM_WTSSESSION_CHANGE,
             WM_DISPLAYCHANGE,
         ] {

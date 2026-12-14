@@ -83,7 +83,10 @@ host startup: CreateWindowExW attempt {attempt} failed: {}
 host startup: CreateWindowExW failed 10x — exiting
 host startup: GetModuleHandleW(None) failed — exiting
 host toggle: {} (ok={} failure={:?})
+host toggle: completion without a queued outcome
+host toggle: ignored - previous toggle still running
 host toggle: switch failed - showing balloon
+host toggle: switch worker panicked - badge resynced
 host touch keyboard: toggle FAILED
 host touch keyboard: toggled
 host update: check failed (failures={failures})
