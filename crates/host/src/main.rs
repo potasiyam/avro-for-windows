@@ -336,7 +336,7 @@ fn install_failure_text(code: usize) -> &'static str {
             "The downloaded installer failed verification and was deleted. Nothing was installed."
         }
         INSTALL_FAILED_INSTALLER => {
-            "The installer did not complete. Nothing was changed; you can retry from the tray menu."
+            "The installer did not complete. Nothing was changed; you can install the update manually from the release page."
         }
         INSTALL_CANCELLED => "The update was cancelled. Nothing was installed.",
         _ => "The installer could not be started.",
