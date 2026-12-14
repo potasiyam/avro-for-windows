@@ -1252,42 +1252,38 @@ impl Host {
         }
     }
 
-    /// Tray "Install update <version>": ask for consent, then hand the
-    /// download + hash + launch to a worker thread so the tray keeps
-    /// pumping. The worker reports back with `WM_APP_UPDATE_INSTALLED`
-    /// (host exits) or `WM_APP_UPDATE_INSTALL_FAILED` (code in wparam; the
-    /// host stays alive and shows why).
-    fn install_update(&mut self) {
+    /// Tray "Install update <version>", decision half: what the consent
+    /// prompt should offer, or None. This runs under the borrow; the prompt
+    /// itself must not (see [`consent_flow`]): MessageBoxW pumps messages,
+    /// and a live borrow would silently refuse every tray click/hotkey/timer
+    /// for the life of the box (#48). The caller asks outside the borrow and
+    /// comes back through [`Host::start_update_install`].
+    fn update_consent_target(&self) -> Option<PendingUpdate> {
         if self.update_install_running {
-            return;
+            return None;
         }
-        let Some(pending) = self.pending_update.clone() else {
-            return;
-        };
+        let pending = self.pending_update.clone()?;
         // Re-check the gate at the last moment: never install something the
         // running build already matches or outranks.
         if !update::should_offer_update(&pending.tag, HOST_VERSION) {
-            return;
+            return None;
         }
-        let body = wide(&format!(
-            "Download and install Avro Keyboard {}?\n\n\
-             The installer's SHA-256 checksum is verified against the release \
-             before it runs. The host closes while the installer works.",
-            pending.tag
-        ));
-        let title = wide("Avro Keyboard update");
-        // SAFETY: MessageBoxW with local wide buffers and our own hwnd; a
-        // declined prompt is a no-op. MB_DEFBUTTON2 keeps Enter on "No" for
-        // this destructive Yes/No question.
-        let answer = unsafe {
-            MessageBoxW(
-                Some(self.hwnd),
-                PCWSTR(body.as_ptr()),
-                PCWSTR(title.as_ptr()),
-                MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
-            )
-        };
-        if answer != IDYES {
+        Some(pending)
+    }
+
+    /// Action half of the tray install: the user answered Yes outside the
+    /// borrow, so take a fresh one and hand the download + hash + launch to
+    /// a worker thread. The worker reports back with
+    /// `WM_APP_UPDATE_INSTALLED` (host exits) or
+    /// `WM_APP_UPDATE_INSTALL_FAILED` (code in wparam; the host stays alive
+    /// and shows why).
+    ///
+    /// `pending` is the release the user was actually shown. The only state
+    /// re-checked is `update_install_running`: messages are no longer
+    /// deferred while the box is open, so a second tray action may have
+    /// started an install in the meantime and this answer would be stale.
+    fn start_update_install(&mut self, pending: PendingUpdate) {
+        if self.update_install_running {
             return;
         }
         self.update_install_running = true;
@@ -1675,11 +1671,55 @@ fn confirm_exit(owner: HWND) -> bool {
     // SAFETY: MessageBoxW with local wide buffers and a window handle owned
     // by this process; a declined prompt is a no-op. MB_DEFBUTTON2 keeps
     // Enter on "No" for this destructive Yes/No question (same style as
-    // install_update).
+    // ask_install_consent).
     let answer = unsafe {
         MessageBoxW(
             Some(owner),
             PCWSTR(text.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+        )
+    };
+    answer == IDYES
+}
+
+/// Run a consent prompt without holding the Host borrow across it.
+///
+/// `decide` runs under the borrow and yields what to ask about (or nothing);
+/// `ask` runs with NO borrow live - it may be a modal MessageBoxW, which
+/// pumps the message queue, so the wndproc can (and must be able to) take the
+/// borrow again while the box is open; `act` re-enters the borrow with the
+/// answer. Pure seam so the borrow discipline is unit-testable without a
+/// window (#48).
+fn consent_flow<T>(
+    decide: impl FnOnce() -> Option<T>,
+    ask: impl FnOnce(&T) -> bool,
+    act: impl FnOnce(T, bool),
+) {
+    if let Some(subject) = decide() {
+        let consented = ask(&subject);
+        act(subject, consented);
+    }
+}
+
+/// Ask before installing an update. A free function on purpose: MessageBoxW
+/// runs a modal loop that pumps messages, so asking inside `with_host` would
+/// make every tray click/hotkey/timer during the box a refused nested borrow
+/// (#48). Same style as [`confirm_exit`].
+fn ask_install_consent(owner: HWND, tag: &str) -> bool {
+    let body = wide(&format!(
+        "Download and install Avro Keyboard {tag}?\n\n\
+         The installer's SHA-256 checksum is verified against the release \
+         before it runs. The host closes while the installer works."
+    ));
+    let title = wide("Avro Keyboard update");
+    // SAFETY: MessageBoxW with local wide buffers and a window handle owned
+    // by this process; a declined prompt is a no-op. MB_DEFBUTTON2 keeps
+    // Enter on "No" for this destructive Yes/No question.
+    let answer = unsafe {
+        MessageBoxW(
+            Some(owner),
+            PCWSTR(body.as_ptr()),
             PCWSTR(title.as_ptr()),
             MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
         )
@@ -1863,12 +1903,27 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     if confirm_exit(owner) {
                         with_host(|h| h.exit());
                     }
+                } else if chosen == MENU_INSTALL_UPDATE {
+                    // Same discipline as Exit above (#48): the consent box is
+                    // modal (MessageBoxW pumps messages), so decide under the
+                    // borrow, ask outside it, and re-enter only to act on the
+                    // answer. Asking under the borrow silently dropped every
+                    // tray click/hotkey/timer for the life of the box.
+                    let owner = with_host(|h| h.hwnd).unwrap_or(hwnd);
+                    consent_flow(
+                        || with_host(|h| h.update_consent_target()).flatten(),
+                        |pending| ask_install_consent(owner, &pending.tag),
+                        |pending, consented| {
+                            if consented {
+                                with_host(|h| h.start_update_install(pending));
+                            }
+                        },
+                    );
                 } else {
                     with_host(|h| match chosen {
                         MENU_TOGGLE => h.toggle(true),
                         MENU_SETTINGS => h.spawn_settings(),
                         MENU_CHECK_UPDATES => h.check_and_reschedule(true),
-                        MENU_INSTALL_UPDATE => h.install_update(),
                         MENU_TOUCH_KEYBOARD => h.toggle_touch_keyboard(),
                         MENU_ABOUT => h.show_about(),
                         _ => {}
@@ -2222,6 +2277,86 @@ mod wait_branch_tests {
         }
         while q.drain_one().is_some() {}
         assert!(q.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod install_consent_tests {
+    use super::*;
+
+    /// #48: the consent prompt must run with NO Host borrow held. A modal
+    /// MessageBoxW pumps messages, so a borrow held across it silently
+    /// refuses (and drops) every tray click/hotkey/timer for the life of the
+    /// box. `decide`/`act` stand in for `with_host` - they take the real
+    /// borrow guard - while `ask` stands in for the box and records whether
+    /// the borrow flag was set while it ran.
+    #[test]
+    fn consent_prompt_runs_outside_the_host_borrow() {
+        let asked_under_borrow = Cell::new(None);
+        let stages = RefCell::new(Vec::new());
+        consent_flow(
+            || {
+                with_borrow_guard(|| {
+                    stages.borrow_mut().push("decide");
+                    Some("v9.9.9".to_string())
+                })
+                .flatten()
+            },
+            |tag| {
+                asked_under_borrow.set(Some(HOST_BORROWED.with(Cell::get)));
+                assert_eq!(tag, "v9.9.9", "ask sees the decided subject");
+                true
+            },
+            |_, consented| {
+                with_borrow_guard(|| {
+                    stages
+                        .borrow_mut()
+                        .push(if consented { "act-yes" } else { "act-no" });
+                });
+            },
+        );
+        assert_eq!(
+            asked_under_borrow.get(),
+            Some(false),
+            "the consent prompt ran while the Host borrow was held (#48)"
+        );
+        assert_eq!(
+            *stages.borrow(),
+            ["decide", "act-yes"],
+            "decide, then ask, then act in order"
+        );
+    }
+
+    /// Nothing to offer (no pending update, already installing, or the
+    /// running build matches): no prompt and no act at all.
+    #[test]
+    fn no_prompt_without_a_consent_target() {
+        let asked = Cell::new(false);
+        let acted = Cell::new(false);
+        consent_flow(
+            || None::<String>,
+            |_| {
+                asked.set(true);
+                true
+            },
+            |_, _| acted.set(true),
+        );
+        assert!(!asked.get(), "no prompt without a target");
+        assert!(!acted.get(), "no act without a prompt");
+    }
+
+    /// A declined (or Esc-dismissed) prompt still re-enters the borrow for
+    /// the act half, with consented = false - the act half owns any state
+    /// reset, so it must always run.
+    #[test]
+    fn declined_prompt_still_acts_with_false() {
+        let answer = Cell::new(None);
+        consent_flow(
+            || Some(1u8),
+            |_| false,
+            |_, consented| answer.set(Some(consented)),
+        );
+        assert_eq!(answer.get(), Some(false));
     }
 }
 
