@@ -721,7 +721,7 @@ fn wts_event_needs_republish(event: u32) -> bool {
 /// What one tray-balloon event means for the one-time first-run latch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LatchAction {
-    /// A click or timeout on the first-run balloon: it was really on screen.
+    /// A click or timeout on the first-run balloon: treat it as displayed.
     Latch,
     /// Anything else: leave the latch unset.
     Keep,
@@ -730,9 +730,14 @@ enum LatchAction {
 /// The #55 latch decision: latch the first-run hint ONLY on evidence it was
 /// actually displayed. `Shell_NotifyIconW` returns TRUE for NIM_ADD/NIM_MODIFY
 /// even when Focus Assist or "notifications off" silently suppresses the
-/// balloon, so show success proves nothing. A click or a timeout is delivered
-/// only for a balloon that was on screen; `first_run_armed` says that balloon
-/// is the first-run hint (a later balloon replaced it otherwise).
+/// balloon, so show success proves nothing. A click is only possible on a
+/// balloon that was on screen; a timeout is the shell's dismissal signal for
+/// one it queued, and suppression is expected to arrive as NIN_BALLOONHIDE
+/// (which does not latch) -- but the timeout-implies-visible premise has NOT
+/// been verified on a Focus-Assist machine, so the maintainer may prefer
+/// latching on USERCLICK alone (the open question is retry frequency).
+/// `first_run_armed` says the balloon on screen is the first-run hint (a
+/// later balloon replaced it otherwise).
 ///
 /// Retry policy: while the latch is unset the hint is attempted again at each
 /// host start — deliberately conservative (a suppressed balloon costs one
@@ -1224,8 +1229,10 @@ impl Host {
     /// Fill and show one tray balloon. `flags` picks the icon (NIIF_ERROR for
     /// a real failure, NIIF_NONE for news) and `opens_release` marks the
     /// balloon whose click is a Details action. A headless host (no tray
-    /// icon) silently skips it. Returns whether the shell took the balloon,
-    /// so a caller that latches on show can retry instead of losing it.
+    /// icon) silently skips it. Returns whether the shell accepted the
+    /// balloon -- TRUE even when Focus Assist suppresses it (#55), so this is
+    /// NOT proof of display: the first-run hint arms on it and latches only
+    /// on a later click/timeout.
     fn show_balloon(
         &mut self,
         title: &str,
