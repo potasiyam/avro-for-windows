@@ -208,3 +208,114 @@ fn smartrank_ranks_bhalo_first_and_the_a_route_row_absent() {
         "rerank watchdog: corpus-present ভালো must outrank corpus-absent ভালও (the classic order has it the other way): {list:?}"
     );
 }
+
+/// #57: a completion must never outrank the EXACT dictionary row for the
+/// typed buffer. `fiks` used to commit ফিকশন (a completion, LM-favoured)
+/// while the direct transliteration ফিক্স sat behind it. Group-aware
+/// SmartRank ranks exact rows before completions, so row 0 (and the commit)
+/// is the exact row even though its LM unigram is lower.
+#[test]
+fn fiks_commits_the_exact_row_over_higher_scoring_completions() {
+    require_real_db!();
+    require_real_lm!();
+    let mut e = Engine::new(EngineOptions {
+        phonetic_mode: PhoneticMode::Dict,
+        word_completion: true,
+        smart_rank: true,
+        ..Default::default()
+    });
+    e.attach_db(WordDb::open(&common::db_path()).expect("real db"));
+    e.attach_lm(std::sync::Arc::new(
+        FstLm::open(&common::lm_dir()).expect("lm pack"),
+    ));
+    // The exact transliteration, computed before the buffer is consumed.
+    let exact = e.convert("fiks");
+    let mut committed = String::new();
+    for c in "fiks".chars() {
+        committed = e.translate(c);
+    }
+    let list = e.last_candidates();
+    assert_eq!(
+        list[0], exact,
+        "the exact dictionary row must head the list: {list:?}"
+    );
+    assert_eq!(
+        committed, exact,
+        "space commits the exact row, not a completion"
+    );
+    assert_eq!(e.selected_index(), Some(0));
+    // The scenario is real: the completion rows offered for `fiks` still
+    // follow the exact row. Derive them from a no-smartrank engine (as the
+    // `bha` test does) instead of accepting any non-exact row (#59 review) -
+    // a second transliteration variant would otherwise satisfy the assert
+    // even if completions disappeared entirely.
+    let classic = typed(&mut engine(true, true), "fiks");
+    let exact_only = typed(&mut engine(false, true), "fiks");
+    let completions: Vec<String> = classic
+        .iter()
+        .filter(|c| !exact_only.contains(c))
+        .cloned()
+        .collect();
+    assert!(!completions.is_empty(), "completions present: {classic:?}");
+    assert!(
+        list.iter().skip(1).any(|c| completions.contains(c)),
+        "at least one completion row follows the exact row: {list:?}"
+    );
+}
+
+/// #57 regression guard: with SmartRank ON, every row ABOVE the first
+/// completion (ভালো) is an exact dictionary row for the prefix - nothing
+/// (junk T1 included) is promoted over the exact group, and the completion
+/// order itself is unchanged. For `bha`, T1=ভা is itself an exact row
+/// (ভা is in the DB), so the junk-T1 case is covered by
+/// `exact_dictionary_row_outranks_a_junk_t1` in lm_candidate_order.rs.
+#[test]
+fn smartrank_keeps_the_exact_group_above_the_first_completion() {
+    require_real_db!();
+    require_real_lm!();
+    let mut smart = Engine::new(EngineOptions {
+        phonetic_mode: PhoneticMode::Dict,
+        word_completion: true,
+        smart_rank: true,
+        ..Default::default()
+    });
+    smart.attach_db(WordDb::open(&common::db_path()).expect("real db"));
+    smart.attach_lm(std::sync::Arc::new(
+        FstLm::open(&common::lm_dir()).expect("lm pack"),
+    ));
+    let smart_list = typed(&mut smart, "bha");
+
+    // Classic (SmartRank off) with completions, and the exact-only view.
+    let classic = typed(&mut engine(true, true), "bha");
+    let exact_only = typed(&mut engine(false, true), "bha");
+    let completions: Vec<String> = classic
+        .iter()
+        .filter(|c| !exact_only.contains(c))
+        .cloned()
+        .collect();
+    assert!(!completions.is_empty(), "completions present: {classic:?}");
+
+    let first_completion = smart_list
+        .iter()
+        .position(|c| completions.contains(c))
+        .expect("a completion row survives");
+    let bhalo = smart.convert("bhalO");
+    assert_eq!(
+        smart_list[first_completion], bhalo,
+        "the first completion is still the LM's favourite (ভালো): {smart_list:?}"
+    );
+    // Every row above the first completion is an exact row (never a
+    // completion, never a non-dictionary transliteration).
+    for row in &smart_list[..first_completion] {
+        assert!(
+            exact_only.contains(row),
+            "{row:?} sits above the first completion but is not an exact row: {smart_list:?}"
+        );
+    }
+    // T1 itself is exact here - so its position above ভালো is legitimate.
+    let t1 = smart.convert("bha");
+    assert!(
+        exact_only.contains(&t1),
+        "documented premise: bha's T1 is an exact dictionary row"
+    );
+}
