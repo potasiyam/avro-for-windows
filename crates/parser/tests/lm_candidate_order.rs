@@ -14,8 +14,8 @@
 //! real-LM variant skips loudly without data/lm (`common::require_real_lm!`).
 
 use avro_keyboard_parser::bangla::{
-    B_AA, B_AAKAR, B_B, B_E, B_HASANTA, B_I, B_IIKAR, B_IKAR, B_K, B_M, B_S, B_SH, B_T, B_TT,
-    B_UKAR,
+    B_0, B_1, B_AA, B_AAKAR, B_B, B_E, B_HASANTA, B_I, B_IIKAR, B_IKAR, B_K, B_M, B_S, B_SH, B_T,
+    B_TH, B_TT, B_UKAR,
 };
 use avro_keyboard_parser::{Autocorrect, Engine, EngineOptions, PhoneticMode, WordDb};
 
@@ -253,4 +253,88 @@ fn single_letter_keeps_classic_t1_selection_with_lm() {
         t1,
         "the single-letter list is not reranked"
     );
+}
+
+/// #47: autocorrect fires (`10th` → T1=১০ম, T2=১০থ) and the LM strongly
+/// prefers the un-autocorrected row. The autocorrected row must still be
+/// pinned at index 0 and selected: SmartRank may not demote it.
+#[test]
+fn autocorrected_row_is_pinned_first_under_smartrank() {
+    require_real_db!();
+    let t1 = format!("{B_1}{B_0}{B_M}"); // ১০ম (autocorrect ON)
+    let t2 = format!("{B_1}{B_0}{B_TH}"); // ১০থ (autocorrect OFF)
+    assert_ne!(t1, t2, "the test input must actually trigger autocorrect");
+    let mut e = engine(true, Some(TestLm::new(&[(&t2, 999_999), (&t1, 0)])));
+    let committed = typed(&mut e, "10th");
+    assert_eq!(
+        e.last_candidates(),
+        &[t1.clone(), t2, "10th".to_string()],
+        "T1 is pinned at index 0, the rest stays LM-ordered, English last"
+    );
+    assert_eq!(committed, t1, "the pinned row is the default selection");
+    assert_eq!(e.selected_index(), Some(0));
+}
+
+/// #47 companion: when autocorrect does NOT fire (T1 == T2) the LM order is
+/// exactly what it was before the pin existed.
+#[test]
+fn no_autocorrect_fire_keeps_the_lm_order() {
+    require_real_db!();
+    let (ekta, ekta_alt, ekta_half) = ekta_rows();
+    // `ekta` is not an autocorrect entry: T1 == T2, so nothing is pinned.
+    let mut e = engine(
+        true,
+        Some(TestLm::new(&[
+            (&ekta, 10),
+            (&ekta_alt, 100),
+            (&ekta_half, 1),
+        ])),
+    );
+    let committed = typed(&mut e, "ekta");
+    assert_eq!(
+        e.last_candidates(),
+        &[ekta_alt.clone(), ekta, ekta_half, "ekta".to_string()],
+        "the pure LM order survives untouched"
+    );
+    assert_eq!(committed, ekta_alt);
+    assert_eq!(e.selected_index(), Some(0));
+}
+
+/// #47 companion: SmartRank off keeps the classic precedence table, where
+/// autocorrect beats the dictionary row the LM would otherwise prefer.
+#[test]
+fn autocorrect_still_wins_with_smartrank_off() {
+    require_real_db!();
+    let t1 = format!("{B_1}{B_0}{B_M}"); // ১০ম
+    let t2 = format!("{B_1}{B_0}{B_TH}"); // ১০থ
+    let mut e = engine(false, Some(TestLm::new(&[(&t2, 999_999)])));
+    let committed = typed(&mut e, "10th");
+    assert_eq!(committed, t1, "classic: autocorrect beats the dictionary");
+    assert_eq!(e.selected_index(), Some(0));
+}
+
+/// #47 companion: with the autocorrect OPTION off the dictionary can still
+/// change T1 internally, but classic selects T2 - so SmartRank must not pin T1.
+#[test]
+fn autocorrect_option_off_does_not_pin() {
+    require_real_db!();
+    let t1 = format!("{B_1}{B_0}{B_M}"); // ১০ম
+    let t2 = format!("{B_1}{B_0}{B_TH}"); // ১০থ
+    let mut e = Engine::new(EngineOptions {
+        phonetic_mode: PhoneticMode::Dict,
+        smart_rank: true,
+        autocorrect: false,
+        ..Default::default()
+    });
+    e.attach_db(WordDb::open(&common::db_path()).expect("open Database.db3"));
+    e.with_autocorrect(Autocorrect::load(&common::repo_data("autodict.dct")));
+    e.attach_lm(std::sync::Arc::new(TestLm::new(&[(&t2, 999_999)])));
+    let committed = typed(&mut e, "10th");
+    assert_eq!(
+        e.last_candidates()[0],
+        t2,
+        "option off: the LM order stands, T1 is not pinned"
+    );
+    assert_eq!(committed, t2, "classic selects T2 when autocorrect is off");
+    assert_ne!(e.last_candidates()[0], t1);
 }
