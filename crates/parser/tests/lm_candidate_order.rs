@@ -90,13 +90,14 @@ fn ekta_is_lm_ordered_with_row_zero_selected() {
 fn english_row_stays_last_even_when_the_lm_scores_it_highest() {
     require_real_db!();
     let (ekta, ekta_alt, ekta_conjunct) = ekta_rows();
+    let english = "ekta".to_string();
     let mut e = engine(
         true,
         Some(TestLm::new(&[
             (&ekta, 79599),
             (&ekta_alt, 396),
             (&ekta_conjunct, 0),
-            (&"ekta".to_string(), 999_999),
+            (&english, 999_999),
         ])),
     );
     let committed = typed(&mut e, "ekta");
@@ -121,6 +122,9 @@ fn ekta_classic_order_when_smartrank_is_off() {
         ekta.clone(),
         "ekta".to_string(),
     ];
+    // Both plain arms: no LM at all, and an attached LM that must be ignored
+    // when SmartRank is off. (`ekta_classic_order_without_lm` covers
+    // SmartRank ON without an LM - a different configuration.)
     for lm in [None, Some(TestLm::new(&[(&ekta, 79599)]))] {
         let mut e = engine(false, lm);
         let committed = typed(&mut e, "ekta");
