@@ -113,6 +113,8 @@ host: starting
 host: tray icon could not be created — running headless
 host: tray left-click toggling
 host: tray left-click within debounce — ignored
+host: tray middle-click opening settings
+host: tray middle-click within debounce — ignored
 host: versions host={} dll={}
 host: WM_HOTKEY (armed={})
 host: WM_QUIT — exiting

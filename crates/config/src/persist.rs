@@ -147,6 +147,32 @@ pub fn set_update_failures(count: u32) -> Result<(), StorageError> {
     Ok(())
 }
 
+/// One-time first-run tray balloon latch (REG_DWORD under APP_KEY): 1 once
+/// the shell accepted the "left-click toggles" balloon. Absent = not shown;
+/// `reset_all` wipes it, so a reset replays the first-run hint.
+pub const KEY_TRAY_FIRST_RUN_SHOWN: &str = "TrayFirstRunShown";
+
+/// Pure decode of the persisted latch: only an explicit non-zero DWORD means
+/// the balloon already showed (same dialect as `update_check_enabled`).
+pub fn tray_first_run_shown_from(dword: Option<u32>) -> bool {
+    dword.map(|v| v != 0).unwrap_or(false)
+}
+
+/// Has the first-run tray balloon already been shown? Absent = no.
+pub fn tray_first_run_shown() -> bool {
+    let dword = CURRENT_USER
+        .open(APP_KEY)
+        .and_then(|k| k.get_u32(KEY_TRAY_FIRST_RUN_SHOWN))
+        .ok();
+    tray_first_run_shown_from(dword)
+}
+
+pub fn set_tray_first_run_shown() -> Result<(), StorageError> {
+    let key = CURRENT_USER.create(APP_KEY)?;
+    key.set_u32(KEY_TRAY_FIRST_RUN_SHOWN, 1)?;
+    Ok(())
+}
+
 /// Load the settings-window UI language. Default English.
 pub fn load_ui_lang() -> crate::lang::Lang {
     let key = CURRENT_USER.open(APP_KEY).ok();
@@ -744,6 +770,16 @@ mod tests {
         assert!(touch_keyboard_aware_from_getter(Some("YES")));
         assert!(touch_keyboard_aware_from_getter(Some(" true ")));
         assert!(touch_keyboard_aware_from_getter(Some("1")));
+    }
+
+    #[test]
+    fn tray_first_run_flag_is_off_until_explicitly_set() {
+        // The one-time balloon latch: absent / 0 = not yet shown; any other
+        // DWORD = shown (same nonzero-reads-true dialect as the update toggle).
+        assert!(!tray_first_run_shown_from(None));
+        assert!(!tray_first_run_shown_from(Some(0)));
+        assert!(tray_first_run_shown_from(Some(1)));
+        assert!(tray_first_run_shown_from(Some(2)));
     }
 
     #[test]

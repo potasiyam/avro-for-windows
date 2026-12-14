@@ -214,8 +214,13 @@ impl ITfEditSession_Impl for EditableContextSession_Impl {
             // (releasing the COM reference) instead of leaked.
             let range = unsafe { ManuallyDrop::take(&mut sel[0].range) };
             if fetched == 0 {
+                // Nothing was written: the array default is
+                // ManuallyDrop(None), so there is nothing to release.
                 return Ok(false); // no focused range: non-text surface
             }
+            // SAFETY: GetSelection filled sel[0].range for the fetched count;
+            // the owned interface was taken above so it is released on every
+            // path (the windows-rs out-param struct never drops it).
             let Some(range) = range else {
                 return Ok(false);
             };
