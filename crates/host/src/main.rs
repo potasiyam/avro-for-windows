@@ -43,8 +43,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{
     ShellExecuteExW, ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP,
-    NIIF_ERROR, NIIF_NONE, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK, NOTIFYICONDATAW,
-    NOTIFY_ICON_INFOTIP_FLAGS, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    NIIF_ERROR, NIIF_INFO, NIIF_NONE, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK,
+    NOTIFYICONDATAW, NOTIFY_ICON_INFOTIP_FLAGS, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, ChangeWindowMessageFilterEx, CreateIconIndirect, CreatePopupMenu, CreateWindowExW,
@@ -56,9 +56,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO, MENU_ITEM_FLAGS, MF_CHECKED, MSG,
     MSGFLT_ALLOW, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SM_CXSMICON, SW_SHOWNORMAL,
     TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT, WM_APP,
-    WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_QUIT,
-    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_OVERLAPPED,
-    WTS_CONSOLE_CONNECT, WTS_REMOTE_CONNECT, WTS_SESSION_LOGON, WTS_SESSION_UNLOCK,
+    WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_LBUTTONUP, WM_MBUTTONUP, WM_NULL,
+    WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW,
+    WS_OVERLAPPED, WTS_CONSOLE_CONNECT, WTS_REMOTE_CONNECT, WTS_SESSION_LOGON, WTS_SESSION_UNLOCK,
 };
 
 mod activation_sink;
@@ -119,6 +119,19 @@ const MENU_TOUCH_KEYBOARD: u32 = 6;
 /// Present only while a newer release with a setup bundle + sidecar is known.
 const MENU_INSTALL_UPDATE: u32 = 7;
 
+/// One-time first-run balloon: the tray icon's left click toggles the mode.
+/// Shown only until `persist::tray_first_run_shown()` latches (after the shell
+/// accepted the balloon). Its click does nothing (opens_release = false).
+const FIRST_RUN_BALLOON_TITLE: &str = "Avro Keyboard";
+const FIRST_RUN_BALLOON_TEXT: &str =
+    "Left-click the tray icon to switch between Bangla and English.";
+
+/// Tray Exit confirmation. User-initiated Exit only: the post-install exit and
+/// the WM_CLOSE teardown keep their silent, deterministic path.
+const EXIT_CONFIRM_TITLE: &str = "Avro Keyboard";
+const EXIT_CONFIRM_TEXT: &str =
+    "Exit Avro Keyboard? The keyboard will stop and the tray icon will disappear.";
+
 /// Failure codes a finished install worker reports back (wparam of
 /// `WM_APP_UPDATE_INSTALL_FAILED`); the UI thread maps them to text.
 const INSTALL_FAILED_DOWNLOAD: usize = 1;
@@ -170,6 +183,13 @@ fn now_unix() -> u64 {
 fn click_debounce_ms() -> i64 {
     // SAFETY: pointerless Win32 thread/state query; nothing to violate.
     unsafe { GetDoubleClickTime().max(CLICK_DEBOUNCE_MIN_MS as u32) as i64 }
+}
+
+/// Debounce decision shared by the tray left click and middle click.
+/// Each gesture keeps its OWN timestamp, so one gesture can never swallow
+/// the other: a middle click inside the left-click window still passes.
+fn debounce_accepts(last_ms: i64, now: i64, debounce_ms: i64) -> bool {
+    now - last_ms >= debounce_ms
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -620,6 +640,9 @@ struct Host {
     hotkey_vk: u32,
     last_badge: Option<(bool, bool, u32)>,
     last_click_ms: i64,
+    /// Middle-click debounce, kept separate from `last_click_ms` so a
+    /// middle-click (Settings) never suppresses the next left-click toggle.
+    last_settings_click_ms: i64,
     last_version: u32,
     /// The advised input-profile activation sink — kept alive here,
     /// unadvised on exit.
@@ -1638,6 +1661,32 @@ fn with_host<R>(f: impl FnOnce(&mut Host) -> R) -> Option<R> {
     .flatten()
 }
 
+/// Ask before a user-initiated Exit. Yes = exit; No, or a box dismissed with
+/// Esc, = nothing happens (MB_YESNO maps Esc to No). Owner is the host window,
+/// so the prompt cannot hide behind another app. The post-install exit and
+/// WM_CLOSE teardown never come through here.
+///
+/// A free function on purpose: MessageBoxW runs a modal loop that pumps
+/// messages, so a re-entrant wndproc path could alias the `&mut Host` a
+/// `with_host` borrow would hold for the duration of the prompt.
+fn confirm_exit(owner: HWND) -> bool {
+    let text = wide(EXIT_CONFIRM_TEXT);
+    let title = wide(EXIT_CONFIRM_TITLE);
+    // SAFETY: MessageBoxW with local wide buffers and a window handle owned
+    // by this process; a declined prompt is a no-op. MB_DEFBUTTON2 keeps
+    // Enter on "No" for this destructive Yes/No question (same style as
+    // install_update).
+    let answer = unsafe {
+        MessageBoxW(
+            Some(owner),
+            PCWSTR(text.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+        )
+    };
+    answer == IDYES
+}
+
 // SAFETY: host window wndproc: HOST (below) is set before window creation and this is the process's only UI thread; every branch handles one message with locals — never unwraps, never re-enters TSF (the TIP posts WM_APP_BADGE here instead).
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // A modal loop inside a live HOST borrow pumps messages back here. Never
@@ -1804,21 +1853,47 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 unsafe {
                     let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
                 }
-                with_host(|h| match chosen {
-                    MENU_TOGGLE => h.toggle(true),
-                    MENU_SETTINGS => h.spawn_settings(),
-                    MENU_CHECK_UPDATES => h.check_and_reschedule(true),
-                    MENU_INSTALL_UPDATE => h.install_update(),
-                    MENU_TOUCH_KEYBOARD => h.toggle_touch_keyboard(),
-                    MENU_ABOUT => h.show_about(),
-                    MENU_EXIT => h.exit(),
-                    _ => {}
+                // MENU_EXIT is handled AFTER the borrow: the confirm prompt is
+                // modal (MessageBoxW pumps messages), and a re-entrant wndproc
+                // path while a `with_host` closure holds `&mut Host` would
+                // alias it. Capture the owner hwnd under the borrow, ask
+                // outside it, and re-enter only to actually exit.
+                if chosen == MENU_EXIT {
+                    let owner = with_host(|h| h.hwnd).unwrap_or(hwnd);
+                    if confirm_exit(owner) {
+                        with_host(|h| h.exit());
+                    }
+                } else {
+                    with_host(|h| match chosen {
+                        MENU_TOGGLE => h.toggle(true),
+                        MENU_SETTINGS => h.spawn_settings(),
+                        MENU_CHECK_UPDATES => h.check_and_reschedule(true),
+                        MENU_INSTALL_UPDATE => h.install_update(),
+                        MENU_TOUCH_KEYBOARD => h.toggle_touch_keyboard(),
+                        MENU_ABOUT => h.show_about(),
+                        _ => {}
+                    });
+                }
+            }
+            if mouse == WM_MBUTTONUP {
+                // Middle click is a shortcut to Settings. Its own timestamp:
+                // reusing the left-click one would let a middle-click swallow
+                // the next left-click toggle (and vice versa).
+                with_host(|h| {
+                    let now = now_ms();
+                    if debounce_accepts(h.last_settings_click_ms, now, click_debounce_ms()) {
+                        h.last_settings_click_ms = now;
+                        probe("host: tray middle-click opening settings");
+                        h.spawn_settings();
+                    } else {
+                        probe("host: tray middle-click within debounce — ignored");
+                    }
                 });
             }
             if mouse == WM_LBUTTONUP {
                 with_host(|h| {
                     let now = now_ms();
-                    if now - h.last_click_ms >= click_debounce_ms() {
+                    if debounce_accepts(h.last_click_ms, now, click_debounce_ms()) {
                         h.last_click_ms = now;
                         probe("host: tray left-click toggling");
                         h.toggle(true);
@@ -2246,6 +2321,60 @@ mod toggle_menu_tests {
     }
 }
 
+#[cfg(test)]
+mod tray_extras_tests {
+    use super::*;
+
+    /// The Exit prompt is user copy: sentence case, no en/em dash, and it
+    /// names both consequences so "Yes" is never a surprise.
+    #[test]
+    fn exit_confirmation_copy_is_plain_and_complete() {
+        assert_eq!(EXIT_CONFIRM_TITLE, "Avro Keyboard");
+        assert!(EXIT_CONFIRM_TEXT.starts_with("Exit Avro Keyboard?"));
+        assert!(EXIT_CONFIRM_TEXT.contains("keyboard will stop"));
+        assert!(EXIT_CONFIRM_TEXT.contains("tray icon will disappear"));
+        assert!(!EXIT_CONFIRM_TEXT.contains('—'));
+        assert!(!EXIT_CONFIRM_TEXT.contains('–'));
+    }
+
+    /// The first-run balloon must teach the left-click toggle in one line.
+    #[test]
+    fn first_run_balloon_copy_explains_the_left_click_toggle() {
+        assert!(FIRST_RUN_BALLOON_TEXT.contains("Left-click"));
+        assert!(FIRST_RUN_BALLOON_TEXT.contains("Bangla"));
+        assert!(FIRST_RUN_BALLOON_TEXT.contains("English"));
+        assert!(!FIRST_RUN_BALLOON_TEXT.contains('—'));
+        assert!(!FIRST_RUN_BALLOON_TEXT.contains('–'));
+    }
+
+    /// The one piece of real logic in the tray extras: middle and left
+    /// clicks debounce against SEPARATE timestamps, so neither gesture can
+    /// swallow the other inside the same window.
+    #[test]
+    fn middle_and_left_click_debounce_independently() {
+        let d = 1000i64;
+        // A left click at 1200 must not block a middle click at 1500...
+        let left = 1200i64;
+        let middle = 0i64;
+        assert!(
+            !debounce_accepts(left, 1500, d),
+            "left is inside its window"
+        );
+        assert!(
+            debounce_accepts(middle, 1500, d),
+            "middle has its own stamp"
+        );
+        // ...and after the middle click stamps itself, the left click is
+        // still judged only by its own timestamp.
+        let middle = 1500i64;
+        assert!(!debounce_accepts(left, 1600, d));
+        assert!(!debounce_accepts(middle, 1600, d));
+        // Both pass again once their own windows elapse.
+        assert!(debounce_accepts(left, 2200, d));
+        assert!(debounce_accepts(middle, 2500, d));
+    }
+}
+
 impl Host {
     // SAFETY: called from wndproc on the UI thread with the host's own hwnd; menu APIs use locals and failure paths return instead of panicking (release gate #66).
     unsafe fn popup_menu(&self, hwnd: HWND) -> u32 {
@@ -2554,6 +2683,7 @@ fn main() {
             hotkey_vk: 0,
             last_badge: None,
             last_click_ms: 0,
+            last_settings_click_ms: 0,
             last_version: 0,
             activation: None,
             active_tids: std::collections::HashMap::new(),
@@ -2569,6 +2699,32 @@ fn main() {
             balloon_opens_release: false,
         });
         with_host(|h| h.load_combo());
+        // First run only: one balloon teaching the left-click toggle. Post it
+        // BEFORE Settings comes up: the balloon anchors to the tray icon and
+        // is easily missed behind the window that takes focus.
+        // The latch is written ONLY when the shell accepted the balloon, so a
+        // headless start (no tray) retries on the next run instead of losing
+        // the hint. Its click does nothing (opens_release = false).
+        // Caveat: Shell_NotifyIconW returning TRUE does not mean the user SAW
+        // it - focus assist or notifications off can suppress the balloon
+        // silently, consuming the one-time hint unseen (follow-up on PR #44).
+        // The latch decision AND the write stay outside the host borrow
+        // (review on #44): the closure only reports whether the shell
+        // accepted the balloon, and the persist happens after it returns.
+        let first_run_pending = !persist::tray_first_run_shown();
+        let first_run_shown = with_host(|h| {
+            first_run_pending
+                && h.tray_added
+                && h.show_balloon(
+                    FIRST_RUN_BALLOON_TITLE,
+                    FIRST_RUN_BALLOON_TEXT,
+                    NIIF_INFO,
+                    false,
+                )
+        });
+        if first_run_shown == Some(true) {
+            let _ = persist::set_tray_first_run_shown();
+        }
         // #170: bring up Settings alongside the tray on a clean startup.
         with_host(|h| h.spawn_settings());
         // Arm the first automatic check (first run: ~1 s; otherwise the
