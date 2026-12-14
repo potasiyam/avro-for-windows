@@ -515,6 +515,13 @@ impl Engine {
 
         // The dictionary pipeline (:1188-1219).
         let mut w: Vec<String> = Vec::new();
+        // Length of `w`'s classic-pipeline part - EVERYTHING before word
+        // completion (the exact search, fuzzy-on-miss rows, add_suffix,
+        // similar_sort, abbreviation and affix padding): word completion
+        // appends after it, and SmartRank partitions on this boundary
+        // (group-aware rank: G1 = classic rows, G2 = completions +
+        // non-dictionary transliterations).
+        let mut classic_len = 0usize;
         if (1..=MAX_ENGLISH_LENGTH).contains(&mid_len) {
             // Unreachable-panic proof (#66): compose() early-returns on
             // self.db.is_none() above, so Some is guaranteed here.
@@ -553,6 +560,7 @@ impl Engine {
             }
             self.pad_results(&s_ignore, &e_ignore, &mut results);
             w = results;
+            classic_len = w.len();
 
             // Word completion: full dictionary words extending the typed
             // prefix, appended AFTER the exact rows so the default selection
@@ -612,11 +620,53 @@ impl Engine {
             None
         };
         let lm_ordered = lm.is_some();
+        // #47: when autocorrect actually changed the conversion (T1 != T2) the
+        // classic precedence table lets T1 beat the dictionary, so SmartRank
+        // must not demote it. Pull T1 out, rank the rest, reinsert it first.
+        // The pin also requires the autocorrect OPTION: with it off the
+        // dictionary may still change T1, but classic selects T2.
+        // No fire (T1 == T2) or SmartRank off → the old path, byte-identical.
+        let pin_autocorrect = lm_ordered && self.options.autocorrect && t1 != t2;
         if let Some(lm) = lm {
             let prev = self.history.back().map(|s| s.as_str());
             // The raw-English row is always last (pushed just above).
             let english = list.pop().expect("the raw-English row is always present");
-            list = smartrank_rank(lm.as_ref(), prev, self.options.lm_bigram_weight, list);
+            let pinned = if pin_autocorrect {
+                // T1 is inserted at the head earlier in this function, so
+                // the position always exists today; but this runs in the
+                // IME's per-keystroke path, where a panic is worse than a
+                // demotion. Broken invariant → fall back to the unpinned
+                // ranking (debug builds still assert it, #59 review).
+                let pos = list.iter().position(|c| *c == t1);
+                debug_assert!(pos.is_some(), "T1 heads the preview list");
+                pos.map(|p| list.remove(p))
+            } else {
+                None
+            };
+            // Group-aware rank: G1 = the classic pipeline's rows for the
+            // buffer (everything before completions - a row is G1 iff it is
+            // one of w[..classic_len]; T1/T2 qualify iff they equal one),
+            // G2 = everything else (completion rows and non-dictionary
+            // T1/T2 transliterations). Note G1 is the whole classic output,
+            // not only strict exact-search hits: with FuzzyMatch on, fuzzy
+            // rows are G1 too.
+            // Each group is LM-ranked with the same scoring (stable, so ties
+            // keep classic order), then G1 precedes G2: a completion can
+            // never outrank the direct transliteration (`fiks` -> ফিক্স)
+            // while a junk T1 still cannot jump above the classic rows.
+            // String equality against those rows is the membership test -
+            // the rows are few and the boundary is classic_len.
+            let classic_rows = &w[..classic_len];
+            let (mut g1, mut g2): (Vec<String>, Vec<String>) = list
+                .into_iter()
+                .partition(|c| classic_rows.iter().any(|e| e == c));
+            g1 = smartrank_rank(lm.as_ref(), prev, self.options.lm_bigram_weight, g1);
+            g2 = smartrank_rank(lm.as_ref(), prev, self.options.lm_bigram_weight, g2);
+            g1.extend(g2);
+            list = g1;
+            if let Some(pinned) = pinned {
+                list.insert(0, pinned);
+            }
             list.push(english);
         }
 
