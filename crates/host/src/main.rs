@@ -1439,7 +1439,9 @@ impl Host {
         self.nid.uFlags &= !NIF_INFO;
         self.balloon_opens_release = false;
         // The retired balloon was the one on screen: nothing armed for a
-        // later click/timeout can belong to it anymore (#66 follow-up).
+        // later click/timeout can belong to it anymore (#66 follow-up). This
+        // line has no unit test (it needs a live Host) - it is guarded by
+        // review; `balloon_latch_action` tests pin the unarmed-latch contract.
         self.first_run_armed = false;
     }
 
@@ -2804,22 +2806,6 @@ mod balloon_latch_tests {
             balloon_latch_action(NIN_BALLOONHIDE, true),
             LatchAction::Keep
         );
-    }
-
-    /// #66 follow-up: `hide_balloon` retires the balloon on screen and clears
-    /// `first_run_armed`. A click/timeout the shell delivers afterwards can no
-    /// longer belong to the first-run hint, so the latch decision must stay
-    /// Keep even for those events. This pins the state hide_balloon leaves.
-    #[test]
-    fn retired_first_run_balloon_does_not_latch() {
-        let armed_after_hide = false;
-        for event in [NIN_BALLOONUSERCLICK, NIN_BALLOONTIMEOUT] {
-            assert_eq!(
-                balloon_latch_action(event, armed_after_hide),
-                LatchAction::Keep,
-                "event {event} latched a balloon that hide_balloon already retired"
-            );
-        }
     }
 }
 
