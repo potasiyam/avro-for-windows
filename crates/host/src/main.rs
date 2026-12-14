@@ -2767,6 +2767,9 @@ fn main() {
         }
 
         let mut nid = NOTIFYICONDATAW {
+            // The docs describe cbSize as required and the Win10 1809 floor is
+            // older than the shell that tolerates cbSize = 0 (review NIT).
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,
             uID: 1,
             uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
