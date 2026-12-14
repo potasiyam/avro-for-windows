@@ -1907,8 +1907,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     // Same discipline as Exit above (#48): the consent box is
                     // modal (MessageBoxW pumps messages), so decide under the
                     // borrow, ask outside it, and re-enter only to act on the
-                    // answer. Asking under the borrow silently dropped every
-                    // tray click/hotkey/timer for the life of the box.
+                    // answer. Asking under the borrow kept it live for the
+                    // life of the box: every re-entrant handler was refused
+                    // (posted tray/hotkey messages were merely deferred and
+                    // redelivered, but WM_TIMER ticks were dropped).
                     let owner = with_host(|h| h.hwnd).unwrap_or(hwnd);
                     consent_flow(
                         || with_host(|h| h.update_consent_target()).flatten(),
@@ -2285,9 +2287,10 @@ mod install_consent_tests {
     use super::*;
 
     /// #48: the consent prompt must run with NO Host borrow held. A modal
-    /// MessageBoxW pumps messages, so a borrow held across it silently
-    /// refuses (and drops) every tray click/hotkey/timer for the life of the
-    /// box. `decide`/`act` stand in for `with_host` - they take the real
+    /// MessageBoxW pumps messages, so a borrow held across it refuses every
+    /// re-entrant handler for the life of the box (posted tray/hotkey
+    /// messages are deferred and redelivered afterwards, WM_TIMER ticks are
+    /// dropped). `decide`/`act` stand in for `with_host` - they take the real
     /// borrow guard - while `ask` stands in for the box and records whether
     /// the borrow flag was set while it ran.
     #[test]
