@@ -322,6 +322,54 @@ fn update_temp_path() -> std::path::PathBuf {
     std::env::temp_dir().join(format!("avro-setup-{}-{nanos}.exe", std::process::id()))
 }
 
+/// Is `name` exactly one of our setup bundles (`avro-setup-<pid>-<nanos>.exe`)?
+/// The shape is pinned to what `update_temp_path` writes: a lowercase prefix,
+/// two non-empty decimal runs and the `.exe` suffix, nothing else. Anything
+/// broader would let the startup sweep delete a file that is not ours.
+fn is_setup_bundle_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("avro-setup-") else {
+        return false;
+    };
+    let Some(rest) = rest.strip_suffix(".exe") else {
+        return false;
+    };
+    let Some((pid, nanos)) = rest.split_once('-') else {
+        return false;
+    };
+    let decimal = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    decimal(pid) && decimal(nanos)
+}
+
+/// Remove leftover setup bundles from interrupted installs (issue #50) and
+/// return how many were deleted. The MSI can close the host mid-download, so
+/// the worker thread dies before `run_update_install`'s cleanup and the
+/// ~28 MB bundle stays in %TEMP%. Only exact `is_setup_bundle_name` matches
+/// that are regular files are removed, and every error (locked file,
+/// permission, unreadable directory) is ignored: a stale bundle is a
+/// disk-space nuisance, never a reason to fail startup.
+fn sweep_stale_setup_bundles(dir: &std::path::Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !is_setup_bundle_name(name) {
+            continue;
+        }
+        if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+            continue;
+        }
+        if std::fs::remove_file(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 /// User-facing text for a failed install attempt (never a raw error: the
 /// log gate keeps network details out of the UI).
 fn install_failure_text(code: usize) -> &'static str {
@@ -518,6 +566,74 @@ mod update_install_tests {
         );
         drop(file);
         let _ = std::fs::remove_file(&path);
+    }
+}
+
+#[cfg(test)]
+mod setup_sweep_tests {
+    use super::*;
+
+    /// Unique throwaway root; no tempfile dev-dependency, manual teardown.
+    fn temp_root(tag: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|t| t.as_nanos())
+            .unwrap_or(0);
+        let d = std::env::temp_dir().join(format!(
+            "avro-host-sweep-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&d).expect("create temp root");
+        d
+    }
+
+    /// The sweep predicate is deliberately narrow: only the exact
+    /// `avro-setup-<digits>-<digits>.exe` shape `update_temp_path` writes.
+    /// Anything else in %TEMP% belongs to somebody else and is never touched.
+    #[test]
+    fn only_exact_setup_bundle_names_match() {
+        assert!(is_setup_bundle_name(
+            "avro-setup-1234-1700000000000000000.exe"
+        ));
+        assert!(is_setup_bundle_name("avro-setup-4-0.exe"));
+        // Prefix/suffix alone are not enough.
+        assert!(!is_setup_bundle_name("avro-setup.exe"));
+        assert!(!is_setup_bundle_name("avro-setup-.exe"));
+        assert!(!is_setup_bundle_name("avro-setup-12-.exe"));
+        assert!(!is_setup_bundle_name("avro-setup--12.exe"));
+        // Wrong extension, extra part, non-decimal part.
+        assert!(!is_setup_bundle_name("avro-setup-12-34.dll"));
+        assert!(!is_setup_bundle_name("avro-setup-12-34-56.exe"));
+        assert!(!is_setup_bundle_name("avro-setup-12x-34.exe"));
+        assert!(!is_setup_bundle_name("avro-setup-12-34.exe.bak"));
+        assert!(!is_setup_bundle_name("avro-setup-12-34"));
+        // Case matters (our writer always emits lowercase).
+        assert!(!is_setup_bundle_name("Avro-setup-12-34.exe"));
+        assert!(!is_setup_bundle_name(""));
+        assert!(!is_setup_bundle_name("avro_debug.log"));
+    }
+
+    /// Only matching regular files go; a same-named directory, an
+    /// unrelated lookalike and a missing directory are all left alone and
+    /// every error is ignored.
+    #[test]
+    fn sweep_removes_only_our_bundles_and_ignores_everything_else() {
+        let dir = temp_root("mixed");
+        let bundle = dir.join("avro-setup-99-123.exe");
+        let other = dir.join("avro-setup-not-ours.exe");
+        std::fs::write(&bundle, b"x").expect("write bundle");
+        std::fs::write(&other, b"y").expect("write other");
+        let matching_dir = dir.join("avro-setup-7-8.exe");
+        std::fs::create_dir(&matching_dir).expect("create matching dir");
+
+        assert_eq!(sweep_stale_setup_bundles(&dir), 1);
+        assert!(!bundle.exists(), "the stale bundle must be gone");
+        assert!(other.exists(), "a lookalike was swept");
+        assert!(matching_dir.exists(), "a directory was swept");
+        // Idempotent, and a missing directory is a no-op, not a panic.
+        assert_eq!(sweep_stale_setup_bundles(&dir), 0);
+        assert_eq!(sweep_stale_setup_bundles(&dir.join("missing")), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -2562,6 +2678,13 @@ fn main() {
     // Holder rule: the show-settings event handle lives for the process
     // lifetime (the tray worker used to hold it).
     single::hold_show_event();
+    // Interrupted installs leave their downloaded setup bundle behind: the
+    // MSI can close this host mid-download, killing the worker before its
+    // cleanup runs (issue #50). Sweep only our own naming pattern.
+    let swept = sweep_stale_setup_bundles(&std::env::temp_dir());
+    if swept > 0 {
+        probe(&format!("host update: swept {swept} stale setup bundles"));
+    }
 
     // SAFETY: GetModuleHandleW(None) returns our own exe module; the null branch exits with a log line instead of unwinding (release gate #66).
     unsafe {
