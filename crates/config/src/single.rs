@@ -93,18 +93,24 @@ pub fn acquire() -> bool {
     *FIRST.get_or_init(|| acquire_named(MUTEX_NAME))
 }
 
+/// Create-and-open a manual-reset event by NAME (the holder rule's
+/// primitive: the signal survives only while the caller keeps the handle
+/// alive). Split out of [`held_show_event`] so the accessor test can run
+/// on per-run names without touching the production events (#57 review).
+fn held_event_named(name: &str) -> Option<HANDLE> {
+    let name = wide(name);
+    // SAFETY: CreateEventW with a NUL-terminated wide name owned for the call; the handle is returned to the caller, no pointer aliasing.
+    unsafe { CreateEventW(None, true, false, PCWSTR(name.as_ptr())).ok() }
+}
+
 /// The first instance's held handle to the show event (created on first
 /// use, never closed — one handle per process, reclaimed at exit).
 pub fn held_show_event() -> Option<HANDLE> {
     static HELD: OnceLock<isize> = OnceLock::new();
     let raw = *HELD.get_or_init(|| {
-        let name = wide(SHOW_EVENT_NAME);
-        // SAFETY: kernel handle owned locally (or name-based creation that is fail-open by design); no pointer aliasing across the boundary.
-        unsafe {
-            CreateEventW(None, true, false, PCWSTR(name.as_ptr())) // manual-reset
-                .map(|h| h.0 as isize)
-                .unwrap_or(0)
-        }
+        held_event_named(SHOW_EVENT_NAME)
+            .map(|h| h.0 as isize)
+            .unwrap_or(0)
     });
     (raw != 0).then_some(HANDLE(raw as *mut _))
 }
@@ -156,10 +162,13 @@ fn signal_named(name: &str) {
 
 /// Non-consuming peek at the held show event (first instance).
 pub fn show_signaled() -> bool {
-    held_show_event()
-        // SAFETY: kernel handle owned locally (or name-based creation that is fail-open by design); no pointer aliasing across the boundary.
-        .map(|h| unsafe { WaitForSingleObject(h, 0) == WAIT_OBJECT_0 })
-        .unwrap_or(false)
+    held_show_event().map(peek_signaled).unwrap_or(false)
+}
+
+/// Non-consuming peek at a manual-reset event handle.
+fn peek_signaled(h: HANDLE) -> bool {
+    // SAFETY: WaitForSingleObject(0) on a kernel handle owned by the caller; no pointer aliasing.
+    unsafe { WaitForSingleObject(h, 0) == WAIT_OBJECT_0 }
 }
 
 /// Consume the show signal (first instance, after acting on it).
@@ -187,18 +196,29 @@ mod tests {
 
     #[test]
     fn show_signal_survives_signaler_close() {
-        // Production sequence on the production name: first instance holds
-        // the event, a second instance signals and exits (closing its
-        // handle), the holder must still observe the signal. In-process
-        // this is hermetic; a REAL running first instance could race its
-        // 50 ms poll against our reset, but only in the microseconds this
-        // test runs — accepted.
-        hold_show_event();
-        assert!(!show_signaled(), "fresh event must be unsignaled");
-        signal_show();
-        assert!(show_signaled(), "signal must survive the signaler's close");
-        reset_show_event();
-        assert!(!show_signaled(), "reset must clear the signal");
+        // Holder rule, hermetically: a first instance holds the event, a
+        // second instance signals and exits (closing its handle), and the
+        // holder must still observe the signal. Per-run name, so a real
+        // tray host can neither flake the unsignaled asserts nor have its
+        // pending show request swallowed by our reset (WO5.11).
+        let name = format!(
+            "Local\\AvroKeyboardConfig.TestSurvive.{}",
+            std::process::id()
+        );
+        let held = held_event_named(&name).expect("fixture event");
+        assert!(!peek_signaled(held), "fresh event must be unsignaled");
+        signal_named(&name);
+        assert!(
+            peek_signaled(held),
+            "signal must survive the signaler's close"
+        );
+        unsafe {
+            let _ = ResetEvent(held);
+        }
+        assert!(!peek_signaled(held), "reset must clear the signal");
+        unsafe {
+            let _ = CloseHandle(held);
+        }
     }
 
     #[test]
@@ -221,24 +241,46 @@ mod tests {
     fn config_show_signal_reaches_the_holder() {
         // Host→app reveal path (#65): the app holds its show event for its
         // lifetime, the host's signal_named must land on it, and the host's
-        // own (host-named) event must stay untouched — the two pairs are
-        // disjoint by name.
-        let name = format!("Local\\AvroKeyboardConfig.TestShow.{}", std::process::id());
-        let held = unsafe { CreateEventW(None, true, false, PCWSTR(wide(&name).as_ptr())) }
-            .expect("fixture event");
-        signal_named(&name);
-        assert_eq!(
-            unsafe { WaitForSingleObject(held, 0) }.0,
-            WAIT_OBJECT_0.0,
-            "signal_named must set the held event"
+        // own event must stay untouched until it is the target — the two
+        // pairs are disjoint by name. Hermetic: both fixture events use
+        // per-run names, so neither a real tray host nor a parallel test
+        // can flake this check by touching the production events (issue
+        // #57). Goes through the production primitives
+        // (`held_event_named`/`peek_signaled`, which
+        // `held_show_event`/`show_signaled` wrap with the constant names).
+        assert_ne!(
+            SHOW_EVENT_NAME, CONFIG_SHOW_EVENT_NAME,
+            "the host and app event pairs must stay disjoint by name"
         );
+        let app_name = format!(
+            "Local\\AvroKeyboardConfig.TestShowApp.{}",
+            std::process::id()
+        );
+        let host_name = format!(
+            "Local\\AvroKeyboardConfig.TestShowHost.{}",
+            std::process::id()
+        );
+        let app = held_event_named(&app_name).expect("fixture event");
+        let host = held_event_named(&host_name).expect("fixture event");
+        signal_named(&app_name);
+        assert!(peek_signaled(app), "signal_named must set the held event");
         assert!(
-            !show_signaled(),
-            "host's own show event must stay unsignaled"
+            !peek_signaled(host),
+            "signal_named must target by name, not signal every event"
+        );
+        // And the other direction, so the pair check above is not just the
+        // namespace keeping two unrelated events apart (#58 review): the
+        // same primitive must be able to set the host event when asked.
+        signal_named(&host_name);
+        assert!(
+            peek_signaled(host),
+            "signal_named must also reach the host event by name"
         );
         unsafe {
-            let _ = ResetEvent(held);
-            let _ = CloseHandle(held);
+            let _ = ResetEvent(app);
+            let _ = ResetEvent(host);
+            let _ = CloseHandle(app);
+            let _ = CloseHandle(host);
         }
     }
 }
