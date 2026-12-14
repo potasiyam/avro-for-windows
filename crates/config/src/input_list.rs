@@ -12,7 +12,7 @@ use windows::Win32::UI::TextServices::{
     CLSID_TF_InputProcessorProfiles, ITfInputProcessorProfileMgr, ITfInputProcessorProfiles,
     GUID_TFCAT_TIP_KEYBOARD, TF_INPUTPROCESSORPROFILE,
 };
-use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
+use windows_registry::{Key, CURRENT_USER, LOCAL_MACHINE};
 
 /// Same identity the TIP registers (pinned by tip_string_matches_registered_guids).
 const AVRO_CLSID: GUID = GUID::from_u128(0x48e0917f_240b_4786_b6df_9c20736e73e8);
@@ -259,11 +259,270 @@ fn prune_languages<'a>(langs: &'a [String], tag: &str) -> Vec<&'a str> {
 /// still registered (the live half calls EnableLanguageProfile) and as the
 /// user, not SYSTEM - the list lives in the user's hive. Idempotent, and
 /// a language that has other keyboards keeps them (see `disable_tip_for_tag`).
+///
+/// Also removes the per-user CTF leftovers `InstallLayoutOrTip` created (#62);
+/// see `remove_ctf_leftovers_under`. The OmicronLab settings key
+/// (`HKCU\Software\OmicronLab\AvroKeyboard`) is deliberately NOT touched: it
+/// holds the user's settings and runtime state, and uninstall keeps it by
+/// design.
 pub fn disable_tip_for_user() -> Vec<Option<bool>> {
-    ["bn-BD", "bn-IN"]
+    let results = ["bn-BD", "bn-IN"]
         .iter()
         .map(|tag| disable_tip_for_tag(tag))
+        .collect();
+    // After the live disable: EnableLanguageProfile(FALSE) can re-write an
+    // Enable=0 entry into the CTF tree, so cleanup must be last.
+    let _ = remove_ctf_leftovers();
+    results
+}
+
+/// Per-user CTF root. `InstallLayoutOrTip` (the MSI's EnableTIP CA) writes the
+/// TIP's profile tree, its `Assemblies` entry and its `SortOrder` item here;
+/// `EnableLanguageProfile(FALSE)` only edits the input list, so these survive
+/// uninstall unless removed explicitly (#62).
+const CTF_ROOT: &str = r"Software\Microsoft\CTF";
+
+/// Same identities as `AVRO_CLSID`/`AVRO_PROFILE`, in registry text form
+/// (pinned by `guid_strings_match_the_com_guids`).
+const AVRO_CLSID_STR: &str = "{48E0917F-240B-4786-B6DF-9C20736E73E8}";
+const AVRO_PROFILE_STR: &str = "{9A808248-44DC-43D6-B384-0005C5626714}";
+/// The latin-mode profile, `crates/tsf/src/lib.rs::PROFILE_AVROKEYBOARD_EN`
+/// (cannot be shared across crates without a dependency cycle; the TSF side
+/// is the source of truth).
+const AVRO_PROFILE_EN_STR: &str = "{5F7B3C1D-9E42-4A81-8C0D-6A2B4E5F7C90}";
+const NULL_GUID: &str = "{00000000-0000-0000-0000-000000000000}";
+
+/// Registry text equality: writers disagree on case and braces.
+fn guid_eq(a: &str, b: &str) -> bool {
+    fn norm(s: &str) -> &str {
+        s.trim().trim_matches(|c| c == '{' || c == '}')
+    }
+    norm(a).eq_ignore_ascii_case(norm(b))
+}
+
+fn is_our_profile(value: &str) -> bool {
+    guid_eq(value, AVRO_PROFILE_STR) || guid_eq(value, AVRO_PROFILE_EN_STR)
+}
+
+fn is_our_clsid(value: &str) -> bool {
+    guid_eq(value, AVRO_CLSID_STR)
+}
+
+/// `0x00000845` / `00000845` -> 0x845 (key and value names use both forms).
+fn parse_langid_hex(name: &str) -> Option<u16> {
+    let hex = name.trim();
+    let hex = hex
+        .strip_prefix("0x")
+        .or_else(|| hex.strip_prefix("0X"))
+        .unwrap_or(hex);
+    u16::from_str_radix(hex, 16).ok()
+}
+
+/// The GUID values TSF stores beside a profile reference (read from the
+/// `Assemblies` and `SortOrder\AssemblyItem` entries; the TIP tree is keyed
+/// by CLSID and profile GUID instead).
+struct ProfileRef<'a> {
+    clsid: Option<&'a str>,
+    profile: Option<&'a str>,
+    default: Option<&'a str>,
+}
+
+impl ProfileRef<'_> {
+    /// Ours only when the `Profile` GUID names one of our profiles - and, when
+    /// a CLSID value exists, it agrees. Never delete a key that says it
+    /// belongs to another TIP just because one value looks familiar.
+    fn is_ours(&self) -> bool {
+        if self.clsid.is_some_and(|c| !is_our_clsid(c)) {
+            return false;
+        }
+        match self.profile {
+            Some(p) if !guid_eq(p, NULL_GUID) => is_our_profile(p),
+            // No profile selected: `Default` decides, and only when it is ours.
+            _ => self.default.is_some_and(is_our_profile),
+        }
+    }
+}
+
+fn key_names(key: &Key) -> Vec<String> {
+    key.keys().map(|it| it.collect()).unwrap_or_default()
+}
+
+/// True when the key has neither subkeys nor values - safe to prune.
+fn key_is_empty(key: &Key) -> bool {
+    let no_keys = key
+        .keys()
+        .map(|mut it| it.next().is_none())
+        .unwrap_or(false);
+    let no_values = key
+        .values()
+        .map(|mut it| it.next().is_none())
+        .unwrap_or(false);
+    no_keys && no_values
+}
+
+/// `Key::open` is read-only (see `disable_tip_for_tag`) and `create` would
+/// materialize a missing key: probe with the former, hand back a writable
+/// handle only when the key already exists.
+fn open_existing(parent: &Key, path: &str) -> Option<Key> {
+    parent.open(path).ok()?;
+    parent.create(path).ok()
+}
+
+/// Delete the entries under `container` (one assembly key's children) whose
+/// values name our TIP; returns how many were deleted.
+fn prune_entries(container: &Key) -> usize {
+    let mut removed = 0;
+    for name in key_names(container) {
+        let Ok(entry) = container.open(&name) else {
+            continue;
+        };
+        let clsid = entry.get_string("CLSID").ok();
+        let profile = entry.get_string("Profile").ok();
+        let default = entry.get_string("Default").ok();
+        let r = ProfileRef {
+            clsid: clsid.as_deref(),
+            profile: profile.as_deref(),
+            default: default.as_deref(),
+        };
+        if r.is_ours() && container.remove_tree(&name).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// The `SortOrder\Language` order with `langid` dropped, kept in order.
+fn language_order_without(langs: &[String], langid: u16) -> Vec<String> {
+    langs
+        .iter()
+        .filter(|l| parse_langid_hex(l) != Some(langid))
+        .cloned()
         .collect()
+}
+
+/// Drop `langid`'s entry from `SortOrder\Language` (positional REG_SZ values,
+/// e.g. `00000001` = `00000845`) once its AssemblyItem is gone, then renumber
+/// the survivors - a gap or a reference to a deleted item would just be a new
+/// dangling leftover.
+fn prune_language_order(root: &Key, langid: u16) {
+    let Some(lang) = open_existing(root, "SortOrder\\Language") else {
+        return;
+    };
+    let Ok(values) = lang.values() else { return };
+    let mut entries: Vec<(String, String)> = values
+        .map(|(name, value)| {
+            let text = String::from_utf16_lossy(value.as_wide());
+            (name, text.trim_end_matches('\0').to_string())
+        })
+        .collect();
+    entries.sort();
+    let data: Vec<String> = entries.iter().map(|(_, d)| d.clone()).collect();
+    let kept = language_order_without(&data, langid);
+    if kept.len() == entries.len() {
+        return;
+    }
+    for (name, _) in &entries {
+        let _ = lang.remove_value(name);
+    }
+    for (i, value) in kept.iter().enumerate() {
+        let _ = lang.set_string(format!("{i:08X}"), value);
+    }
+}
+
+/// Remove OUR per-user CTF state under `root` (a `Software\Microsoft\CTF`
+/// key) - what the EnableTIP CA created and the uninstall otherwise leaves:
+/// the TIP profile tree, the `Assemblies` entry and the `SortOrder`
+/// AssemblyItem/Language order. Every delete is targeted at a GUID-named
+/// subtree whose values name us; shared parents (`CTF`, `CTF\TIP`,
+/// `Assemblies`, `SortOrder`) are never deleted, only pruned when they end up
+/// empty. Missing keys are no-ops. Returns the number of entries removed.
+///
+/// Deliberately scoped to CTF: `HKCU\Software\OmicronLab\AvroKeyboard`
+/// (settings plus runtime state - HostVersion, BadgeHwnd, UpdateFailures,
+/// LastUpdateCheck) is KEPT on uninstall by design; removing it would
+/// silently discard the user's configuration.
+fn remove_ctf_leftovers_under(root: &Key) -> usize {
+    let mut removed = 0;
+
+    // 1. TIP\{our clsid}\LanguageProfile\{langid}\{profile GUID}: the
+    //    per-user enable entries.
+    if let Some(tip) = open_existing(root, &format!("TIP\\{AVRO_CLSID_STR}")) {
+        if let Some(lp) = open_existing(&tip, "LanguageProfile") {
+            for langid in key_names(&lp) {
+                let Some(lang_key) = open_existing(&lp, &langid) else {
+                    continue;
+                };
+                let mut dropped = 0;
+                for profile in key_names(&lang_key) {
+                    if is_our_profile(&profile) && lang_key.remove_tree(&profile).is_ok() {
+                        dropped += 1;
+                    }
+                }
+                removed += dropped;
+                if dropped > 0 && key_is_empty(&lang_key) {
+                    let _ = lp.remove_tree(&langid);
+                }
+            }
+            if removed > 0 && key_is_empty(&lp) {
+                let _ = tip.remove_tree("LanguageProfile");
+            }
+        }
+        if removed > 0 && key_is_empty(&tip) {
+            let _ = root.remove_tree(format!("TIP\\{AVRO_CLSID_STR}"));
+        }
+    }
+
+    // 2. Assemblies\{langid}\{assembly}: one assembly key per profile.
+    if let Some(asm) = open_existing(root, "Assemblies") {
+        for langid in key_names(&asm) {
+            let Some(lang_key) = open_existing(&asm, &langid) else {
+                continue;
+            };
+            let dropped = prune_entries(&lang_key);
+            removed += dropped;
+            if dropped > 0 && key_is_empty(&lang_key) {
+                let _ = asm.remove_tree(&langid);
+            }
+        }
+    }
+
+    // 3. SortOrder\AssemblyItem\{langid}\{assembly}\{n}: the switcher order.
+    if let Some(ai) = open_existing(root, "SortOrder\\AssemblyItem") {
+        for langid in key_names(&ai) {
+            let Some(lang_key) = open_existing(&ai, &langid) else {
+                continue;
+            };
+            let mut dropped = 0;
+            for assembly in key_names(&lang_key) {
+                let Some(asm_key) = open_existing(&lang_key, &assembly) else {
+                    continue;
+                };
+                let n = prune_entries(&asm_key);
+                dropped += n;
+                if n > 0 && key_is_empty(&asm_key) {
+                    let _ = lang_key.remove_tree(&assembly);
+                }
+            }
+            removed += dropped;
+            if dropped > 0 && key_is_empty(&lang_key) {
+                let _ = ai.remove_tree(&langid);
+                if let Some(id) = parse_langid_hex(&langid) {
+                    prune_language_order(root, id);
+                }
+            }
+        }
+    }
+
+    removed
+}
+
+/// Public entry: clean THIS user's CTF leftovers. Best-effort by design - an
+/// uninstall must never fail because a registry key was already gone.
+pub fn remove_ctf_leftovers() -> usize {
+    let Some(root) = open_existing(CURRENT_USER, CTF_ROOT) else {
+        return 0;
+    };
+    remove_ctf_leftovers_under(&root)
 }
 
 #[cfg(test)]
@@ -332,6 +591,202 @@ mod tests {
                 .set_multi_string("Languages", &refs)
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn guid_matching_ignores_case_and_braces() {
+        // Registry writers disagree on case and braces; identity must not.
+        assert!(guid_eq(
+            AVRO_PROFILE_STR,
+            "{9a808248-44dc-43d6-b384-0005c5626714}"
+        ));
+        assert!(guid_eq(
+            AVRO_PROFILE_STR,
+            "9A808248-44DC-43D6-B384-0005C5626714"
+        ));
+        assert!(!guid_eq(AVRO_PROFILE_STR, AVRO_PROFILE_EN_STR));
+        assert!(!guid_eq(AVRO_PROFILE_STR, ""));
+    }
+
+    #[test]
+    fn guid_strings_match_the_com_guids() {
+        // The registry-path constants are text copies of the COM GUIDs;
+        // drift would silently stop the cleanup from matching our own keys.
+        // (GUID has no Display, so compare the 128-bit value.)
+        fn guid_u128(s: &str) -> u128 {
+            let hex: String = s.chars().filter(char::is_ascii_hexdigit).collect();
+            u128::from_str_radix(&hex, 16).unwrap()
+        }
+        assert_eq!(guid_u128(AVRO_CLSID_STR), AVRO_CLSID.to_u128());
+        assert_eq!(guid_u128(AVRO_PROFILE_STR), AVRO_PROFILE.to_u128());
+    }
+
+    #[test]
+    fn profile_ref_is_ours_only_when_the_values_name_us() {
+        let ours = Some(AVRO_PROFILE_STR);
+        let latin = Some(AVRO_PROFILE_EN_STR);
+        let foreign = Some("{11111111-2222-3333-4444-555555555555}");
+        let our_clsid = Some(AVRO_CLSID_STR);
+        let null = Some("{00000000-0000-0000-0000-000000000000}");
+        let r = |clsid, profile, default| ProfileRef {
+            clsid,
+            profile,
+            default,
+        };
+        assert!(r(our_clsid, ours, None).is_ours());
+        // Assemblies entries carry no CLSID value - the profile alone decides.
+        assert!(r(None, ours, None).is_ours());
+        // The latin-mode profile is ours too.
+        assert!(r(our_clsid, latin, None).is_ours());
+        // Our profile GUID under a foreign CLSID is inconsistent data:
+        // never delete a key that says it belongs to another TIP.
+        assert!(!r(foreign, ours, None).is_ours());
+        // A foreign profile is kept even beside our CLSID.
+        assert!(!r(our_clsid, foreign, None).is_ours());
+        // No profile selected: Default decides, and only when it is ours.
+        assert!(r(None, null, ours).is_ours());
+        assert!(!r(None, null, foreign).is_ours());
+        assert!(!r(None, None, None).is_ours());
+    }
+
+    #[test]
+    fn language_order_drops_ours_and_renumbers() {
+        let before = vec![
+            "00000409".to_string(),
+            "00000445".to_string(),
+            "00000845".to_string(),
+        ];
+        assert_eq!(
+            language_order_without(&before, 0x0845),
+            vec!["00000409", "00000445"]
+        );
+        // A language that is not ours is never dropped.
+        assert_eq!(language_order_without(&before, 0x0404), before);
+    }
+
+    /// Net-zero against the real hive: the cleanup runs on a scratch tree
+    /// under `HKCU\Software` (deleted by the Drop guard even when an assert
+    /// panics), never on the developer's actual CTF keys - so this verifies
+    /// the registry walk while real TIP state stays untouched.
+    #[test]
+    fn ctf_cleanup_removes_only_our_entries_live() {
+        struct Scratch(&'static windows_registry::Key, String);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = self.0.remove_tree(&self.1);
+            }
+        }
+        let top = format!("Software\\AvroKeyboardTest-{}", std::process::id());
+        let _scratch = Scratch(CURRENT_USER, top.clone());
+        let root = CURRENT_USER
+            .create(format!("{top}\\CTF"))
+            .expect("scratch CTF root");
+
+        let foreign_clsid = "{11111111-2222-3333-4444-555555555555}";
+        let foreign_profile = "{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}";
+        let assembly = "{34745C63-B2F0-4784-8B67-5E12C8701A31}";
+        let other_assembly = "{0DEC2E3A-9C3D-4B5E-8F7A-1B2C3D4E5F60}";
+
+        // TIP tree: our profile under both langids, a foreign profile beside
+        // it, and a whole foreign TIP that must survive.
+        let tip = root.create(format!("TIP\\{AVRO_CLSID_STR}")).unwrap();
+        let lp = tip.create("LanguageProfile").unwrap();
+        let bn = lp.create("0x00000845").unwrap();
+        bn.create(AVRO_PROFILE_STR)
+            .unwrap()
+            .set_u32("Enable", 1)
+            .unwrap();
+        bn.create(foreign_profile)
+            .unwrap()
+            .set_u32("Enable", 1)
+            .unwrap();
+        lp.create("0x00000445")
+            .unwrap()
+            .create(AVRO_PROFILE_STR)
+            .unwrap()
+            .set_u32("Enable", 0)
+            .unwrap();
+        root.create(format!("TIP\\{foreign_clsid}"))
+            .unwrap()
+            .create("LanguageProfile")
+            .unwrap();
+
+        // Assemblies: ours under 0x845 beside a foreign assembly, ours alone
+        // under 0x445 (that langid key must be pruned).
+        let asm = root.create("Assemblies").unwrap();
+        let a845 = asm.create("0x00000845").unwrap();
+        let ours845 = a845.create(assembly).unwrap();
+        ours845.set_string("Default", AVRO_PROFILE_STR).unwrap();
+        ours845.set_string("Profile", AVRO_PROFILE_STR).unwrap();
+        ours845.set_u32("KeyboardLayout", 0).unwrap();
+        a845.create(other_assembly)
+            .unwrap()
+            .set_string("Profile", foreign_profile)
+            .unwrap();
+        asm.create("0x00000445")
+            .unwrap()
+            .create(assembly)
+            .unwrap()
+            .set_string("Profile", AVRO_PROFILE_STR)
+            .unwrap();
+
+        // SortOrder: our assembly item under 0x845, a foreign one under
+        // 0x445, and the language order referencing both.
+        let ai = root.create("SortOrder\\AssemblyItem").unwrap();
+        let i845 = ai.create(format!("0x00000845\\{assembly}")).unwrap();
+        let item = i845.create("00000000").unwrap();
+        item.set_string("CLSID", AVRO_CLSID_STR).unwrap();
+        item.set_string("Profile", AVRO_PROFILE_STR).unwrap();
+        let i445 = ai.create(format!("0x00000445\\{assembly}")).unwrap();
+        let other = i445.create("00000000").unwrap();
+        other.set_string("CLSID", foreign_clsid).unwrap();
+        other.set_string("Profile", foreign_profile).unwrap();
+        let lang = root.create("SortOrder\\Language").unwrap();
+        lang.set_string("00000000", "00000409").unwrap();
+        lang.set_string("00000001", "00000445").unwrap();
+        lang.set_string("00000002", "00000845").unwrap();
+
+        let removed = remove_ctf_leftovers_under(&root);
+        assert_eq!(
+            removed, 5,
+            "2 TIP profiles + 2 Assemblies + 1 SortOrder item"
+        );
+
+        // Ours gone, everything foreign untouched.
+        assert!(root
+            .open(format!(
+                "TIP\\{AVRO_CLSID_STR}\\LanguageProfile\\0x00000845\\{AVRO_PROFILE_STR}"
+            ))
+            .is_err());
+        assert!(root
+            .open(format!(
+                "TIP\\{AVRO_CLSID_STR}\\LanguageProfile\\0x00000845\\{foreign_profile}"
+            ))
+            .is_ok());
+        assert!(
+            root.open(format!(
+                "TIP\\{AVRO_CLSID_STR}\\LanguageProfile\\0x00000445"
+            ))
+            .is_err(),
+            "an emptied langid key is pruned"
+        );
+        assert!(root.open(format!("TIP\\{foreign_clsid}")).is_ok());
+        assert!(root
+            .open(format!("Assemblies\\0x00000845\\{assembly}"))
+            .is_err());
+        assert!(root
+            .open(format!("Assemblies\\0x00000845\\{other_assembly}"))
+            .is_ok());
+        assert!(root.open("Assemblies\\0x00000445").is_err());
+        assert!(root.open("SortOrder\\AssemblyItem\\0x00000845").is_err());
+        assert!(root
+            .open(format!("SortOrder\\AssemblyItem\\0x00000445\\{assembly}"))
+            .is_ok());
+        // The now-orphaned 0x845 language reference is dropped and the rest
+        // renumbered without a gap.
+        assert_eq!(lang.get_string("00000000").unwrap(), "00000409");
+        assert_eq!(lang.get_string("00000001").unwrap(), "00000445");
+        assert!(lang.get_string("00000002").is_err());
     }
 
     #[test]

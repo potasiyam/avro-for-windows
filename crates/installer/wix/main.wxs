@@ -283,7 +283,11 @@
          uninstalling user, and BEFORE the registration is removed (the live
          half of the removal calls TSF for the still-registered TIP). Skipped
          on a major upgrade: the TIP is unregistered and re-registered under
-         the same GUIDs, so the user's entry stays valid. -->
+         the same GUIDs, so the user's entry stays valid. It also removes the
+         per-user CTF profile/Assemblies/SortOrder keys EnableTIP left behind
+         (#62) - UnregisterTsfDll below runs as SYSTEM and cannot clean the
+         interactive user's HKCU. The OmicronLab settings key is kept on
+         uninstall by design. -->
     <CustomAction Id="DisableTIP"
                   Directory="INSTALLFOLDER"
                   ExeCommand="&quot;[INSTALLFOLDER]AvroKeyboardHost.exe&quot; --disable-tip"
