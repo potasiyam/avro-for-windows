@@ -2708,12 +2708,12 @@ fn main() {
         // Caveat: Shell_NotifyIconW returning TRUE does not mean the user SAW
         // it - focus assist or notifications off can suppress the balloon
         // silently, consuming the one-time hint unseen (follow-up on PR #44).
-        // The latch decision is made BEFORE the host borrow so the closure
-        // stays trivial (review on #44): a persist read/write never runs
-        // inside with_host.
+        // The latch decision AND the write stay outside the host borrow
+        // (review on #44): the closure only reports whether the shell
+        // accepted the balloon, and the persist happens after it returns.
         let first_run_pending = !persist::tray_first_run_shown();
-        with_host(|h| {
-            if first_run_pending
+        let first_run_shown = with_host(|h| {
+            first_run_pending
                 && h.tray_added
                 && h.show_balloon(
                     FIRST_RUN_BALLOON_TITLE,
@@ -2721,10 +2721,10 @@ fn main() {
                     NIIF_INFO,
                     false,
                 )
-            {
-                let _ = persist::set_tray_first_run_shown();
-            }
         });
+        if first_run_shown == Some(true) {
+            let _ = persist::set_tray_first_run_shown();
+        }
         // #170: bring up Settings alongside the tray on a clean startup.
         with_host(|h| h.spawn_settings());
         // Arm the first automatic check (first run: ~1 s; otherwise the
