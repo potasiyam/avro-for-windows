@@ -122,17 +122,20 @@ fn ekta_classic_order_when_smartrank_is_off() {
         ekta.clone(),
         "ekta".to_string(),
     ];
-    // lm=None is already covered by `ekta_classic_order_without_lm`; the
-    // arm that matters here is an attached LM being ignored when off.
-    let mut e = engine(false, Some(TestLm::new(&[(&ekta, 79599)])));
-    let committed = typed(&mut e, "ekta");
-    assert_eq!(
-        e.last_candidates(),
-        classic.as_slice(),
-        "classic order must stay byte-identical"
-    );
-    assert_eq!(committed, ekta_alt, "classic DICT selection = w[0]");
-    assert_eq!(e.selected_index(), Some(1));
+    // Both plain arms: no LM at all, and an attached LM that must be ignored
+    // when SmartRank is off. (`ekta_classic_order_without_lm` covers
+    // SmartRank ON without an LM - a different configuration.)
+    for lm in [None, Some(TestLm::new(&[(&ekta, 79599)]))] {
+        let mut e = engine(false, lm);
+        let committed = typed(&mut e, "ekta");
+        assert_eq!(
+            e.last_candidates(),
+            classic.as_slice(),
+            "classic order must stay byte-identical"
+        );
+        assert_eq!(committed, ekta_alt, "classic DICT selection = w[0]");
+        assert_eq!(e.selected_index(), Some(1));
+    }
 }
 
 /// SmartRank ON without an LM is the classic pipeline, byte-identical.
