@@ -43,8 +43,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{
     ShellExecuteExW, ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP,
-    NIIF_ERROR, NIIF_INFO, NIIF_NONE, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK,
-    NOTIFYICONDATAW, NOTIFY_ICON_INFOTIP_FLAGS, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    NIIF_ERROR, NIIF_INFO, NIIF_NONE, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIN_BALLOONTIMEOUT,
+    NIN_BALLOONUSERCLICK, NOTIFYICONDATAW, NOTIFY_ICON_INFOTIP_FLAGS, SEE_MASK_NOCLOSEPROCESS,
+    SHELLEXECUTEINFOW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, ChangeWindowMessageFilterEx, CreateIconIndirect, CreatePopupMenu, CreateWindowExW,
@@ -120,8 +121,9 @@ const MENU_TOUCH_KEYBOARD: u32 = 6;
 const MENU_INSTALL_UPDATE: u32 = 7;
 
 /// One-time first-run balloon: the tray icon's left click toggles the mode.
-/// Shown only until `persist::tray_first_run_shown()` latches (after the shell
-/// accepted the balloon). Its click does nothing (opens_release = false).
+/// Shown only until `persist::tray_first_run_shown()` latches (after the
+/// balloon's click or timeout proves it was on screen, #55). Its click does
+/// nothing (opens_release = false).
 const FIRST_RUN_BALLOON_TITLE: &str = "Avro Keyboard";
 const FIRST_RUN_BALLOON_TEXT: &str =
     "Left-click the tray icon to switch between Bangla and English.";
@@ -682,6 +684,11 @@ struct Host {
     /// carries no balloon id, so only the update balloon may open the
     /// release page (a click on the switch-failure balloon does nothing).
     balloon_opens_release: bool,
+    /// #55: the balloon currently on screen is the one-time first-run hint.
+    /// Armed when it is shown, cleared when any other balloon replaces it
+    /// (or when its click/timeout latches the persist flag): the latch must
+    /// never be set by another balloon's click/timeout.
+    first_run_armed: bool,
 }
 
 /// The badge truth for one foreground reading — pure, unit-testable. The
@@ -709,6 +716,34 @@ fn wts_event_needs_republish(event: u32) -> bool {
         event,
         WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT | WTS_SESSION_LOGON | WTS_SESSION_UNLOCK
     )
+}
+
+/// What one tray-balloon event means for the one-time first-run latch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LatchAction {
+    /// A click or timeout on the first-run balloon: it was really on screen.
+    Latch,
+    /// Anything else: leave the latch unset.
+    Keep,
+}
+
+/// The #55 latch decision: latch the first-run hint ONLY on evidence it was
+/// actually displayed. `Shell_NotifyIconW` returns TRUE for NIM_ADD/NIM_MODIFY
+/// even when Focus Assist or "notifications off" silently suppresses the
+/// balloon, so show success proves nothing. A click or a timeout is delivered
+/// only for a balloon that was on screen; `first_run_armed` says that balloon
+/// is the first-run hint (a later balloon replaced it otherwise).
+///
+/// Retry policy: while the latch is unset the hint is attempted again at each
+/// host start — deliberately conservative (a suppressed balloon costs one
+/// retry per start, never a lost one-time hint) and with no in-session retry
+/// loop.
+fn balloon_latch_action(event: u32, first_run_armed: bool) -> LatchAction {
+    if first_run_armed && matches!(event, NIN_BALLOONUSERCLICK | NIN_BALLOONTIMEOUT) {
+        LatchAction::Latch
+    } else {
+        LatchAction::Keep
+    }
 }
 
 /// Re-entrancy guard for [`Host::switching`]: a COUNTER (nested toggles)
@@ -1224,6 +1259,10 @@ impl Host {
         self.nid.uFlags &= !NIF_INFO;
         if shown {
             self.balloon_opens_release = opens_release;
+            // The newest balloon is on screen now: whatever was armed before
+            // (the #55 first-run hint included) is no longer the one a click
+            // or timeout belongs to. The first-run caller re-arms right after.
+            self.first_run_armed = false;
         }
         shown
     }
@@ -1839,6 +1878,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                 });
             }
+            // #55 first-run latch: only a click or timeout on the first-run
+            // balloon proves the hint was actually on screen; NIM_ADD/
+            // NIM_MODIFY success does not (Focus Assist can suppress it).
+            // Retry policy: while unset, the next host start tries again -
+            // no in-session retry loop. The persist write stays outside the
+            // host borrow, and arming is cleared so one event latches once.
+            let latch_first_run = with_host(|h| {
+                let latch = balloon_latch_action(mouse, h.first_run_armed) == LatchAction::Latch;
+                if latch {
+                    h.first_run_armed = false;
+                }
+                latch
+            }) == Some(true);
+            if latch_first_run {
+                let _ = persist::set_tray_first_run_shown();
+            }
             if mouse == WM_RBUTTONUP {
                 // Classic dismissal recipe: foreground the owner before
                 // TrackPopupMenu, post a WM_NULL after — or the menu never
@@ -2248,6 +2303,65 @@ mod wts_republish_tests {
         }
         assert!(!wts_event_needs_republish(WTS_REMOTE_DISCONNECT));
         assert!(!wts_event_needs_republish(WTS_SESSION_LOCK));
+    }
+}
+
+#[cfg(test)]
+mod balloon_latch_tests {
+    use super::*;
+    use windows::Win32::UI::Shell::NIN_BALLOONHIDE;
+
+    /// #55: a click on the first-run hint is proof it was on screen.
+    #[test]
+    fn click_on_first_run_balloon_latches() {
+        assert_eq!(
+            balloon_latch_action(NIN_BALLOONUSERCLICK, true),
+            LatchAction::Latch
+        );
+    }
+
+    /// #55: a timeout means the balloon was displayed for its full duration.
+    #[test]
+    fn timeout_on_first_run_balloon_latches() {
+        assert_eq!(
+            balloon_latch_action(NIN_BALLOONTIMEOUT, true),
+            LatchAction::Latch
+        );
+    }
+
+    /// #55 the bug: NIM_ADD/NIM_MODIFY returning TRUE does NOT mean the user
+    /// saw the balloon (Focus Assist / notifications off), so it must not
+    /// consume the one-time hint. This is the assertion the old show-time
+    /// latch fails.
+    #[test]
+    fn shell_accepting_the_balloon_does_not_latch() {
+        assert_eq!(balloon_latch_action(NIM_ADD.0, true), LatchAction::Keep);
+        assert_eq!(balloon_latch_action(NIM_MODIFY.0, true), LatchAction::Keep);
+    }
+
+    /// #55: click/timeout of ANOTHER balloon (update, switch failure) must not
+    /// latch the first-run hint even though the event itself is a click.
+    #[test]
+    fn other_balloons_do_not_latch() {
+        assert_eq!(
+            balloon_latch_action(NIN_BALLOONUSERCLICK, false),
+            LatchAction::Keep
+        );
+        assert_eq!(
+            balloon_latch_action(NIN_BALLOONTIMEOUT, false),
+            LatchAction::Keep
+        );
+    }
+
+    /// #55 conservative policy: NIN_BALLOONHIDE also fires when the shell
+    /// suppresses or replaces the balloon, so it proves nothing — keep the
+    /// latch unset and retry at the next host start.
+    #[test]
+    fn hide_does_not_latch() {
+        assert_eq!(
+            balloon_latch_action(NIN_BALLOONHIDE, true),
+            LatchAction::Keep
+        );
     }
 }
 
@@ -2697,23 +2811,23 @@ fn main() {
             tabtip_synced_for_bangla: false,
             switch_failure_ballooned: false,
             balloon_opens_release: false,
+            first_run_armed: false,
         });
         with_host(|h| h.load_combo());
         // First run only: one balloon teaching the left-click toggle. Post it
         // BEFORE Settings comes up: the balloon anchors to the tray icon and
         // is easily missed behind the window that takes focus.
-        // The latch is written ONLY when the shell accepted the balloon, so a
-        // headless start (no tray) retries on the next run instead of losing
-        // the hint. Its click does nothing (opens_release = false).
-        // Caveat: Shell_NotifyIconW returning TRUE does not mean the user SAW
-        // it - focus assist or notifications off can suppress the balloon
-        // silently, consuming the one-time hint unseen (follow-up on PR #44).
-        // The latch decision AND the write stay outside the host borrow
-        // (review on #44): the closure only reports whether the shell
-        // accepted the balloon, and the persist happens after it returns.
+        // #55: showing it only ARMS the hint. The latch is written from
+        // WM_APP_TRAY on NIN_BALLOONUSERCLICK / NIN_BALLOONTIMEOUT for THIS
+        // balloon - Shell_NotifyIconW returns TRUE even when Focus Assist or
+        // "notifications off" suppresses the balloon, so show success must
+        // not consume the one-time hint. While the latch is unset the hint is
+        // retried at each host start (no in-session retry loop); a headless
+        // start (no tray) retries the same way. Its click does nothing
+        // (opens_release = false).
         let first_run_pending = !persist::tray_first_run_shown();
-        let first_run_shown = with_host(|h| {
-            first_run_pending
+        let _ = with_host(|h| {
+            if first_run_pending
                 && h.tray_added
                 && h.show_balloon(
                     FIRST_RUN_BALLOON_TITLE,
@@ -2721,10 +2835,10 @@ fn main() {
                     NIIF_INFO,
                     false,
                 )
+            {
+                h.first_run_armed = true;
+            }
         });
-        if first_run_shown == Some(true) {
-            let _ = persist::set_tray_first_run_shown();
-        }
         // #170: bring up Settings alongside the tray on a clean startup.
         with_host(|h| h.spawn_settings());
         // Arm the first automatic check (first run: ~1 s; otherwise the
