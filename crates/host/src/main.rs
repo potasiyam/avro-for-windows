@@ -2338,8 +2338,9 @@ mod balloon_latch_tests {
 
     /// #55 the bug: NIM_ADD/NIM_MODIFY returning TRUE does NOT mean the user
     /// saw the balloon (Focus Assist / notifications off), so it must not
-    /// consume the one-time hint. This is the assertion the old show-time
-    /// latch fails.
+    /// consume the one-time hint. This pins the pure function's contract; the
+    /// old show-time latch lived in `main` (untestable here), so its removal
+    /// is guarded by review, not by this test.
     #[test]
     fn shell_accepting_the_balloon_does_not_latch() {
         assert_eq!(balloon_latch_action(NIM_ADD.0, true), LatchAction::Keep);
