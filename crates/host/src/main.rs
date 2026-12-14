@@ -126,6 +126,12 @@ const FIRST_RUN_BALLOON_TITLE: &str = "Avro Keyboard";
 const FIRST_RUN_BALLOON_TEXT: &str =
     "Left-click the tray icon to switch between Bangla and English.";
 
+/// Progress balloon after the user consents to an update: the ~28 MB
+/// download runs before the UAC prompt, so the tray explains the wait
+/// (issue #50). Sentence case, no em dash (host string style).
+const UPDATE_PROGRESS_BALLOON_TITLE: &str = "Avro Keyboard update";
+const UPDATE_PROGRESS_BALLOON_TEXT: &str = "Downloading update...";
+
 /// Tray Exit confirmation. User-initiated Exit only: the post-install exit and
 /// the WM_CLOSE teardown keep their silent, deterministic path.
 const EXIT_CONFIRM_TITLE: &str = "Avro Keyboard";
@@ -923,6 +929,27 @@ fn badge_after_switch(ok: bool, target_bangla: bool, after: Option<bool>) -> Opt
     }
 }
 
+/// The install stages the tray balloon distinguishes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InstallStage {
+    /// Consent given: the worker is downloading (the UAC prompt comes later).
+    Downloading,
+    /// The worker reported back: its result owns the screen from here.
+    Finished,
+}
+
+/// Balloon copy for an install stage, or None when the progress balloon must
+/// be cleared. Pure so the show/hide rule and the copy are unit-tested
+/// without a tray.
+fn install_balloon(stage: InstallStage) -> Option<(&'static str, &'static str)> {
+    match stage {
+        InstallStage::Downloading => {
+            Some((UPDATE_PROGRESS_BALLOON_TITLE, UPDATE_PROGRESS_BALLOON_TEXT))
+        }
+        InstallStage::Finished => None,
+    }
+}
+
 #[cfg(test)]
 mod tray_feedback_tests {
     use super::*;
@@ -1024,6 +1051,23 @@ mod tray_feedback_tests {
             should_balloon_switch_failure(&mut latched, false),
             "a new episode after a success balloons again"
         );
+    }
+
+    /// Item 4 (#50): Yes must produce visible feedback while the ~28 MB
+    /// download runs before the UAC prompt, and the balloon must be retired
+    /// once the worker reports back (the result box or the exit takes over).
+    #[test]
+    fn consented_install_explains_the_download_then_retires_the_balloon() {
+        let (title, text) = install_balloon(InstallStage::Downloading)
+            .expect("a consented install shows the download notice");
+        assert_eq!(title, "Avro Keyboard update");
+        assert_eq!(text, "Downloading update...");
+        // Host string style: sentence case, no em/en dash.
+        for s in [title, text] {
+            assert!(!s.contains('\u{2014}'), "em dash in {s:?}");
+            assert!(!s.contains('\u{2013}'), "en dash in {s:?}");
+        }
+        assert_eq!(install_balloon(InstallStage::Finished), None);
     }
 }
 
@@ -1344,6 +1388,37 @@ impl Host {
         shown
     }
 
+    /// Clear the tray balloon. The shell keeps the last balloon until it is
+    /// replaced or removed, so a finished install must retire the progress
+    /// notice instead of leaving "Downloading update..." on screen: an empty
+    /// szInfo with NIF_INFO is the documented removal. Failures are ignored
+    /// (a stale balloon is cosmetic; the result box still shows).
+    fn hide_balloon(&mut self) {
+        if !self.tray_added {
+            return;
+        }
+        set_wide(&mut self.nid.szInfo, "");
+        set_wide(&mut self.nid.szInfoTitle, "");
+        self.nid.uFlags |= NIF_INFO;
+        // SAFETY: NOTIFYICONDATA is owned by this Host (written at NIM_ADD);
+        // only handle values and local wide buffers cross the call.
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &self.nid);
+        }
+        self.nid.uFlags &= !NIF_INFO;
+        self.balloon_opens_release = false;
+    }
+
+    /// Apply the progress-balloon decision for an install stage.
+    fn show_install_progress(&mut self, stage: InstallStage) {
+        match install_balloon(stage) {
+            Some((title, text)) => {
+                self.show_balloon(title, text, NIIF_INFO, false);
+            }
+            None => self.hide_balloon(),
+        }
+    }
+
     /// Details action: open the release page in the default browser. The URL
     /// is checked again here, so a corrupt state cannot turn this into a
     /// `file://`/`cmd.exe` launch.
@@ -1407,6 +1482,9 @@ impl Host {
             return;
         }
         self.update_install_running = true;
+        // Explain the wait before the UAC prompt (issue #50): the download is
+        // tens of MB and the tray menu item is hidden meanwhile.
+        self.show_install_progress(InstallStage::Downloading);
         // HWND is not Send: pass its raw value and rebuild it on the worker.
         let hwnd = self.hwnd.0 as usize;
         std::thread::spawn(move || {
@@ -2036,6 +2114,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             with_host(|h| {
                 h.update_install_running = false;
                 probe(&format!("host update: install failed (code={code})"));
+                // The error box explains the failure; retire the progress
+                // balloon so it cannot sit under it claiming a download.
+                h.show_install_progress(InstallStage::Finished);
                 h.info_box("Avro Keyboard update", install_failure_text(code));
             });
             LRESULT(0)
