@@ -3729,5 +3729,216 @@ mod tests {
                 NonEatenAction::PassThrough
             );
         }
+
+        // ---- WO5.8: the commit -> Predicting-state wire (issue #35) --------
+        // Extends the fake-context harness above: keys feed the engine through
+        // the same `translate` path a `SessionAction::Char` session runs, and
+        // the commit runs the REAL `SessionAction::Commit` edit session
+        // (`EditSession::commit_composition` -> `engine.commit` ->
+        // `enter_predicting`), so the assertions exercise the production
+        // choke point rather than a reimplementation.
+
+        /// Hermetic scripted LM: the parser trait with a fixed successor map,
+        /// so the TSF test never depends on the LM pack blobs (the real
+        /// `FstLm` path is covered by parser/tests/predict_next.rs).
+        struct ScriptedLm(&'static [(&'static str, &'static [&'static str])]);
+
+        impl avro_keyboard_parser::lm::LanguageModel for ScriptedLm {
+            fn unigram(&self, _w: &str) -> u32 {
+                1
+            }
+            fn bigram(&self, _prev: &str, _w: &str) -> u32 {
+                1
+            }
+            fn successors(&self, ctx: &[&str], k: usize) -> Vec<String> {
+                let Some(last) = ctx.last().copied() else {
+                    return Vec::new();
+                };
+                let mut out: Vec<String> = self
+                    .0
+                    .iter()
+                    .find(|(prev, _)| *prev == last)
+                    .map(|(_, succ)| succ.iter().map(|s| (*s).to_string()).collect())
+                    .unwrap_or_default();
+                out.truncate(k);
+                out
+            }
+        }
+
+        /// LM attached but with no successor for anything: pins the gate's
+        /// "predictions empty" arm separately from "LM absent".
+        struct NoSuccessor;
+
+        impl avro_keyboard_parser::lm::LanguageModel for NoSuccessor {
+            fn unigram(&self, _w: &str) -> u32 {
+                0
+            }
+            fn bigram(&self, _prev: &str, _w: &str) -> u32 {
+                0
+            }
+            fn successors(&self, _ctx: &[&str], _k: usize) -> Vec<String> {
+                Vec::new()
+            }
+        }
+
+        /// A service whose engine is REPLACED by a bare one: no bundled word
+        /// DB and no LM pack. Necessary because `TextService::with_autocorrect`
+        /// auto-attaches `%APPDATA%\AvroKeyboard\lm` (present in this
+        /// environment), which would make the "LM absent" arm non-hermetic.
+        /// The commit path is identical; only the bundled inputs differ.
+        fn bare_service(
+            predict: bool,
+            lm: Option<std::sync::Arc<dyn avro_keyboard_parser::lm::LanguageModel>>,
+        ) -> windows::core::ComObject<TextService> {
+            let svc = TextService::with_autocorrect(avro_keyboard_parser::Autocorrect::empty())
+                .into_object();
+            let mut engine = Engine::new(EngineOptions {
+                predict,
+                ..Default::default()
+            });
+            if let Some(lm) = lm {
+                engine.attach_lm(lm);
+            }
+            *svc.engine.borrow_mut() = engine;
+            svc
+        }
+
+        /// Key feed: the engine's per-character path (what
+        /// `SessionAction::Char` runs) — "ami" composes to "আমি".
+        fn type_word(svc: &windows::core::ComObject<TextService>, word: &str) {
+            for ch in word.chars() {
+                svc.engine.borrow_mut().translate(ch);
+            }
+        }
+
+        /// Commit through the real key handler: Space while composing is the
+        /// non-eaten word separator (the engine does not claim VK_SPACE), so
+        /// the key handler runs the REAL `SessionAction::Commit` edit session —
+        /// the same path Space/Enter/focus-loss take. The key gate may or may
+        /// not claim the key depending on the test thread's layout, but Space
+        /// is never claimed, so both outcomes take the commit branch.
+        fn commit_word(svc: &windows::core::ComObject<TextService>, ctx: &ITfContext) {
+            let sink: ITfKeyEventSink = svc.to_interface();
+            unsafe {
+                let _ = sink
+                    .OnTestKeyDown(
+                        ctx,
+                        WPARAM(avro_keyboard_parser::engine::vk::VK_SPACE as usize),
+                        LPARAM(0),
+                    )
+                    .unwrap();
+            }
+        }
+
+        #[test]
+        fn predict_on_commit_enters_predicting_with_lm_successors() {
+            let svc = bare_service(
+                true,
+                Some(std::sync::Arc::new(ScriptedLm(&[
+                    ("আমি", &["ভালো"]),
+                    ("ভালো", &["আছি"]),
+                ]))),
+            );
+            let (ctx, _state) = test_context();
+            type_word(&svc, "ami");
+            assert!(svc.is_composing());
+            assert!(
+                !svc.engine.borrow().predicting(),
+                "mid-word is never the Predicting state"
+            );
+            commit_word(&svc, &ctx);
+            let e = svc.engine.borrow();
+            assert!(
+                e.predicting(),
+                "after a commit the engine must be in the Predicting state (issue #35)"
+            );
+            assert_eq!(
+                e.last_candidates(),
+                &["ভালো".to_string()],
+                "candidates must be the LM's successors of the committed word, \
+                         not the classic list"
+            );
+            assert_eq!(e.selected_index(), Some(0));
+        }
+
+        #[test]
+        fn predict_off_commit_leaves_classic_state_untouched() {
+            // LM attached, Predict OFF: the gate is the option, not the LM.
+            let svc = bare_service(
+                false,
+                Some(std::sync::Arc::new(ScriptedLm(&[
+                    ("আমি", &["ভালো"]),
+                    ("ভালো", &["আছি"]),
+                ]))),
+            );
+            let (ctx, _state) = test_context();
+            type_word(&svc, "ami");
+            assert_eq!(svc.engine.borrow().selected_index(), Some(0));
+            commit_word(&svc, &ctx);
+            let e = svc.engine.borrow();
+            assert!(
+                !e.predicting(),
+                "Predict=off must never enter the Predicting state"
+            );
+            assert!(
+                e.last_candidates().is_empty(),
+                "the commit path must not synthesize predictions when off"
+            );
+            assert_eq!(
+                e.selected_index(),
+                Some(0),
+                "the commit path leaves the classic selection index untouched"
+            );
+            drop(e);
+            // The next word's classic candidate list/order is byte-identical
+            // to the pre-change classic pipeline (the list the old build
+            // showed mid-word).
+            type_word(&svc, "ami");
+            let e = svc.engine.borrow();
+            assert_eq!(e.last_candidates(), &["আমি".to_string()]);
+            assert_eq!(e.selected_index(), Some(0));
+        }
+
+        #[test]
+        fn predict_on_without_lm_stays_inert_after_commit() {
+            let svc = bare_service(true, None);
+            let (ctx, _state) = test_context();
+            type_word(&svc, "ami");
+            commit_word(&svc, &ctx);
+            let e = svc.engine.borrow();
+            assert!(!e.predicting(), "no LM -> inert even with Predict ON");
+            assert!(e.last_candidates().is_empty());
+            assert_eq!(e.selected_index(), Some(0));
+        }
+
+        #[test]
+        fn predict_on_with_lm_but_no_successor_stays_inert_after_commit() {
+            // History is non-empty (the word committed) but the LM has no
+            // successor for it: the gate's third condition keeps it inert.
+            let svc = bare_service(true, Some(std::sync::Arc::new(NoSuccessor)));
+            let (ctx, _state) = test_context();
+            type_word(&svc, "ami");
+            commit_word(&svc, &ctx);
+            let e = svc.engine.borrow();
+            assert!(!e.predicting());
+            assert!(e.last_candidates().is_empty());
+            assert_eq!(e.selected_index(), Some(0));
+        }
+
+        #[test]
+        fn predict_on_empty_history_stays_inert_before_any_commit() {
+            // The commit path cannot have an empty history after a real commit
+            // (a commit always records a non-empty word), so the empty-history
+            // arm is pinned at the same engine gate the commit path calls.
+            let svc = bare_service(
+                true,
+                Some(std::sync::Arc::new(ScriptedLm(&[("আমি", &["ভালো"])]))),
+            );
+            assert!(
+                !svc.engine.borrow_mut().enter_predicting(),
+                "empty history -> inert even with Predict ON + LM"
+            );
+            assert!(svc.engine.borrow().last_candidates().is_empty());
+        }
     }
 }
