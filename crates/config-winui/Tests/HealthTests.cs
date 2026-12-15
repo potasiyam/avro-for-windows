@@ -42,8 +42,9 @@ public class HealthRegistrationTests
     [Fact]
     public void Repair_command_targets_the_dll_beside_the_app()
     {
-        Assert.StartsWith("regsvr32 \"", Health.RepairCommand());
-        Assert.EndsWith("AvroKeyboard.dll\"", Health.RepairCommand());
+        // Full-string equality: a prefix/suffix assert passes for any
+        // directory, so it would not catch a wrong TipDllPath.
+        Assert.Equal($"regsvr32 \"{Health.TipDllPath(AppContext.BaseDirectory)}\"", Health.RepairCommand());
     }
 
     [Fact]

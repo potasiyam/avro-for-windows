@@ -383,6 +383,30 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// The dictionary probe follows the REGISTERED DLL's directory, whichever
+    /// hive registered it: an HKCU-only install must read its own `data\`,
+    /// not the dev tree beside this exe. (The resolution order stays HKLM
+    /// first; this pins what the row does with the path it is handed.)
+    #[test]
+    fn dictionary_row_probes_beside_the_registered_dll() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("avro_dict_{}_{stamp}", std::process::id()));
+        let data = root.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("Database.db3"), b"x").unwrap();
+
+        let row = dictionary_row(&Text::of(Lang::En), Some(&root.join("AvroKeyboard.dll")));
+        assert!(row.ok, "{}", row.detail);
+        assert!(row
+            .detail
+            .contains(&data.join("Database.db3").display().to_string()));
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     /// Read order is HKLM first, HKCU fallback: a per-user install is still
     /// reported (not "not registered"), and a machine-wide one wins when both
     /// exist.
