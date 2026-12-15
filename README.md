@@ -1,8 +1,7 @@
 # Avro Keyboard for Windows
 
 A Windows port of [Avro Keyboard](https://github.com/omicronlab/Avro-Keyboard),
-the Bengali phonetic input method. Type `ami` and get আমি. Type `korrmo` and
-get কর্ম.
+the Bengali phonetic input method.
 
 It runs as a native Windows text service (TSF), the kind of component Windows
 uses for its own input methods, and is built on a Rust port of Avro's phonetic
@@ -10,16 +9,15 @@ engine. A tray icon and a settings app come with it.
 
 ## Features
 
-- **Typing matches classic Avro 5.6.0.** The rule table, character mode and
+- **Typing matches classic Avro 5.6.0 with improvements.** The rule table, character mode and
   autocorrect are ported from the original Delphi source, and a golden test
   generated from that source checks the port.
 - **Suggestions while you type.** Candidates appear in a window beside the
   caret that matches the Windows light, dark or high-contrast theme. They are
   re-ranked by a language model (SmartRank), with word completion and
-  next-word prediction. All three are off by default and can be turned on in
-  Settings.
+  next-word prediction.
 - **It keeps out of password fields**, where it does not compose.
-- **Settings app** for typing options, presets, theme, the user dictionary and
+- **Settings app** for typing options, presets, the user dictionary and
   the toggle hotkey.
 - **Kalpurush and Siyam Rupali fonts** are installed with the keyboard.
 
