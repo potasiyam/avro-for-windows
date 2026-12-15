@@ -1280,44 +1280,35 @@ impl Host {
         });
     }
 
-    fn show_about(&self) {
-        let dll = installed_dll_path().and_then(|p| file_version(&p));
-        let text = wide(&about_text(HOST_VERSION, dll.as_deref()));
-        let title = wide("About Avro Keyboard");
-        // SAFETY: MessageBoxW with caller-owned wide buffers and our own hwnd; the return value is deliberately ignored.
-        unsafe {
-            let _ = MessageBoxW(
-                Some(self.hwnd),
-                PCWSTR(text.as_ptr()),
-                PCWSTR(title.as_ptr()),
-                MB_OK | MB_ICONINFORMATION,
-            );
-        }
-    }
-
     /// The single gate in front of automatic update traffic. The timer is
     /// re-armed on every wake either way, so flipping CheckUpdatesEnabled back
     /// on needs no host restart; a disabled setting fetches nothing.
     fn automatic_check_tick(&mut self) {
         if persist::check_updates_enabled() {
-            self.check_updates(false);
+            // Automatic checks show no result box; only the timer re-arm matters.
+            let _ = self.check_updates(false);
         }
         self.schedule_update_timer();
     }
 
     /// One manual/automatic check, then re-arm the timer from the state we
-    /// just wrote (backoff on failure, 24 h + jitter on success).
-    fn check_and_reschedule(&mut self, manual: bool) {
-        self.check_updates(manual);
+    /// just wrote (backoff on failure, 24 h + jitter on success). Returns the
+    /// result box a manual check should show once the borrow is gone.
+    fn check_and_reschedule(&mut self, manual: bool) -> Option<&'static str> {
+        let boxed = self.check_updates(manual);
         self.schedule_update_timer();
+        boxed
     }
 
     /// Fetch the latest release, compare it with the host's own version, and
     /// persist `LastUpdateCheck` / `UpdateFailures`. `manual` adds an on-screen
     /// result for the tray menu and the settings button; automatic checks stay
-    /// silent unless a newer version is found. No telemetry: we only read the
-    /// public releases endpoint and never send install/usage data.
-    fn check_updates(&mut self, manual: bool) {
+    /// silent unless a newer version is found. Returns the text of that result
+    /// box instead of showing it: MessageBoxW is modal and pumps the message
+    /// queue, so it must run outside the Host borrow (#64, see `info_flow`).
+    /// No telemetry: we only read the public releases endpoint and never send
+    /// install/usage data.
+    fn check_updates(&mut self, manual: bool) -> Option<&'static str> {
         let now = now_unix();
         match fetch::fetch_latest_release() {
             Ok(release) => {
@@ -1349,12 +1340,11 @@ impl Host {
                     }
                     self.show_update_balloon(&release.tag, &release.summary);
                     probe(&format!("host update: newer release {}", release.tag));
+                    None
                 } else {
                     self.pending_update = None;
                     probe("host update: up to date");
-                    if manual {
-                        self.info_box("Avro Keyboard update", "You are up to date.");
-                    }
+                    manual.then_some("You are up to date.")
                 }
             }
             Err(_) => {
@@ -1364,12 +1354,7 @@ impl Host {
                 let _ = persist::set_update_failures(failures);
                 let _ = persist::set_last_update_check(now);
                 probe(&format!("host update: check failed (failures={failures})"));
-                if manual {
-                    self.info_box(
-                        "Avro Keyboard update",
-                        "Update check failed. It will retry with backoff.",
-                    );
-                }
+                manual.then_some("Update check failed. It will retry with backoff.")
             }
         }
     }
@@ -1453,6 +1438,11 @@ impl Host {
         }
         self.nid.uFlags &= !NIF_INFO;
         self.balloon_opens_release = false;
+        // The retired balloon was the one on screen: nothing armed for a
+        // later click/timeout can belong to it anymore (#66 follow-up). This
+        // line has no unit test (it needs a live Host) - it is guarded by
+        // review; `balloon_latch_action` tests pin the unarmed-latch contract.
+        self.first_run_armed = false;
     }
 
     /// Apply the progress-balloon decision for an install stage.
@@ -1577,20 +1567,6 @@ impl Host {
             if SetTimer(Some(self.hwnd), UPDATE_TIMER_ID, ms, None) == 0 {
                 probe("host update: SetTimer failed — automatic checks suspended");
             }
-        }
-    }
-
-    fn info_box(&self, title: &str, text: &str) {
-        let t = wide(title);
-        let x = wide(text);
-        // SAFETY: MessageBoxW with local wide buffers and our own hwnd; return ignored by design.
-        unsafe {
-            let _ = MessageBoxW(
-                Some(self.hwnd),
-                PCWSTR(x.as_ptr()),
-                PCWSTR(t.as_ptr()),
-                MB_OK | MB_ICONINFORMATION,
-            );
         }
     }
 
@@ -1942,6 +1918,54 @@ fn consent_flow<T>(
     }
 }
 
+/// Show a modal info box without holding the Host borrow across it.
+///
+/// `decide` runs under the borrow and yields what to show (or nothing);
+/// `show` runs with NO borrow live - a modal MessageBoxW pumps the message
+/// queue, so a live borrow would refuse every re-entrant handler for the life
+/// of the box (#64: WM_TIMER ticks were dropped). Same discipline as
+/// [`consent_flow`], for the boxes that carry no answer back. Pure seam so the
+/// borrow discipline is unit-testable without a window.
+fn info_flow<T>(decide: impl FnOnce() -> Option<T>, show: impl FnOnce(T)) {
+    if let Some(subject) = decide() {
+        show(subject);
+    }
+}
+
+/// One plain information box, owned by the host window. A free function on
+/// purpose: it is modal, so it must never run inside a `with_host` borrow
+/// (see [`info_flow`]).
+fn info_box(owner: HWND, title: &str, text: &str) {
+    let t = wide(title);
+    let x = wide(text);
+    // SAFETY: MessageBoxW with local wide buffers and a window handle owned by this process; return ignored by design.
+    unsafe {
+        let _ = MessageBoxW(
+            Some(owner),
+            PCWSTR(x.as_ptr()),
+            PCWSTR(t.as_ptr()),
+            MB_OK | MB_ICONINFORMATION,
+        );
+    }
+}
+
+/// The About box. A free function on purpose: MessageBoxW is modal and must
+/// not run under the Host borrow (see [`info_flow`]).
+fn about_box(owner: HWND) {
+    let dll = installed_dll_path().and_then(|p| file_version(&p));
+    let text = wide(&about_text(HOST_VERSION, dll.as_deref()));
+    let title = wide("About Avro Keyboard");
+    // SAFETY: MessageBoxW with caller-owned wide buffers and our own hwnd; the return value is deliberately ignored.
+    unsafe {
+        let _ = MessageBoxW(
+            Some(owner),
+            PCWSTR(text.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_OK | MB_ICONINFORMATION,
+        );
+    }
+}
+
 /// Ask before installing an update. A free function on purpose: MessageBoxW
 /// runs a modal loop that pumps messages, so asking inside `with_host` would
 /// make every tray click/hotkey/timer during the box a refused nested borrow
@@ -2105,7 +2129,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         badge::WM_APP_UPDATE_CHECK => {
             // The settings About page posted this to our published HWND.
-            with_host(|h| h.check_and_reschedule(true));
+            // The result box is modal: decide under the borrow, show outside.
+            info_flow(
+                || with_host(|h| h.check_and_reschedule(true).map(|text| (h.hwnd, text))).flatten(),
+                |(owner, text)| info_box(owner, "Avro Keyboard update", text),
+            );
             LRESULT(0)
         }
         WM_APP_TRAY => {
@@ -2177,13 +2205,25 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             }
                         },
                     );
+                } else if chosen == MENU_CHECK_UPDATES {
+                    // Manual check: the result box is modal, so the check runs
+                    // under the borrow and the box after it (#64).
+                    info_flow(
+                        || {
+                            with_host(|h| h.check_and_reschedule(true).map(|text| (h.hwnd, text)))
+                                .flatten()
+                        },
+                        |(owner, text)| info_box(owner, "Avro Keyboard update", text),
+                    );
+                } else if chosen == MENU_ABOUT {
+                    // About is a modal box too: take only the owner hwnd under
+                    // the borrow, show the box after (#64).
+                    info_flow(|| with_host(|h| h.hwnd), about_box);
                 } else {
                     with_host(|h| match chosen {
                         MENU_TOGGLE => h.toggle(true),
                         MENU_SETTINGS => h.spawn_settings(),
-                        MENU_CHECK_UPDATES => h.check_and_reschedule(true),
                         MENU_TOUCH_KEYBOARD => h.toggle_touch_keyboard(),
-                        MENU_ABOUT => h.show_about(),
                         _ => {}
                     });
                 }
@@ -2230,14 +2270,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_APP_UPDATE_INSTALL_FAILED => {
             let code = wparam.0;
-            with_host(|h| {
-                h.update_install_running = false;
-                probe(&format!("host update: install failed (code={code})"));
-                // The error box explains the failure; retire the progress
-                // balloon so it cannot sit under it claiming a download.
-                h.show_install_progress(InstallStage::Finished);
-                h.info_box("Avro Keyboard update", install_failure_text(code));
-            });
+            // Reset the install state and retire the progress balloon under
+            // the borrow; the error box is modal, so it shows after (#64).
+            info_flow(
+                || {
+                    with_host(|h| {
+                        h.update_install_running = false;
+                        probe(&format!("host update: install failed (code={code})"));
+                        // The error box explains the failure; retire the
+                        // progress balloon so it cannot sit under it claiming
+                        // a download.
+                        h.show_install_progress(InstallStage::Finished);
+                        (h.hwnd, install_failure_text(code))
+                    })
+                },
+                |(owner, text)| info_box(owner, "Avro Keyboard update", text),
+            );
             LRESULT(0)
         }
         WM_WTSSESSION_CHANGE => {
@@ -2619,6 +2667,59 @@ mod install_consent_tests {
             |_, consented| answer.set(Some(consented)),
         );
         assert_eq!(answer.get(), Some(false));
+    }
+
+    /// #64: the install-failure box must run with NO Host borrow held. The
+    /// decide half (state reset + progress-balloon retire) runs under the
+    /// borrow; the modal MessageBoxW that follows must not, or every
+    /// re-entrant handler is refused (WM_TIMER ticks dropped) for the life
+    /// of the box. Same stand-in style as the #48 consent tests above.
+    #[test]
+    fn install_failure_box_runs_outside_the_host_borrow() {
+        let shown_under_borrow = Cell::new(None);
+        let decided = Cell::new(false);
+        info_flow(
+            || {
+                with_borrow_guard(|| {
+                    decided.set(true);
+                    (
+                        "Avro Keyboard update",
+                        install_failure_text(INSTALL_FAILED_DOWNLOAD),
+                    )
+                })
+            },
+            |(title, text)| {
+                shown_under_borrow.set(Some(HOST_BORROWED.with(Cell::get)));
+                assert_eq!(title, "Avro Keyboard update");
+                assert!(!text.is_empty(), "the failure box explains the failure");
+            },
+        );
+        assert!(decided.get(), "the decide half must run");
+        assert_eq!(
+            shown_under_borrow.get(),
+            Some(false),
+            "the install-failure box ran while the Host borrow was held (#64)"
+        );
+    }
+
+    /// #64: a MANUAL update check (tray menu or the settings About button)
+    /// shows its result box under the same discipline: the check runs under
+    /// the borrow, the modal box runs after it is gone.
+    #[test]
+    fn manual_check_result_box_runs_outside_the_host_borrow() {
+        let shown_under_borrow = Cell::new(None);
+        info_flow(
+            || with_borrow_guard(|| "You are up to date."),
+            |text| {
+                shown_under_borrow.set(Some(HOST_BORROWED.with(Cell::get)));
+                assert_eq!(text, "You are up to date.");
+            },
+        );
+        assert_eq!(
+            shown_under_borrow.get(),
+            Some(false),
+            "the manual-check result box ran while the Host borrow was held (#64)"
+        );
     }
 }
 
