@@ -1,8 +1,7 @@
 # Avro Keyboard for Windows
 
 A Windows port of [Avro Keyboard](https://github.com/omicronlab/Avro-Keyboard),
-the Bengali phonetic input method. Type `ami` and get আমি. Type `korrmo` and
-get কর্ম.
+the Bengali phonetic input method.
 
 It runs as a native Windows text service (TSF), the kind of component Windows
 uses for its own input methods, and is built on a Rust port of Avro's phonetic
@@ -10,17 +9,19 @@ engine. A tray icon and a settings app come with it.
 
 ## Features
 
-- **Typing matches classic Avro 5.6.0.** The rule table, character mode and
-  autocorrect are ported from the original Delphi source, and a golden test
-  generated from that source checks the port.
+- **Typing matches classic Avro 5.6.0, with deliberate differences.** The rule
+  table, character mode and autocorrect are ported from the original Delphi
+  source, and a golden test generated from that source checks the port. The
+  differences (a dictionary-mode default, the language-model features and a few
+  others) are listed in [PROJECT-STATUS.md](PROJECT-STATUS.md).
 - **Suggestions while you type.** Candidates appear in a window beside the
   caret that matches the Windows light, dark or high-contrast theme. They are
   re-ranked by a language model (SmartRank), with word completion and
   next-word prediction. All three are off by default and can be turned on in
   Settings.
 - **It keeps out of password fields**, where it does not compose.
-- **Settings app** for typing options, presets, theme, the user dictionary and
-  the toggle hotkey.
+- **Settings app** for typing options, presets, theme (the settings window
+  only), the user dictionary and the toggle hotkey.
 - **Kalpurush and Siyam Rupali fonts** are installed with the keyboard.
 
 ## Install
@@ -30,15 +31,20 @@ Requires Windows 10 1809 or later, 64-bit.
 1. If classic Avro Keyboard or another keyboard translator is running, close
    it first. It translates keystrokes on its own and will interfere with this
    one.
-2. Download `AvroKeyboard-<version>.msi` from
+2. Download `AvroKeyboardSetup-<version>.exe` from
    [Releases](https://github.com/potasiyam/avro-for-windows/releases) and run
-   it. The install is per-machine (one UAC prompt) and adds the **অভ্র**
-   keyboard to your language list during setup, so it is in Win+Space as soon
-   as setup finishes.
+   it: it installs the MSI preceded by the Windows App SDK runtime the
+   Settings window needs (see below). If that runtime is already installed,
+   or you need the arm64 build, run `AvroKeyboard-<version>.msi` instead. The
+   install is per-machine (one UAC prompt) and adds the **অভ্র** keyboard to
+   your language list during setup, so it is in Win+Space as soon as setup
+   finishes.
 
 The MSI does not install the Windows App SDK 1.8 runtime, which the Settings
 window needs. Typing works without it, but on a PC that lacks the runtime the
-Settings window will not open.
+Settings window will not open. Releases also publish
+`AvroKeyboardSetup-<version>.exe` (when built), the same MSI preceded by that
+runtime's installer.
 
 ## Using it
 
@@ -106,7 +112,7 @@ The individual steps, for when you only need one of them:
 ```powershell
 cargo build --release    # AvroKeyboard.dll (text service) + AvroKeyboardHost.exe (tray host)
 tools\build-winui.ps1    # the settings app
-tools\build-msi.ps1      # AvroKeyboard-0.0.1-alpha.1.msi; fetches the LM pack if data\lm is missing
+tools\build-msi.ps1      # AvroKeyboard-0.0.1-alpha.4.msi; fetches the LM pack if data\lm is missing
 tools\build-setup.ps1    # AvroKeyboardSetup-<version>.exe: the MSI preceded by the Windows App SDK runtime installer
 tools\test-all.ps1       # unit tests: parser, settings backend, text service, settings-app core
 tools\quality-gates.ps1  # rustfmt, clippy, the tests, and checks on README claims and doc links
