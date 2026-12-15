@@ -382,10 +382,19 @@ public static class Persist
     /// Primary path: the OS-canonical cmdlet (moves persisted bit AND live
     /// session together). Fallback: read-modify-write of the single bit plus a
     /// WM_SETTINGCHANGE broadcast nudge.
-    public static bool SetPerAppInput(bool on)
+    ///
+    /// Async because the cmdlet wait is up to 15 s: a UI-thread caller must
+    /// await this instead of freezing the window. The registry fallback is a
+    /// fast read-modify-write, so it stays on the calling thread.
+    public static async Task<bool> SetPerAppInputAsync(bool on)
     {
-        if (PushPerAppViaCmdlet(on))
+        if (await Task.Run(() => PushPerAppViaCmdlet(on)))
             return true;
+        return SetPerAppInputRegistry(on);
+    }
+
+    static bool SetPerAppInputRegistry(bool on)
+    {
         using var key = Registry.CurrentUser.CreateSubKey(PerAppMaskKey);
         if (key?.GetValue(PerAppMaskValue) is not byte[] current || current.Length <= PerAppByte)
             return false;
@@ -408,8 +417,8 @@ public static class Persist
     /// Full path to Windows PowerShell under <paramref name="systemRoot"/>,
     /// or null when that file is absent (trimmed/Nano-server image, or a
     /// 32-bit process where System32 is redirected to a SysWOW64 tree that
-    /// has no WindowsPowerShell). Null is not fatal: SetPerAppInput falls
-    /// back to the registry read-modify-write path. Pure for the tests.
+    /// has no WindowsPowerShell). Null is not fatal: SetPerAppInputAsync
+    /// falls back to the registry read-modify-write path. Pure for the tests.
     internal static string? ResolvePowerShellPath(string? systemRoot, Func<string, bool> fileExists)
     {
         if (string.IsNullOrEmpty(systemRoot)) return null;
