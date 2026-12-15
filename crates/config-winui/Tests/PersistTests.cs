@@ -294,6 +294,54 @@ public class RegistryMirrorParsingTests
     }
 }
 
+/// The save seam: driven with a fake writer, never the live hive.
+public class PersistSaveTests
+{
+    [Fact]
+    public void Save_attempts_every_value_and_reports_false_when_one_write_fails()
+    {
+        var written = new List<string>();
+        bool ok = Persist.SaveOptions(new EngineOptions(), (name, _) =>
+        {
+            written.Add(name);
+            if (name == "PipeToDot") throw new UnauthorizedAccessException("denied");
+        });
+
+        Assert.False(ok);
+        // Same order and count as the real write set, and the failure did not
+        // stop the remaining values (mirror of persist.rs record_write).
+        Assert.Equal(Persist.OptionPairs(new EngineOptions()).Select(p => p.Name), written);
+        Assert.Contains("PhoneticMode", written);
+    }
+
+    [Fact]
+    public void Save_is_true_when_every_write_succeeds()
+    {
+        var written = new Dictionary<string, string>();
+        Assert.True(Persist.SaveOptions(new EngineOptions(), (n, v) => written[n] = v));
+
+        Assert.Equal("YES", written["PipeToDot"]);
+        Assert.Equal("DICT", written["PhoneticMode"]);
+        Assert.Equal("YES", written["RestoreSavedCandidate"]); // merged toggle
+        Assert.Equal(18, written.Count);
+    }
+
+    [Fact]
+    public void Clone_is_independent_of_the_source()
+    {
+        var a = new EngineOptions();
+        var b = a.Clone();
+        b.PipeToDot = !a.PipeToDot;
+        b.PhoneticMode = PhoneticMode.OnlyChar;
+        b.SaveCandidate = !a.SaveCandidate;
+
+        Assert.NotEqual(a.PipeToDot, b.PipeToDot);
+        Assert.NotEqual(a.PhoneticMode, b.PhoneticMode);
+        Assert.NotEqual(a.SaveCandidate, b.SaveCandidate);
+        Assert.Equal(PhoneticMode.Dict, a.PhoneticMode); // source untouched
+    }
+}
+
 /// The per-app cmdlet must run the System32 powershell by full path, never a
 /// "powershell.exe" resolved through the inherited CWD.
 public class PowerShellResolutionTests

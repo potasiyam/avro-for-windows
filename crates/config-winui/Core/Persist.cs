@@ -100,33 +100,63 @@ public static class Persist
     /// bump are separate; the UI calls both).
     public static bool Save(EngineOptions o)
     {
-        using var key = Registry.CurrentUser.CreateSubKey(AppKey);
-        if (key is null) return false;
-        key.SetValue("EnableJoNukta", Yes(o.EnableJoNukta), RegistryValueKind.String);
-        key.SetValue("PipeToDot", Yes(o.PipeToDot), RegistryValueKind.String);
-        key.SetValue("PhoneticAutoCorrect", Yes(o.Autocorrect), RegistryValueKind.String);
-        key.SetValue("OldStyleReph", Yes(o.OldStyleReph), RegistryValueKind.String);
-        key.SetValue("VowelFormating", Yes(o.VowelFormating), RegistryValueKind.String);
-        key.SetValue("AutomaticallyFixChandra", Yes(o.AutomaticallyFixChandra), RegistryValueKind.String);
-        key.SetValue("NumPadBangla", Yes(o.NumpadBangla), RegistryValueKind.String);
-        key.SetValue("FullOldStyleTyping", Yes(o.FullOldStyleTyping), RegistryValueKind.String);
-        key.SetValue("ShowPrevWindow", Yes(o.ShowPrevWindow), RegistryValueKind.String);
-        key.SetValue("TabBrowsing", Yes(o.TabBrowsing), RegistryValueKind.String);
-        key.SetValue("FollowCaretByDefault", Yes(o.FollowCaret), RegistryValueKind.String);
-        key.SetValue("SaveCandidate", Yes(o.SaveCandidate), RegistryValueKind.String);
-        key.SetValue("SmartRank", Yes(o.SmartRank), RegistryValueKind.String);
+        try
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(AppKey);
+            if (key is null) return false;
+            return SaveOptions(o, (name, value) => key.SetValue(name, value, RegistryValueKind.String));
+        }
+        catch
+        {
+            // A denied/locked hive must read as "not saved", never crash the
+            // caller mid-apply (AppState only commits Options on true).
+            return false;
+        }
+    }
+
+    /// Every persisted option as (registry name, REG_SZ value) in write
+    /// order. Internal: the save seam and the reset scoping share it.
+    internal static IEnumerable<(string Name, string Value)> OptionPairs(EngineOptions o)
+    {
+        yield return ("EnableJoNukta", Yes(o.EnableJoNukta));
+        yield return ("PipeToDot", Yes(o.PipeToDot));
+        yield return ("PhoneticAutoCorrect", Yes(o.Autocorrect));
+        yield return ("OldStyleReph", Yes(o.OldStyleReph));
+        yield return ("VowelFormating", Yes(o.VowelFormating));
+        yield return ("AutomaticallyFixChandra", Yes(o.AutomaticallyFixChandra));
+        yield return ("NumPadBangla", Yes(o.NumpadBangla));
+        yield return ("FullOldStyleTyping", Yes(o.FullOldStyleTyping));
+        yield return ("ShowPrevWindow", Yes(o.ShowPrevWindow));
+        yield return ("TabBrowsing", Yes(o.TabBrowsing));
+        yield return ("FollowCaretByDefault", Yes(o.FollowCaret));
+        yield return ("SaveCandidate", Yes(o.SaveCandidate));
+        yield return ("SmartRank", Yes(o.SmartRank));
         // MERGED TOGGLE: one GUI switch (bound to SaveCandidate) writes BOTH keys.
-        key.SetValue("RestoreSavedCandidate", Yes(o.SaveCandidate), RegistryValueKind.String);
-        key.SetValue("Predict", Yes(o.Predict), RegistryValueKind.String);
-        key.SetValue("FuzzyMatch", Yes(o.FuzzyMatch), RegistryValueKind.String);
-        key.SetValue("WordCompletion", Yes(o.WordCompletion), RegistryValueKind.String);
-        key.SetValue("PhoneticMode", o.PhoneticMode switch
+        yield return ("RestoreSavedCandidate", Yes(o.SaveCandidate));
+        yield return ("Predict", Yes(o.Predict));
+        yield return ("FuzzyMatch", Yes(o.FuzzyMatch));
+        yield return ("WordCompletion", Yes(o.WordCompletion));
+        yield return ("PhoneticMode", o.PhoneticMode switch
         {
             PhoneticMode.Dict => "DICT",
             PhoneticMode.Char => "CHAR",
             _ => "ONLYCHAR",
-        }, RegistryValueKind.String);
-        return true;
+        });
+    }
+
+    /// Write every option through <paramref name="write"/>; a failing write is
+    /// reported as false but the remaining values are still attempted (mirror
+    /// of persist.rs::save's record_write). Internal: the tests drive it with
+    /// a throwing writer instead of the live hive.
+    internal static bool SaveOptions(EngineOptions o, Action<string, string> write)
+    {
+        bool ok = true;
+        foreach (var (name, value) in OptionPairs(o))
+        {
+            try { write(name, value); }
+            catch { ok = false; }
+        }
+        return ok;
     }
 
     // ---- UI language / theme / locale --------------------------------------

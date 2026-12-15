@@ -25,17 +25,22 @@ public static class AppState
         OptionsChanged?.Invoke();
     }
 
-    /// Instant-apply: mutate, persist, bump the live-reload counter, notify.
+    /// Instant-apply: mutate a CLONE, persist it, and only then commit it as
+    /// the live state + bump the live-reload counter + notify. A failed save
+    /// leaves Options exactly as the registry has it (the old code mutated
+    /// first, so the UI showed values that were never written).
     /// The default outcome text comes from the catalog so a Bangla UI never
     /// shows an English toast.
     public static bool Apply(Action<EngineOptions> mutate, string? okMessage = null)
     {
-        mutate(Options);
-        if (!Persist.Save(Options))
+        var next = Options.Clone();
+        mutate(next);
+        if (!Persist.Save(next))
         {
             NotifyError?.Invoke(Strings.S("msg_setting_save_failed"));
             return false;
         }
+        Options = next;
         Reload.BumpSettingsVersion();
         OptionsChanged?.Invoke();
         NotifyOk?.Invoke(okMessage ?? Strings.S("saved_generic"));
