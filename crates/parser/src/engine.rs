@@ -24,6 +24,23 @@ use crate::phonetic_search::{
 /// the dictionary path.
 const MAX_ENGLISH_LENGTH: usize = 50;
 
+/// Hard cap on the phonetic composition buffer (`EnglishT`), in CHARS. Once
+/// the buffer holds this many characters, further keystrokes are ignored: the
+/// buffer is left untouched and the current composition is returned.
+///
+/// Rationale (issue #36): `compose()` reparses the WHOLE buffer on every
+/// keystroke (the T1/T2 converts plus the dictionary pipeline), so an
+/// unbounded buffer makes per-keystroke work grow quadratically with the
+/// composition length, and the WinUI Playground calls the shim synchronously
+/// with no debounce — a paste-like burst of characters freezes the UI. The
+/// cap bounds both the memory and the per-keystroke work.
+///
+/// This is a deliberate IMPROVEMENT OVER CLASSIC, not a parity change: classic
+/// Avro (`clsE2BCharBased.pas`) keeps an unbounded Delphi string in
+/// `EnglishT`. 256 is far above `MAX_ENGLISH_LENGTH` (50), the longest word
+/// the dictionary path accepts, so no realistic word is truncated.
+pub const MAX_COMPOSITION_CHARS: usize = 256;
+
 /// Prediction rows offered per commit — digits 1-9 select them.
 const PREDICTION_COUNT: usize = 9;
 
@@ -339,25 +356,49 @@ impl Engine {
     /// Port of `AddStr` + `ParseAndSend`: append a keystroke character to the
     /// buffer and return the new composed Bangla (the default-selected
     /// candidate). Space/Enter/Tab are handled by the TSF layer (commit + reset).
+    ///
+    /// #36: the buffer is capped at `MAX_COMPOSITION_CHARS`; a keystroke that
+    /// would exceed it is ignored and the current composition is returned.
     pub fn translate(&mut self, ch: char) -> String {
         // PipeToDot (Avro default 'YES'): `|` feeds the parser ".`", which
         // Dot()'s Cnv('.`', '.') collapses to a literal period (plain '.' gives
         // a dāri). §engine-quirks.
         if self.options.pipe_to_dot && ch == '|' {
-            self.translate_seq(".`")
-        } else {
-            self.english.push(ch);
-            self.compose()
+            return self.translate_seq(".`");
         }
+        // #36: cap check BEFORE the push, so the buffer never exceeds the cap.
+        if self.english.chars().count() >= MAX_COMPOSITION_CHARS {
+            return self.current_composition();
+        }
+        self.english.push(ch);
+        self.compose()
     }
 
     /// Feed an already key-map-substituted SEQUENCE to the engine — the
     /// mirror of classic `AddStr(Str)` for the keys whose classic route is a
     /// multi-char string: VK_DECIMAL's `` AddStr('.`') `` (audit #118, F-1).
     /// `translate('|')` under PipeToDot routes here with the same ".`".
+    ///
+    /// #36: only as many chars as fit under `MAX_COMPOSITION_CHARS` are
+    /// appended (the sequence is truncated, never the cap exceeded); at the
+    /// cap the call is a no-op returning the current composition.
     pub fn translate_seq(&mut self, s: &str) -> String {
-        self.english.push_str(s);
+        let remaining = MAX_COMPOSITION_CHARS.saturating_sub(self.english.chars().count());
+        if remaining == 0 {
+            return self.current_composition();
+        }
+        self.english.extend(s.chars().take(remaining));
         self.compose()
+    }
+
+    /// The composition currently shown for the buffer: the selected row of
+    /// the last parse. Returned for a keystroke ignored at the cap (#36) — no
+    /// reparse is needed because the buffer did not change.
+    fn current_composition(&self) -> String {
+        self.selected_index
+            .and_then(|i| self.last_candidates.get(i))
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Port of `DoBackspace`: pop one character from the buffer (if any) and
@@ -2248,5 +2289,81 @@ mod tests {
         e.attach_db(temp_db(&[("B", &["ভাই"])], &[("r", &decomposed_yoa)]));
         // "bhair" → ভাই + suffix; the suffix value must arrive NFC-normalized.
         assert_eq!(type_word(&mut e, "bhair").as_str(), format!("ভাই{B_Y}"));
+    }
+
+    // ---- #36: bounded composition buffer --------------------------------
+
+    /// #36: the composition buffer is hard-capped, so a paste-like burst
+    /// cannot grow it without bound. Every keystroke past the cap is ignored
+    /// (buffer untouched) and returns the current composition. Timing-free:
+    /// bounded per-keystroke cost is pinned by the prefix-equality assertion,
+    /// not by a clock.
+    #[test]
+    fn composition_buffer_is_capped_and_overflow_matches_the_capped_prefix() {
+        let mut e = eng();
+        let mut last = String::new();
+        for _ in 0..(MAX_COMPOSITION_CHARS * 10) {
+            last = e.translate('a');
+        }
+        assert_eq!(e.buffer().chars().count(), MAX_COMPOSITION_CHARS);
+
+        // Ignored keystrokes leave the buffer untouched and repeat the
+        // composition of the capped prefix.
+        let before = e.buffer().to_string();
+        let again = e.translate('a');
+        assert_eq!(e.buffer(), before.as_str());
+        assert_eq!(again, last);
+
+        // The overflowing run's final result equals a fresh run of exactly
+        // the cap.
+        let mut capped = eng();
+        let mut expected = String::new();
+        for _ in 0..MAX_COMPOSITION_CHARS {
+            expected = capped.translate('a');
+        }
+        assert_eq!(last, expected);
+    }
+
+    /// #36: `translate_seq` (multi-char pushes: PipeToDot `|`, numpad decimal)
+    /// appends only as many chars as fit, and is a no-op at the cap.
+    #[test]
+    fn translate_seq_caps_each_push_to_the_limit() {
+        let mut e = eng();
+        let long = "k".repeat(MAX_COMPOSITION_CHARS * 4);
+        let got = e.translate_seq(&long);
+        assert_eq!(e.buffer().chars().count(), MAX_COMPOSITION_CHARS);
+
+        let mut capped = eng();
+        let expected = capped.translate_seq(&"k".repeat(MAX_COMPOSITION_CHARS));
+        assert_eq!(got, expected);
+
+        // At the cap a further sequence is ignored entirely.
+        let before = e.buffer().to_string();
+        assert_eq!(e.translate_seq("k`"), got);
+        assert_eq!(e.buffer(), before.as_str());
+    }
+
+    /// #36: the cap never blocks Backspace — it always shrinks the buffer and
+    /// frees room for new keystrokes.
+    #[test]
+    fn backspace_still_shrinks_a_capped_buffer() {
+        let mut e = eng();
+        for _ in 0..(MAX_COMPOSITION_CHARS + 5) {
+            e.translate('a');
+        }
+        assert_eq!(e.buffer().chars().count(), MAX_COMPOSITION_CHARS);
+
+        e.backspace();
+        assert_eq!(e.buffer().chars().count(), MAX_COMPOSITION_CHARS - 1);
+
+        // Room again: one keystroke refills the buffer to the cap.
+        e.translate('a');
+        assert_eq!(e.buffer().chars().count(), MAX_COMPOSITION_CHARS);
+
+        // And backspacing the whole buffer still empties it.
+        for _ in 0..MAX_COMPOSITION_CHARS {
+            e.backspace();
+        }
+        assert!(e.buffer().is_empty());
     }
 }
