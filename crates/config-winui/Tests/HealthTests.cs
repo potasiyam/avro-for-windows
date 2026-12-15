@@ -7,6 +7,11 @@ namespace AvroKeyboardConfig.Core.Tests;
 /// registration still reads as registered (the old code reported "not
 /// registered" and offered an elevated repair), and the hive is reported so
 /// the detail text can name it.
+///
+/// Shares the "Strings language" collection with CatalogTests: both swap the
+/// process-global `Strings.SetLang`, and xunit runs classes in parallel by
+/// default (a concurrent swap made CatalogTests.Set_lang_swaps flake).
+[Collection("Strings language")]
 public class HealthRegistrationTests
 {
     [Fact]
