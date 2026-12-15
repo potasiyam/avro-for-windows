@@ -151,6 +151,24 @@ impl Session {
     }
 }
 
+/// A public property is NOT evidence: `UPGRADINGPRODUCTCODE` and `REMOVE` can
+/// be passed on the msiexec command line and survive when the installer never
+/// overwrites them, which would flip a fresh install into the "continue"
+/// branches and run `regsvr32` as SYSTEM on an attacker-chosen folder. Trust
+/// them only when the machine agrees: the carried product code is a product
+/// that actually exists here (`MsiQueryProductStateW` > 0; -1 absent,
+/// -2 unknown), and the `REMOVE` property only for a product that is installed
+/// (the OLD product's removal inside a major upgrade is such a session).
+pub fn upgrading_is_real(claimed: bool, old_product_state: i32) -> bool {
+    claimed && old_product_state > 0
+}
+
+/// `ACTION` is installer-set; the `REMOVE` property is public and only
+/// believed while the product is installed.
+pub fn remove_is_real(action: &str, remove_property: &str, installed: bool) -> bool {
+    action == "REMOVE" || (installed && !remove_property.is_empty())
+}
+
 #[cfg(windows)]
 mod ca {
     use super::Disposition;
@@ -182,6 +200,7 @@ mod ca {
             len: *mut u32,
         ) -> u32;
         fn MsiSetPropertyW(handle: MsiHandle, name: *const u16, value: *const u16) -> u32;
+        fn MsiQueryProductStateW(product: *const u16) -> i32;
         fn MsiCreateRecord(fields: u32) -> MsiHandle;
         fn MsiRecordSetStringW(record: MsiHandle, field: u32, value: *const u16) -> u32;
         fn MsiProcessMessage(handle: MsiHandle, message_type: u32, record: MsiHandle) -> u32;
@@ -254,10 +273,20 @@ mod ca {
             program_files = property(handle, "ProgramFilesFolder");
         }
         let action = property(handle, "ACTION");
+        let installed = !property(handle, "Installed").is_empty();
+        let upgrade_code = property(handle, "UPGRADINGPRODUCTCODE");
+        // Command-line-settable properties are not evidence of an upgrade or
+        // an uninstall: ask the machine about the product code they carry.
+        let old_state = if upgrade_code.is_empty() {
+            0
+        } else {
+            let code = wide(&upgrade_code);
+            unsafe { MsiQueryProductStateW(code.as_ptr()) }
+        };
         let session = super::Session {
-            remove: action == "REMOVE" || !property(handle, "REMOVE").is_empty(),
-            upgrading: !property(handle, "UPGRADINGPRODUCTCODE").is_empty(),
-            installed: !property(handle, "Installed").is_empty(),
+            remove: super::remove_is_real(&action, &property(handle, "REMOVE"), installed),
+            upgrading: super::upgrading_is_real(!upgrade_code.is_empty(), old_state),
+            installed,
             action,
         };
         let outcome = if install_dir.is_empty() || program_files.is_empty() {
@@ -408,6 +437,39 @@ mod tests {
             ..Session::default()
         };
         assert_eq!(upgrade.disposition(), Disposition::ContinueExisting);
+    }
+
+    #[test]
+    fn a_spoofed_upgrade_property_is_not_trusted() {
+        // msiexec /i avro.msi INSTALLFOLDER=C:\Users\me\evil UPGRADINGPRODUCTCODE={x}
+        // on a fresh install: the property is public, so only the machine's
+        // product state makes it evidence. MsiQueryProductStateW returns
+        // -1 (absent), -2 (unknown) or 0 for a code that is not here.
+        for state in [-2, -1, 0] {
+            assert!(!super::upgrading_is_real(true, state));
+        }
+        // A real related product: INSTALLSTATE_DEFAULT (5) or a non-default
+        // presence (advertised/broken/local/source = 1..=4).
+        for state in [1, 2, 3, 4, 5] {
+            assert!(super::upgrading_is_real(true, state));
+        }
+        assert!(
+            !super::upgrading_is_real(false, 5),
+            "state alone is not a claim"
+        );
+    }
+
+    #[test]
+    fn a_spoofed_remove_property_is_ignored_on_a_fresh_install() {
+        // ACTION is installer-set and always believed.
+        assert!(super::remove_is_real("REMOVE", "", false));
+        // The REMOVE property is public: on a fresh install it is a spoof.
+        assert!(!super::remove_is_real("INSTALL", "ALL", false));
+        // The OLD product's removal inside a major upgrade HAS its product
+        // installed, so there the property is honoured even if ACTION is not
+        // REMOVE in the nested session.
+        assert!(super::remove_is_real("INSTALL", "ALL", true));
+        assert!(!super::remove_is_real("INSTALL", "", true));
     }
 
     #[test]
