@@ -276,3 +276,39 @@ public class RegistryMirrorParsingTests
         Assert.True(Persist.ParsePerAppInput(new byte[] { 9, 9, 9, 9, 0x81 })); // bit set among others
     }
 }
+
+/// The per-app cmdlet must run the System32 powershell by full path, never a
+/// "powershell.exe" resolved through the inherited CWD.
+public class PowerShellResolutionTests
+{
+    [Fact]
+    public void Resolves_the_system32_powershell_when_present()
+    {
+        string root = @"C:\Windows";
+        string expected = @"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
+
+        Assert.Equal(expected,
+            Persist.ResolvePowerShellPath(root, p => p.Equals(expected, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    [Fact]
+    public void Missing_file_or_root_resolves_to_null_for_the_registry_fallback()
+    {
+        Assert.Null(Persist.ResolvePowerShellPath(@"C:\Windows", _ => false));
+        Assert.Null(Persist.ResolvePowerShellPath(null, _ => true));
+        Assert.Null(Persist.ResolvePowerShellPath("", _ => true));
+    }
+
+    [Fact]
+    public void System_powershell_exists_on_this_machine()
+    {
+        string root = Environment.GetEnvironmentVariable("SystemRoot")
+            ?? Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        string? path = Persist.ResolvePowerShellPath(root, File.Exists);
+
+        Assert.NotNull(path);
+        Assert.EndsWith(Persist.PowerShellRelativePath, path, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(Path.GetFullPath(path!), path);
+        Assert.True(Path.IsPathFullyQualified(path!));
+    }
+}

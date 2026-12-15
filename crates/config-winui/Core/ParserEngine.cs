@@ -167,19 +167,53 @@ public static class ParserEngine
         return false;
     }
 
-    static IEnumerable<string> CandidatePaths()
+    static IEnumerable<string> CandidatePaths() =>
+        CandidatePaths(AppContext.BaseDirectory, File.Exists);
+
+    /// Candidate shim paths for <paramref name="startDir"/>, in load order.
+    /// The app's own directory is the only unconditional source: an installed
+    /// app must never load a DLL planted in an ancestor (C:\Users\&lt;user&gt;
+    /// is a writable ancestor of many install dirs). Ancestor probing is a
+    /// developer-only affordance, gated on a Cargo.toml repo marker and
+    /// bounded by the repo root — it never looks above it. Pure for the test
+    /// suite: file existence is injected.
+    internal static IEnumerable<string> CandidatePaths(string startDir, Func<string, bool> fileExists)
     {
-        string appDir = AppContext.BaseDirectory;
+        string appDir = Path.GetFullPath(startDir);
         yield return Path.Combine(appDir, "parser_capi.dll");
-        var dir = new DirectoryInfo(appDir);
-        for (int i = 0; i < 10 && dir is not null; i++, dir = dir.Parent)
+
+        string? repoRoot = FindRepoRoot(appDir, fileExists);
+        if (repoRoot is null) yield break; // installed layout: app dir only
+
+        for (var dir = new DirectoryInfo(appDir); dir is not null; dir = dir.Parent)
         {
-            string local = Path.Combine(dir.FullName, "parser_capi.dll");
-            if (File.Exists(local)) yield return local;
+            if (!PathsEqual(dir.FullName, appDir))
+            {
+                string local = Path.Combine(dir.FullName, "parser_capi.dll");
+                if (fileExists(local)) yield return local;
+            }
             string target = Path.Combine(dir.FullName, "target", "debug", "parser_capi.dll");
-            if (File.Exists(target)) yield return target;
+            if (fileExists(target)) yield return target;
+            if (PathsEqual(dir.FullName, repoRoot)) yield break;
         }
     }
+
+    /// Nearest ancestor of <paramref name="startDir"/> (inclusive) carrying a
+    /// Cargo.toml, or null outside a cargo checkout.
+    static string? FindRepoRoot(string startDir, Func<string, bool> fileExists)
+    {
+        var dir = new DirectoryInfo(startDir);
+        for (int i = 0; i < 32 && dir is not null; i++, dir = dir.Parent)
+            if (fileExists(Path.Combine(dir.FullName, "Cargo.toml")))
+                return dir.FullName;
+        return null;
+    }
+
+    static bool PathsEqual(string a, string b) =>
+        string.Equals(
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(a)),
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(b)),
+            StringComparison.OrdinalIgnoreCase);
 
     /// This repo's data/ payload folder is absent — the payloads live in the
     /// sibling avro-for-windows repo — so hand the shim exact paths when
