@@ -144,11 +144,8 @@ $allowedMd = @(
   'crates/installer/AGENTS.md',
   'tools/AGENTS.md',
   'crates/config-winui/THIRD-PARTY-NOTICES.md',
-  # Public-facing policy docs tied to this repo: SignPath Foundation requires
-  # a published code signing policy, and the application packet records the
-  # OSS signing program we applied to (see PROJECT-STATUS).
-  'CODE_SIGNING_POLICY.md',
-  'SIGNPATH-APPLICATION.md'
+  # Public-facing policy doc: how releases are signed (see PROJECT-STATUS).
+  'CODE_SIGNING_POLICY.md'
 )
 $allMdRel = @($allMd | ForEach-Object { $_.FullName.Substring($repo.Length + 1) -replace '\\', '/' })
 if (Test-Path -LiteralPath (Join-Path $repo 'docs')) {

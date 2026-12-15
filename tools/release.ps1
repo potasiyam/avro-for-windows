@@ -34,8 +34,8 @@ $msiName = "AvroKeyboard-$Version.msi"
 
 if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { Write-Error 'gh CLI not found on PATH'; exit 1 }
 
-# Release provenance: warn if the tree does not match a clean commit (SignPath
-# later verifies that released binaries were built from the published source).
+# Release provenance: warn if the tree does not match a clean commit (released
+# binaries should be reproducible from the published source).
 $dirty = & git -C $repoRoot status --porcelain
 if ($dirty) {
   Write-Warning 'working tree is dirty - artifacts will not match a clean commit:'
