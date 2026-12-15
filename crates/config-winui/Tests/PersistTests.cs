@@ -377,3 +377,33 @@ public class PowerShellResolutionTests
         Assert.True(Path.IsPathFullyQualified(path!));
     }
 }
+
+/// Reset scoping: settings-owned values are deleted, the host-published mirror
+/// survives. Driven with a fake value-name list, never the live hive.
+public class PersistResetScopingTests
+{
+    [Fact]
+    public void Reset_deletes_settings_values_but_keeps_the_host_published_mirror()
+    {
+        string[] present =
+        {
+            "EnableJoNukta", "UiLang", "SettingsVersion",
+            "BadgeHwnd", "HostVersion", "ModeOpen",
+        };
+
+        var toReset = Persist.ValuesToReset(present);
+
+        Assert.Contains("EnableJoNukta", toReset);
+        Assert.Contains("UiLang", toReset);
+        Assert.Contains("SettingsVersion", toReset);
+        Assert.DoesNotContain("BadgeHwnd", toReset);
+        Assert.DoesNotContain("HostVersion", toReset);
+        Assert.DoesNotContain("ModeOpen", toReset);
+    }
+
+    [Fact]
+    public void Reset_scoping_matches_host_values_case_insensitively()
+    {
+        Assert.Empty(Persist.ValuesToReset(new[] { "modeopen", "BADGEHWND", "hostversion" }));
+    }
+}

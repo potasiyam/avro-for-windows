@@ -309,23 +309,47 @@ public static class Persist
 
     // ---- reset --------------------------------------------------------------
 
-    /// Armed Reset: delete the subtree, rewrite defaults, keep SettingsVersion
-    /// monotonic (the tree delete wipes it — restore prev+1; the caller's later
-    /// bump then writes prev+2).
+    /// Values the running host and TIP publish into the settings hive. A
+    /// reset keeps them: the host re-publishes BadgeHwnd/HostVersion only on
+    /// its next settings event (host main.rs load_combo) and the DLL writes
+    /// ModeOpen per mode switch, so deleting them leaves the tray badge, the
+    /// About host row and the input-mode mirror dead until then.
+    internal static readonly string[] HostPublishedValues = { "BadgeHwnd", "HostVersion", "ModeOpen" };
+
+    /// The value names a reset deletes: everything present except the
+    /// host-published mirror. Internal: pure, unit-tested against a fake list.
+    internal static List<string> ValuesToReset(IEnumerable<string> present) =>
+        present.Where(n => !HostPublishedValues.Contains(n, StringComparer.OrdinalIgnoreCase)).ToList();
+
+    /// Armed Reset: delete the settings-owned values (the host-published
+    /// mirror stays), rewrite defaults, keep SettingsVersion monotonic (the
+    /// delete wipes it - restore prev+1; the caller's later bump then writes
+    /// prev+2).
     public static bool ResetAll()
     {
         uint prevVersion = Reload.SettingsVersion();
-        using (var parent = Registry.CurrentUser.CreateSubKey(@"Software\OmicronLab"))
+        try
         {
-            if (parent is null) return false;
-            if (parent.OpenSubKey("AvroKeyboard") is not null)
-                parent.DeleteSubKeyTree("AvroKeyboard", throwOnMissingSubKey: false);
+            using (var key = Registry.CurrentUser.CreateSubKey(AppKey))
+            {
+                if (key is null) return false;
+                foreach (var name in ValuesToReset(key.GetValueNames()))
+                    key.DeleteValue(name, throwOnMissingValue: false);
+                // No host data lives in subkeys today; a legacy subtree from
+                // classic Avro is still reset.
+                foreach (var sub in key.GetSubKeyNames())
+                    key.DeleteSubKeyTree(sub, throwOnMissingSubKey: false);
+            }
+            if (!Save(new EngineOptions())) return false;
+            using var defaults = Registry.CurrentUser.CreateSubKey(AppKey);
+            if (defaults is null) return false;
+            defaults.SetValue(Reload.SettingsVersionValue, unchecked(prevVersion + 1), RegistryValueKind.DWord);
+            return true;
         }
-        if (!Save(new EngineOptions())) return false;
-        using var key = Registry.CurrentUser.CreateSubKey(AppKey);
-        if (key is null) return false;
-        key.SetValue(Reload.SettingsVersionValue, unchecked(prevVersion + 1), RegistryValueKind.DWord);
-        return true;
+        catch
+        {
+            return false; // same failure contract as before, without the crash
+        }
     }
 
     // ---- Start with Windows (HKCU Run) --------------------------------------
