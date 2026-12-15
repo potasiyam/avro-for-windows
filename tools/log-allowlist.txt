@@ -62,6 +62,8 @@ DoEditSession Cancel (empty)
 DoEditSession Commit
 DoEditSession PredictSelect({idx})
 edit session from a stale activation dropped (epoch {} != {})
+elevated host: skipping per-user candidate options
+elevated host: skipping per-user candidate options save
 EN
 EndComposition (cancel) failed: {e}
 EndComposition failed: {e}
