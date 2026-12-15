@@ -361,10 +361,13 @@
     <Custom Action="VerifyTsfDll" After="RegisterTsfDll" Condition="NOT Installed"/>
     <Custom Action="VerifyTsfDllLegacy" After="VerifyTsfDll" Condition="NOT Installed"/>
     <Custom Action="EnableTIP" After="VerifyTsfDllLegacy" Condition="NOT Installed"/>
-      <Custom Action="DisableTIP" Before="UnregisterTsfDll" Condition="REMOVE AND NOT UPGRADINGPRODUCTCODE"/>
+      <Custom Action="DisableTIP" Before="UnregisterTsfDll" Condition="REMOVE AND NOT UPGRADINGPRODUCTCODE AND NOT AVRO_INSTALLDIR_UNSAFE"/>
       <!-- AVRO_INSTALLDIR_UNSAFE is set by VerifyInstallDir when an uninstall
            runs from a folder that fails the path check: regsvr32 /u loads the
-           DLL as SYSTEM, so it is skipped while the files are still removed. -->
+           DLL as SYSTEM, so it is skipped while the files are still removed.
+           DisableTIP runs AvroKeyboardHost.exe OUT OF that folder and is
+           skipped for the same reason - the TIP registration is then left
+           behind (see the CA's warning). -->
       <Custom Action="UnregisterTsfDll" Before="RemoveFiles" Condition="REMOVE AND NOT AVRO_INSTALLDIR_UNSAFE"/>
       <Custom Action="override $(var.CloseAppsCA)" Before="DisableTIP"/>
       <RegisterFonts Sequence="5300"/>
