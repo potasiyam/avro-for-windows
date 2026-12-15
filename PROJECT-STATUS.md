@@ -133,11 +133,11 @@ rules for working on the code are in [AGENTS.md](AGENTS.md).
   verifies it and installs it silently. A clean Windows Sandbox machine
   confirmed the full setup path: install, settings window, tray, uninstall.
 - **Code signing: not yet.** The binaries are unsigned, so SmartScreen warns
-  on first download. The SignPath Foundation OSS application was declined in
-  December 2026 for lack of public visibility (reapply once the project has
-  more adoption); the paid alternatives are a Certum OSS certificate (~EUR 49)
-  or Azure Artifact Signing (individuals: US/Canada only). The policy that
-  will govern signed releases is CODE_SIGNING_POLICY.md.
+  on first download. SignPath is a dead end: the Foundation OSS application was
+  declined in December 2026 (lack of public visibility) and the project is not
+  re-applying. Remaining paid options: a Certum OSS certificate (~EUR 49) or
+  Azure Artifact Signing (individuals: US/Canada only). The policy that will
+  govern signed releases is CODE_SIGNING_POLICY.md.
 - **Release workflow** (`release.yml`), triggered by a `v*` tag. It runs the
   tests, builds the MSI for x64 and ARM64, and on the x64 runner performs a
   silent install and uninstall, asserting the registration, installed files,
