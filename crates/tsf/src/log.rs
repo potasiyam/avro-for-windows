@@ -13,12 +13,19 @@
 //!   log-gate (`tools/log-gate.ps1` + `tools/log-allowlist.txt`) to counts,
 //!   HRESULT codes, paths, flags and µs timings — never typed text.
 
-use std::fs::OpenOptions;
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Truncate-on-open ceiling (~1 MB): the log holds recent diagnostics only.
 pub(crate) const MAX_LOG_BYTES: u64 = 1_000_000;
+
+/// `FILE_FLAG_OPEN_REPARSE_POINT`: when the path IS a link, open the link
+/// itself instead of following it, so the handle we inspect (and would write
+/// through) can never be a redirected target.
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+/// `FILE_ATTRIBUTE_REPARSE_POINT` as returned by `MetadataExt::file_attributes`.
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
@@ -53,22 +60,95 @@ pub fn log(args: std::fmt::Arguments<'_>) {
     }
 }
 
+/// Refuse a log target that is not a plain, singly-linked regular file.
+/// `%TEMP%` is writable by the same user at a LOWER integrity level than an
+/// elevated host, so a pre-planted link at the log path would otherwise
+/// redirect a high-integrity append (finding E2, #36).
+fn refuse(why: &str) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        format!("avro log: refusing {why}"),
+    )
+}
+
+/// Path-shape refusal (usable on `symlink_metadata` before any open): a
+/// reparse point (symlink/junction) or anything that is not a regular file.
+fn refuse_not_plain(meta: &Metadata) -> std::io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(refuse("reparse-point log path"));
+    }
+    if !meta.is_file() {
+        return Err(refuse("non-regular log file"));
+    }
+    Ok(())
+}
+
+/// `nNumberOfLinks` of the file behind an open handle. The std
+/// `MetadataExt::number_of_links` API is still unstable (`windows_by_handle`,
+/// issue #63010) on the pinned toolchain, so query the handle directly.
+fn number_of_links(file: &File) -> std::io::Result<u32> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is owned by `file` and outlives the call; `info` is
+    // a local the API only writes.
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }
+        .map_err(|e| std::io::Error::from_raw_os_error(e.code().0))?;
+    Ok(info.nNumberOfLinks)
+}
+
+/// Full refusal check against an OPEN handle (the authoritative one, with no
+/// time-of-check/time-of-use gap).
+fn refuse_linked_handle(file: &File) -> std::io::Result<()> {
+    refuse_not_plain(&file.metadata()?)?;
+    if number_of_links(file)? != 1 {
+        return Err(refuse("multiply-linked log file"));
+    }
+    Ok(())
+}
+
 /// Open the log for append, truncating first when the file exceeds
 /// [`MAX_LOG_BYTES`] (shared by the tsf and host/config sinks; the policy is
 /// truncate-on-open, not rotation — each process keeps the newest window).
-pub(crate) fn open_capped(path: &str) -> std::io::Result<std::fs::File> {
-    let opts = OpenOptions::new().create(true).append(true).open(path);
+///
+/// Link hardening (E2, #36): the path is opened with
+/// `FILE_FLAG_OPEN_REPARSE_POINT`, so the handle always refers to the path
+/// object itself, never a link target, and the refusal check runs on THAT
+/// handle's metadata. There is no time-of-check/time-of-use gap: a link
+/// planted between any pre-check and the open is still what the handle
+/// points at, and it is refused before a single byte is written.
+pub(crate) fn open_capped(path: &str) -> std::io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    // Advisory early refusal (clear error, no handle churn); the OPEN
+    // handle's metadata below is the authoritative check.
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        refuse_not_plain(&meta)?;
+    }
+    let opts = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path);
     let f = opts?;
+    refuse_linked_handle(&f)?;
     if f.metadata().map(|m| m.len()).unwrap_or(0) > MAX_LOG_BYTES {
-        // Reopen truncating; on failure fall back to the append handle so a
-        // full disk / lock fight degrades to an oversized log, never an error.
+        // Reopen with WRITE access, verify the handle, and only THEN
+        // truncate: truncating at open time would let a swapped-in link
+        // destroy its target before the check could refuse it.
         if let Ok(t) = OpenOptions::new()
             .create(true)
-            .truncate(true)
             .write(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)
         {
-            return Ok(t);
+            if refuse_linked_handle(&t).is_ok() && t.set_len(0).is_ok() {
+                return Ok(t);
+            }
         }
     }
     Ok(f)
@@ -104,6 +184,102 @@ mod tests {
             "small log must survive untouched"
         );
         drop(f);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Unique throwaway directory (no tempfile dev-dependency).
+    fn temp_log_dir(tag: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|t| t.as_nanos())
+            .unwrap_or(0);
+        let d = std::env::temp_dir().join(format!("avro_log_{tag}_{}_{nanos}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn normal_file_appends() {
+        let dir = temp_log_dir("append");
+        let path = dir.join("avro_debug.log");
+        std::fs::write(&path, b"one\n").unwrap();
+        let mut f = open_capped(path.to_str().unwrap()).unwrap();
+        f.write_all(b"two\n").unwrap();
+        drop(f);
+        assert_eq!(std::fs::read(&path).unwrap(), b"one\ntwo\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hardlinked_log_path_is_refused() {
+        let dir = temp_log_dir("hardlink");
+        let target = dir.join("target.log");
+        let link = dir.join("avro_debug.log");
+        std::fs::write(&target, b"keep").unwrap();
+        std::fs::hard_link(&target, &link).unwrap();
+        assert!(
+            open_capped(link.to_str().unwrap()).is_err(),
+            "a hardlinked (nNumberOfLinks != 1) log path must be refused"
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn symlinked_log_path_is_refused_and_not_written_through() {
+        use std::os::windows::fs::symlink_file;
+        let dir = temp_log_dir("symlink");
+        let target = dir.join("target.log");
+        let link = dir.join("avro_debug.log");
+        std::fs::write(&target, b"keep").unwrap();
+        if let Err(e) = symlink_file(&target, &link) {
+            // Needs Developer Mode or admin; the junction test covers the
+            // reparse-point branch on stock machines.
+            eprintln!("skip: cannot create file symlink ({e})");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        assert!(
+            open_capped(link.to_str().unwrap()).is_err(),
+            "a symlinked log path must be refused"
+        );
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"keep",
+            "nothing may be written through the link"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn junctioned_log_path_is_refused() {
+        let dir = temp_log_dir("junction");
+        let target = dir.join("target_dir");
+        std::fs::create_dir_all(&target).unwrap();
+        let link = dir.join("avro_debug.log");
+        // mklink /J needs no elevation (unlike symlinks).
+        let created = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !created {
+            eprintln!("skip: mklink /J unavailable");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        assert!(
+            open_capped(link.to_str().unwrap()).is_err(),
+            "a junctioned log path must be refused"
+        );
+        assert_eq!(
+            std::fs::read_dir(&target).unwrap().count(),
+            0,
+            "nothing may be written through the junction"
+        );
+        let _ = std::fs::remove_dir(&link);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
