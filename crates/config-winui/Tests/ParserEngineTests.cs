@@ -76,4 +76,64 @@ public class ParserEngineTests
         Assert.False(ParserEngine.TryLoadFrom(new[] { missing }));
         Assert.Contains(dir, ParserEngine.LastError);
     }
+
+    /// Ancestor probing is developer-only: with no Cargo.toml above it, an
+    /// installed app must load only from its own directory even when a DLL is
+    /// planted in an ancestor (C:\Users\<user> is writable).
+    [Fact]
+    public void Installed_layout_loads_only_from_the_app_directory()
+    {
+        string app = @"C:\Program Files\Avro Keyboard\config";
+        var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            Path.Combine(app, "parser_capi.dll"),
+            @"C:\Users\user\parser_capi.dll",
+            @"C:\Users\user\target\debug\parser_capi.dll",
+        };
+
+        var paths = ParserEngine.CandidatePaths(app, existing.Contains).ToList();
+
+        Assert.Equal(new[] { Path.Combine(app, "parser_capi.dll") }, paths);
+    }
+
+    [Fact]
+    public void Dev_layout_finds_target_debug_but_never_probes_above_the_repo_root()
+    {
+        string app = @"C:\src\avro\crates\config-winui\bin\x64\Debug\net10.0-windows";
+        string repo = @"C:\src\avro";
+        var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            Path.Combine(repo, "Cargo.toml"),
+            Path.Combine(repo, "target", "debug", "parser_capi.dll"),
+            // Planted above the repo root: must never be considered.
+            @"C:\src\parser_capi.dll",
+            @"C:\src\target\debug\parser_capi.dll",
+        };
+
+        var paths = ParserEngine.CandidatePaths(app, existing.Contains).ToList();
+
+        Assert.Contains(Path.Combine(repo, "target", "debug", "parser_capi.dll"), paths);
+        Assert.DoesNotContain(@"C:\src\parser_capi.dll", paths);
+        Assert.DoesNotContain(@"C:\src\target\debug\parser_capi.dll", paths);
+        // App dir first, and no duplicate entries.
+        Assert.Equal(Path.Combine(app, "parser_capi.dll"), paths[0]);
+        Assert.Equal(paths.Count, paths.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+    }
+
+    [Fact]
+    public void Repo_marker_at_the_app_directory_bounds_probing_to_it()
+    {
+        string app = @"C:\work\avro\bin\Debug";
+        var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            Path.Combine(app, "Cargo.toml"),
+            Path.Combine(app, "target", "debug", "parser_capi.dll"),
+            @"C:\work\parser_capi.dll",
+        };
+
+        var paths = ParserEngine.CandidatePaths(app, existing.Contains).ToList();
+
+        Assert.Contains(Path.Combine(app, "target", "debug", "parser_capi.dll"), paths);
+        Assert.DoesNotContain(@"C:\work\parser_capi.dll", paths);
+    }
 }

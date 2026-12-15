@@ -360,15 +360,38 @@ public static class Persist
         return true;
     }
 
+    /// Path tail of Windows PowerShell under %SystemRoot% — a bare
+    /// "powershell.exe" would be resolved through the inherited CWD.
+    internal const string PowerShellRelativePath =
+        @"System32\WindowsPowerShell\v1.0\powershell.exe";
+
+    /// Full path to Windows PowerShell under <paramref name="systemRoot"/>,
+    /// or null when that file is absent (trimmed/Nano-server image, or a
+    /// 32-bit process where System32 is redirected to a SysWOW64 tree that
+    /// has no WindowsPowerShell). Null is not fatal: SetPerAppInput falls
+    /// back to the registry read-modify-write path. Pure for the tests.
+    internal static string? ResolvePowerShellPath(string? systemRoot, Func<string, bool> fileExists)
+    {
+        if (string.IsNullOrEmpty(systemRoot)) return null;
+        string path = Path.Combine(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+        return fileExists(path) ? path : null;
+    }
+
     static bool PushPerAppViaCmdlet(bool on)
     {
         try
         {
-            var psi = new ProcessStartInfo("powershell.exe",
+            string? systemRoot = Environment.GetEnvironmentVariable("SystemRoot");
+            if (string.IsNullOrEmpty(systemRoot))
+                systemRoot = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            string? powershell = ResolvePowerShellPath(systemRoot, File.Exists);
+            if (powershell is null) return false;
+            var psi = new ProcessStartInfo(powershell,
                 $"-NoProfile -NonInteractive -WindowStyle Hidden -Command \"Set-WinLanguageBarOption -UseLegacySwitchMode{(on ? "" : ":$false")}\"")
             {
                 CreateNoWindow = true,
                 UseShellExecute = false,
+                WorkingDirectory = Path.GetDirectoryName(powershell)!,
             };
             using var p = Process.Start(psi);
             return p is not null && p.WaitForExit(15000) && p.ExitCode == 0;
