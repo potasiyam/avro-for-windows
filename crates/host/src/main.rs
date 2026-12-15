@@ -473,11 +473,13 @@ fn download_verify_launch(
 const TRUST_E_NOSIGNATURE: i32 = 0x800B_0100u32 as i32;
 
 /// Ask WinVerifyTrust about the embedded Authenticode signature of the
-/// ALREADY-OPEN installer handle (`WINTRUST_FILE_INFO.hFile`), never a fresh
-/// path lookup: this is the same handle whose bytes were hashed and whose
-/// share mode (`FILE_SHARE_READ`) keeps the file from being swapped before the
-/// launch. The API requires a non-NULL path field, but it is the handle that
-/// anchors the check to the verified bytes.
+/// ALREADY-OPEN installer handle (`WINTRUST_FILE_INFO.hFile`). The API
+/// requires a non-NULL path field and does not document hFile as taking
+/// precedence over it, so the real swap protection is the handle's SHARE
+/// MODE (`FILE_SHARE_READ`): it denies writers, renames and deletes for as
+/// long as the handle is open, which is the same handle whose bytes were
+/// hashed. Do not widen the share mode and still expect hFile to protect the
+/// check.
 ///
 /// Policy is NOT decided here: `Unsigned` is returned as its own state so
 /// [`update::signature_allows_install`] stays the single place where the
@@ -550,11 +552,11 @@ fn hash_and_launch(
     launch: impl FnOnce() -> Result<(), usize>,
 ) -> Result<(), usize> {
     let actual = update::sha256_hex_of(&mut *file).map_err(|_| INSTALL_FAILED_HASH)?;
-    // Signature AFTER the hash (the hash read moves the file pointer) but
-    // still before any launch, on the same held handle.
-    let state = signature(file);
-    probe(&format!("host update: installer signature {state:?}"));
     match update::verify_and_launch(expected, &actual, || {
+        // Hash matched: only now pay for the trust check (the slow path), on
+        // the same held handle and still before any launch.
+        let state = signature(file);
+        probe(&format!("host update: installer signature {state:?}"));
         if !update::signature_allows_install(state) {
             return Err(INSTALL_FAILED_SIGNATURE);
         }

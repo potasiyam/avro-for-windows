@@ -235,7 +235,11 @@ pub enum SignatureState {
 
 /// The single policy point for signature state -> install allowed. Flip the
 /// `Unsigned` arm to `false` when the product starts shipping signed
-/// installers; nothing else needs to change.
+/// installers - and add a signer pin (subject or thumbprint, e.g. via
+/// `WINTRUST_FILE_INFO.pgKnownSubject` or a `WinVerifyTrust` policy action)
+/// in the same change: `Valid` today only means "signed by ANYONE whose
+/// chain is trusted", so a signed-only policy without the pin would accept
+/// any cheap certificate.
 pub fn signature_allows_install(state: SignatureState) -> bool {
     match state {
         SignatureState::Valid => true,
