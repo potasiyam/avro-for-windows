@@ -89,6 +89,7 @@ host touch keyboard: toggled
 host update: check failed (failures={failures})
 host update: install failed (code={code})
 host update: installer exited with {other}
+host update: installer signature {state:?}
 host update: installer succeeded — exiting host
 host update: message filter setup failed
 host update: newer release {}
