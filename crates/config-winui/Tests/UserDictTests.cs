@@ -100,6 +100,90 @@ public class UserDictTests
         }
     }
 
+    [Theory]
+    [InlineData("  ami আমি", "ami", "আমি")]
+    [InlineData("\tami আমি\t", "ami", "আমি")]
+    [InlineData("ami আমি   ", "ami", "আমি")]
+    [InlineData("ami  আমি", "ami", " আমি")] // only the FIRST space splits
+    public void Trims_the_line_like_the_rust_parser(string line, string key, string value)
+    {
+        // user_dict.rs::parse trims the raw line before split_once(' '), so a
+        // leading-space key or a trailing-space value never survives.
+        var dict = new UserDict();
+        dict.ImportText(line + "\n");
+        Assert.Equal(1, dict.Count);
+        Assert.Equal((key, value), (dict.Entries[0].Key, dict.Entries[0].Value));
+    }
+
+    [Theory]
+    [InlineData("ami ")] // trimmed to a keyless line
+    [InlineData("   / comment")]
+    [InlineData("\t")]
+    public void Trimmed_blank_comment_and_keyless_lines_are_skipped(string line)
+    {
+        var dict = new UserDict();
+        dict.ImportText(line + "\n");
+        Assert.Equal(0, dict.Count);
+    }
+
+    [Fact]
+    public void Save_reports_a_locked_file_instead_of_throwing_and_keeps_the_old_content()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"avro_cs_tests_{Guid.NewGuid():N}.dict");
+        try
+        {
+            File.WriteAllText(path, "old পুরনো\n");
+            var dict = new UserDict();
+            dict.Upsert("new", "নতুন");
+            using (var hold = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                Assert.False(dict.Save(path)); // no throw, honest false
+            }
+            Assert.Equal("old পুরনো\n", File.ReadAllText(path)); // untouched
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void Save_leaves_no_temp_file_behind()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"avro_cs_tests_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string path = Path.Combine(dir, "user.dict");
+            var dict = new UserDict();
+            dict.Upsert("ami", "আমি");
+            Assert.True(dict.Save(path));
+            Assert.Equal("user.dict", Path.GetFileName(Assert.Single(Directory.GetFiles(dir))));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Load_of_a_locked_file_returns_empty_without_throwing()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"avro_cs_tests_{Guid.NewGuid():N}.dict");
+        try
+        {
+            File.WriteAllText(path, "ami আমি\n");
+            using var hold = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            Assert.Equal(0, UserDict.Load(path).Count); // Rust parity: unreadable = empty
+            Assert.False(UserDict.TryLoad(out var probed, path)); // the probe can say so
+            Assert.Equal(0, probed.Count);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     [Fact]
     public void Load_missing_file_returns_empty_dict()
     {
