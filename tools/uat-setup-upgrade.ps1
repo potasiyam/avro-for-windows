@@ -72,11 +72,12 @@ function Stop-Usage {
 
 # ---- pure helpers (also exercised by -SelfTest) ----
 
-# X.Y.Z[.W][-label.N]; the label order follows SemVer (alpha < beta < rc <
-# stable), which is the order Burn's own version parser compares.
+# X.Y.Z[.W][-label.N|label-N]; the label order follows SemVer (alpha < beta
+# < rc < stable), which is the order Burn's own version parser compares. Both
+# separators are accepted because tag-derived build defines have used hyphens.
 function ConvertTo-TaggedVersion {
   param([string]$Text)
-  if ($Text -notmatch '^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?(?:-(alpha|beta|rc)\.(\d+))?$') {
+  if ($Text -notmatch '^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?(?:-(alpha|beta|rc)[.-](\d+))?$') {
     throw ('cannot parse version ''' + $Text + ''' (expected X.Y.Z[-label.N])')
   }
   $fourth = if ($Matches[4]) { [int]$Matches[4] } else { 0 }
@@ -211,10 +212,12 @@ function Invoke-SelfTest {
   $clean = @((New-TestEntry '0.0.1'), (New-TestEntry '0.0.1' -Msi))
   $ok = (Assert-Fixture 'clean prerelease -> stable' @(Get-ArpProblems -Entries $clean -ExpectTotal 2 -ExpectBundleVersion '0.0.1' -ForbidVersion '0.0.1-alpha.7') $false) -and $ok
 
-  $pre = @((New-TestEntry '0.0.1-alpha.8'), (New-TestEntry '0.0.1-alpha.8' -Msi))
+  $pre = @((New-TestEntry '0.0.1-alpha.8'), (New-TestEntry '0.0.1' -Msi))
   $ok = (Assert-Fixture 'clean prerelease -> prerelease' @(Get-ArpProblems -Entries $pre -ExpectTotal 2 -ExpectBundleVersion '0.0.1-alpha.8' -ForbidVersion '0.0.1-alpha.7') $false) -and $ok
 
-  $noop = @((New-TestEntry '0.0.1-alpha.7'), (New-TestEntry '0.0.1-alpha.7' -Msi))
+  # The MSI ARP DisplayVersion is the base X.Y.Z (its ProductVersion drops the
+  # label); only the bundle entry carries the full prerelease version.
+  $noop = @((New-TestEntry '0.0.1-alpha.7'), (New-TestEntry '0.0.1' -Msi))
   $ok = (Assert-Fixture 'Burn no-op (old version still installed)' @(Get-ArpProblems -Entries $noop -ExpectTotal 2 -ExpectBundleVersion '0.0.1' -ForbidVersion '0.0.1-alpha.7') $true) -and $ok
 
   $orphan = @((New-TestEntry '0.0.1'))
@@ -223,8 +226,8 @@ function Invoke-SelfTest {
   $double = @((New-TestEntry '0.0.1'), (New-TestEntry '0.0.1-alpha.7'), (New-TestEntry '0.0.1' -Msi))
   $ok = (Assert-Fixture 'two bundles after a failed replace' @(Get-ArpProblems -Entries $double -ExpectTotal 2 -ExpectBundleVersion '0.0.1') $true) -and $ok
 
-  $leftover = @((New-TestEntry '0.0.1'), (New-TestEntry '0.0.1-alpha.7' -Msi))
-  $ok = (Assert-Fixture 'leftover old MSI next to the new bundle' @(Get-ArpProblems -Entries $leftover -ExpectTotal 2 -ExpectBundleVersion '0.0.1' -ForbidVersion '0.0.1-alpha.7') $true) -and $ok
+  $leftover = @((New-TestEntry '0.0.1'), (New-TestEntry '0.0.1' -Msi), (New-TestEntry '0.0.1' -Msi))
+  $ok = (Assert-Fixture 'leftover duplicate MSI next to the new bundle' @(Get-ArpProblems -Entries $leftover -ExpectTotal 2 -ExpectBundleVersion '0.0.1') $true) -and $ok
 
   $unknown = @(New-UnknownEntry)
   $ok = (Assert-Fixture 'unclassifiable ARP entry' @(Get-ArpProblems -Entries $unknown -ExpectTotal 1) $true) -and $ok
@@ -234,6 +237,7 @@ function Invoke-SelfTest {
   $ok = (Assert-SelfTest 'beta.1 is newer than alpha.9' ((Compare-TaggedVersion '0.0.1-beta.1' '0.0.1-alpha.9') -eq 1)) -and $ok
   $ok = (Assert-SelfTest 'downgrade direction is detected' ((Compare-TaggedVersion '0.0.1-alpha.7' '0.0.1') -eq -1)) -and $ok
   $ok = (Assert-SelfTest 'equal versions compare equal' ((Compare-TaggedVersion '0.0.1-alpha.7' '0.0.1-alpha.7') -eq 0)) -and $ok
+  $ok = (Assert-SelfTest 'hyphen prerelease separator is accepted' ((Compare-TaggedVersion '0.0.1-alpha-7' '0.0.1-alpha.7') -eq 0)) -and $ok
 
   if (-not $ok) {
     Write-Host 'self-test FAILED'
@@ -292,12 +296,15 @@ function Get-MsiProductCode {
 function Get-PayloadSnapshot {
   $root = Join-Path $env:ProgramFiles 'Avro Keyboard'
   $dll = Join-Path $root 'AvroKeyboard.dll'
+  $hostExe = Join-Path $root 'AvroKeyboardHost.exe'
   $cfg = Join-Path $root 'config\AvroKeyboardConfig.exe'
-  foreach ($file in @($dll, $cfg)) {
+  foreach ($file in @($dll, $hostExe, $cfg)) {
     if (-not (Test-Path -LiteralPath $file)) { throw ('installed payload file missing: ' + $file) }
   }
+  # The host carries AVRO_FULL_VERSION, which drives the update loop condition.
   return [pscustomobject]@{
     Dll = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLower()
+    Host = (Get-FileHash -LiteralPath $hostExe -Algorithm SHA256).Hash.ToLower()
     Config = (Get-FileHash -LiteralPath $cfg -Algorithm SHA256).Hash.ToLower()
   }
 }
@@ -428,7 +435,7 @@ try {
   $code1 = Get-MsiProductCode $installed
   $hash1 = Get-PayloadSnapshot
   Add-Step ('installed MSI ProductCode ' + $code1)
-  Add-Step ('installed payload dll ' + $hash1.Dll + ' config ' + $hash1.Config)
+  Add-Step ('installed payload dll ' + $hash1.Dll + ' host ' + $hash1.Host + ' config ' + $hash1.Config)
 
   $r2 = Invoke-SetupBundle $UpgradeBundle $log2 @()
   Add-Step ('upgrade ' + $UpgradeVersion + ' over ' + $InstalledVersion + ' exit=' + $r2.ExitCode + ' log=' + $log2)
@@ -446,11 +453,12 @@ try {
   $code2 = Get-MsiProductCode $after
   $hash2 = Get-PayloadSnapshot
   Add-Step ('upgraded MSI ProductCode ' + $code2)
-  Add-Step ('upgraded payload dll ' + $hash2.Dll + ' config ' + $hash2.Config)
+  Add-Step ('upgraded payload dll ' + $hash2.Dll + ' host ' + $hash2.Host + ' config ' + $hash2.Config)
 
   $changed = @()
   if ($code1 -ne $code2) { $changed += 'MSI ProductCode' }
   if ($hash1.Dll -ne $hash2.Dll) { $changed += 'AvroKeyboard.dll' }
+  if ($hash1.Host -ne $hash2.Host) { $changed += 'AvroKeyboardHost.exe' }
   if ($hash1.Config -ne $hash2.Config) { $changed += 'AvroKeyboardConfig.exe' }
   $delta = if ($changed.Count -gt 0) { $changed -join ', ' } else { 'NONE' }
   Add-Step ('payload delta: ' + $delta)
