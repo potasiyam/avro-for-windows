@@ -151,16 +151,49 @@ impl Session {
     }
 }
 
+/// The Package `UpgradeCode` of this product. It MUST equal the `UpgradeCode`
+/// on the Package element in `crates/installer/wix/main.wxs`; the
+/// `upgrade_code_matches_the_wix_source` test pins the two together so they
+/// cannot drift apart silently.
+pub const OUR_UPGRADE_CODE: &str = "15C15F08-0128-4527-87EB-6BBD27BB758F";
+
+/// Compares a GUID read out of the MSI with ours: surrounding whitespace is
+/// ignored, one leading `{` and one trailing `}` are stripped from each side
+/// (MSI writes codes with braces, the registry without, and a hand-typed
+/// property may be either), and the hex digits compare case-insensitively.
+/// An empty `carried` code is never a match - a product attribute that could
+/// not be read must fail closed, not compare equal to an empty constant.
+pub fn same_upgrade_code(carried: &str, ours: &str) -> bool {
+    fn bare(code: &str) -> &str {
+        let code = code.trim();
+        let code = code.strip_prefix('{').unwrap_or(code);
+        code.strip_suffix('}').unwrap_or(code)
+    }
+    let (carried, ours) = (bare(carried), bare(ours));
+    !carried.is_empty() && carried.eq_ignore_ascii_case(ours)
+}
+
 /// A public property is NOT evidence: `UPGRADINGPRODUCTCODE` and `REMOVE` can
 /// be passed on the msiexec command line and survive when the installer never
 /// overwrites them, which would flip a fresh install into the "continue"
 /// branches and run `regsvr32` as SYSTEM on an attacker-chosen folder. Trust
 /// them only when the machine agrees: the carried product code is a product
 /// that actually exists here (`MsiQueryProductStateW` > 0; -1 absent,
-/// -2 unknown), and the `REMOVE` property only for a product that is installed
-/// (the OLD product's removal inside a major upgrade is such a session).
-pub fn upgrading_is_real(claimed: bool, old_product_state: i32) -> bool {
-    claimed && old_product_state > 0
+/// -2 unknown), and - because ANY installed product's code can be read from
+/// the Uninstall keys and named instead - that product's `UpgradeCode` is
+/// ours, which proves it is OUR product family and not an unrelated install.
+/// The `REMOVE` property is likewise believed only for a product that is
+/// installed (the OLD product's removal inside a major upgrade is such a
+/// session).
+pub fn upgrading_is_real(claimed: bool, old_product_state: i32, old_upgrade_code: &str) -> bool {
+    claimed && old_product_state > 0 && same_upgrade_code(old_upgrade_code, OUR_UPGRADE_CODE)
+}
+
+/// `Installed` is public and command-line settable, so it is believed only
+/// while `MsiQueryProductStateW` on the session's own `ProductCode` confirms
+/// the product is installed (> 0; -1 absent, -2 unknown, 0 no install).
+pub fn installed_is_real(claimed: bool, self_product_state: i32) -> bool {
+    claimed && self_product_state > 0
 }
 
 /// `ACTION` is installer-set; the `REMOVE` property is public and only
@@ -200,6 +233,12 @@ mod ca {
             len: *mut u32,
         ) -> u32;
         fn MsiSetPropertyW(handle: MsiHandle, name: *const u16, value: *const u16) -> u32;
+        fn MsiGetProductInfoW(
+            product: *const u16,
+            attribute: *const u16,
+            value: *mut u16,
+            len: *mut u32,
+        ) -> u32;
         fn MsiQueryProductStateW(product: *const u16) -> i32;
         fn MsiCreateRecord(fields: u32) -> MsiHandle;
         fn MsiRecordSetStringW(record: MsiHandle, field: u32, value: *const u16) -> u32;
@@ -227,6 +266,45 @@ mod ca {
             buffer.resize(len as usize + 1, 0);
             let mut len = buffer.len() as u32;
             rc = unsafe { MsiGetPropertyW(handle, name.as_ptr(), buffer.as_mut_ptr(), &mut len) };
+            if rc != ERROR_SUCCESS {
+                return String::new();
+            }
+            buffer.truncate(len as usize);
+        } else if rc != ERROR_SUCCESS {
+            return String::new();
+        } else {
+            buffer.truncate(len as usize);
+        }
+        String::from_utf16_lossy(&buffer)
+    }
+
+    /// Read an installed product's attribute (e.g. `UpgradeCode` for a product
+    /// code); empty string when the product or attribute is unknown. Same
+    /// one-call-then-grow pattern as `property`: the two-call size probe is
+    /// not reliable on every Windows build.
+    fn product_info(product: &str, attribute: &str) -> String {
+        let (product, attribute) = (wide(product), wide(attribute));
+        let mut buffer = vec![0u16; 128];
+        let mut len = buffer.len() as u32;
+        let mut rc = unsafe {
+            MsiGetProductInfoW(
+                product.as_ptr(),
+                attribute.as_ptr(),
+                buffer.as_mut_ptr(),
+                &mut len,
+            )
+        };
+        if rc == ERROR_MORE_DATA {
+            buffer.resize(len as usize + 1, 0);
+            let mut len = buffer.len() as u32;
+            rc = unsafe {
+                MsiGetProductInfoW(
+                    product.as_ptr(),
+                    attribute.as_ptr(),
+                    buffer.as_mut_ptr(),
+                    &mut len,
+                )
+            };
             if rc != ERROR_SUCCESS {
                 return String::new();
             }
@@ -273,19 +351,42 @@ mod ca {
             program_files = property(handle, "ProgramFilesFolder");
         }
         let action = property(handle, "ACTION");
-        let installed = !property(handle, "Installed").is_empty();
         let upgrade_code = property(handle, "UPGRADINGPRODUCTCODE");
-        // Command-line-settable properties are not evidence of an upgrade or
-        // an uninstall: ask the machine about the product code they carry.
+        // Command-line-settable properties are not evidence of an upgrade, a
+        // reinstall or an uninstall: ask the machine about the product codes
+        // they carry. Any installed product's code (readable from the
+        // Uninstall keys) can be named in UPGRADINGPRODUCTCODE, so that is
+        // believed only when the named product's UpgradeCode is ours; the
+        // `Installed` property likewise only when MsiQueryProductStateW on
+        // the session's own ProductCode says the product is really here.
         let old_state = if upgrade_code.is_empty() {
             0
         } else {
             let code = wide(&upgrade_code);
             unsafe { MsiQueryProductStateW(code.as_ptr()) }
         };
+        let self_state = {
+            let product_code = property(handle, "ProductCode");
+            if product_code.is_empty() {
+                0
+            } else {
+                let code = wide(&product_code);
+                unsafe { MsiQueryProductStateW(code.as_ptr()) }
+            }
+        };
+        let installed =
+            super::installed_is_real(!property(handle, "Installed").is_empty(), self_state);
         let session = super::Session {
             remove: super::remove_is_real(&action, &property(handle, "REMOVE"), installed),
-            upgrading: super::upgrading_is_real(!upgrade_code.is_empty(), old_state),
+            upgrading: super::upgrading_is_real(
+                !upgrade_code.is_empty(),
+                old_state,
+                &if old_state > 0 {
+                    product_info(&upgrade_code, "UpgradeCode")
+                } else {
+                    String::new()
+                },
+            ),
             installed,
             action,
         };
@@ -443,19 +544,90 @@ mod tests {
     fn a_spoofed_upgrade_property_is_not_trusted() {
         // msiexec /i avro.msi INSTALLFOLDER=C:\Users\me\evil UPGRADINGPRODUCTCODE={x}
         // on a fresh install: the property is public, so only the machine's
-        // product state makes it evidence. MsiQueryProductStateW returns
-        // -1 (absent), -2 (unknown) or 0 for a code that is not here.
+        // product state and the named product's upgrade code make it
+        // evidence. MsiQueryProductStateW returns -1 (absent), -2 (unknown)
+        // or 0 for a code that is not here.
         for state in [-2, -1, 0] {
-            assert!(!super::upgrading_is_real(true, state));
+            assert!(!super::upgrading_is_real(
+                true,
+                state,
+                super::OUR_UPGRADE_CODE
+            ));
         }
-        // A real related product: INSTALLSTATE_DEFAULT (5) or a non-default
-        // presence (advertised/broken/local/source = 1..=4).
+        // A real product of OUR family: INSTALLSTATE_DEFAULT (5) or a
+        // non-default presence (advertised/broken/local/source = 1..=4).
         for state in [1, 2, 3, 4, 5] {
-            assert!(super::upgrading_is_real(true, state));
+            assert!(super::upgrading_is_real(
+                true,
+                state,
+                super::OUR_UPGRADE_CODE
+            ));
         }
         assert!(
-            !super::upgrading_is_real(false, 5),
+            !super::upgrading_is_real(false, 5, super::OUR_UPGRADE_CODE),
             "state alone is not a claim"
+        );
+        // Any installed product's code can be named - an unrelated product's
+        // upgrade code must not turn a spoof into an upgrade.
+        assert!(
+            !super::upgrading_is_real(true, 5, "AAAAAAAA-0000-0000-0000-000000000000"),
+            "an unrelated installed product is not our upgrade"
+        );
+        // Braces and lowercase are how MSI and the registry may hand it over.
+        let braced = format!("{{{}}}", super::OUR_UPGRADE_CODE.to_lowercase());
+        assert!(super::upgrading_is_real(true, 5, &braced));
+    }
+
+    #[test]
+    fn same_upgrade_code_normalizes_braces_and_case() {
+        let ours = super::OUR_UPGRADE_CODE;
+        assert!(super::same_upgrade_code(ours, ours));
+        assert!(super::same_upgrade_code(&format!("{{{ours}}}"), ours));
+        assert!(super::same_upgrade_code(&ours.to_lowercase(), ours));
+        assert!(super::same_upgrade_code(
+            &format!("  {{{}}}  ", ours.to_lowercase()),
+            ours
+        ));
+        // Ours side may be braced too.
+        assert!(super::same_upgrade_code(ours, &format!("{{{ours}}}")));
+    }
+
+    #[test]
+    fn same_upgrade_code_rejects_mismatches_and_empties() {
+        let ours = super::OUR_UPGRADE_CODE;
+        assert!(!super::same_upgrade_code(
+            "AAAAAAAA-0000-0000-0000-000000000000",
+            ours
+        ));
+        assert!(!super::same_upgrade_code("", ours));
+        assert!(!super::same_upgrade_code("{}", ours));
+        assert!(!super::same_upgrade_code(ours, ""));
+        // An unreadable code fails closed even when both sides are empty.
+        assert!(!super::same_upgrade_code("", ""));
+    }
+
+    #[test]
+    fn installed_is_real_needs_a_really_installed_product() {
+        assert!(super::installed_is_real(true, 5));
+        for state in [-2, -1, 0] {
+            assert!(!super::installed_is_real(true, state));
+        }
+        assert!(
+            !super::installed_is_real(false, 5),
+            "state alone is not a claim"
+        );
+    }
+
+    #[test]
+    fn upgrade_code_matches_the_wix_source() {
+        // OUR_UPGRADE_CODE and the Package in main.wxs must be the same GUID:
+        // the MSI's major-upgrade detection matches on it, and the guard
+        // trusts a carried product only if its UpgradeCode is this one.
+        let wix = include_str!("../wix/main.wxs");
+        assert!(
+            wix.contains(&format!("UpgradeCode=\"{}\"", super::OUR_UPGRADE_CODE)),
+            "main.wxs does not declare UpgradeCode=\"{}\"",
+            super::OUR_UPGRADE_CODE
         );
     }
 
