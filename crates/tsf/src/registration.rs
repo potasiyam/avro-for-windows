@@ -3,8 +3,10 @@
 //! profile/category tree lives under `HKLM\SOFTWARE\Microsoft\CTF\TIP\{clsid}`
 //! (HKCU is not honored there) — regsvr32 must be elevated. The COM CLSID entry
 //! may also live under HKCU for a per-user install: COM resolves the merged
-//! HKCR view with HKCU ahead of HKLM, so an elevated install clears a stale
-//! per-user entry (see [`register`]).
+//! HKCR view with HKCU ahead of HKLM, so an elevated `regsvr32` run by the user
+//! clears a stale per-user entry. (The MSI's deferred CA runs as SYSTEM, where
+//! `CURRENT_USER` is SYSTEM's hive - it does not clear the user's entry.) See
+//! [`register`] for the in-process cleanup.
 //! Packaged (AppContainer) hosts load the DLL only if its path DACL grants
 //! ALL APPLICATION PACKAGES — otherwise TSF silently falls back to the base layout.
 
