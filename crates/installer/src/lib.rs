@@ -133,19 +133,28 @@ mod ca {
     /// Read an MSI property; empty string when it is unset or unreadable.
     fn property(handle: MsiHandle, name: &str) -> String {
         let name = wide(name);
-        let mut len = 0u32;
-        // The documented two-call pattern: a null buffer returns
-        // ERROR_MORE_DATA and the required length (null terminator excluded).
-        let rc = unsafe { MsiGetPropertyW(handle, name.as_ptr(), std::ptr::null_mut(), &mut len) };
-        if (rc != ERROR_SUCCESS && rc != ERROR_MORE_DATA) || len == 0 {
+        // One call into a real buffer: in the sandbox install this CA read
+        // both INSTALLFOLDER and ProgramFiles64Folder as empty although the
+        // session log shows them set, so the null-buffer two-call pattern is
+        // not reliable on every Windows build. Grow only when the API says
+        // the buffer was too small.
+        let mut buffer = vec![0u16; 2048];
+        let mut len = buffer.len() as u32;
+        let mut rc =
+            unsafe { MsiGetPropertyW(handle, name.as_ptr(), buffer.as_mut_ptr(), &mut len) };
+        if rc == ERROR_MORE_DATA {
+            buffer.resize(len as usize + 1, 0);
+            let mut len = buffer.len() as u32;
+            rc = unsafe { MsiGetPropertyW(handle, name.as_ptr(), buffer.as_mut_ptr(), &mut len) };
+            if rc != ERROR_SUCCESS {
+                return String::new();
+            }
+            buffer.truncate(len as usize);
+        } else if rc != ERROR_SUCCESS {
             return String::new();
+        } else {
+            buffer.truncate(len as usize);
         }
-        let mut buffer = vec![0u16; len as usize + 1];
-        let rc = unsafe { MsiGetPropertyW(handle, name.as_ptr(), buffer.as_mut_ptr(), &mut len) };
-        if rc != ERROR_SUCCESS {
-            return String::new();
-        }
-        buffer.truncate(len as usize);
         String::from_utf16_lossy(&buffer)
     }
 
