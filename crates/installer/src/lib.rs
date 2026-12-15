@@ -96,8 +96,58 @@ fn component_eq(a: Component<'_>, b: Component<'_>) -> bool {
     a.eq_ignore_ascii_case(b.as_ref())
 }
 
+/// The facts the guard reads out of the MSI session to tell "someone is
+/// installing into a fresh folder" apart from "we are upgrading, repairing
+/// or removing an existing install".
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Session {
+    /// The MSI `ACTION` property: INSTALL, REPAIR, REMOVE (ADMIN never reaches
+    /// the guard - the sequence condition excludes it).
+    pub action: String,
+    /// `REMOVE` is set while the product is uninstalled, including the OLD
+    /// product's removal inside a major upgrade.
+    pub remove: bool,
+    /// `UPGRADINGPRODUCTCODE` carries the OLD product's code - set on the new
+    /// install while it upgrades over it.
+    pub upgrading: bool,
+    /// `Installed` - the SAME product code is already installed (reinstall).
+    pub installed: bool,
+}
+
+/// What a rejected install dir means for this run.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Disposition {
+    /// Fresh install: nothing of ours is installed yet, so refusing is safe
+    /// and the user can pick the pinned folder instead.
+    Refuse,
+    /// Upgrade, repair or reinstall of an existing install: continue. The
+    /// folder is where the product already lives - refusing would leave the
+    /// user unable to upgrade or repair without uninstalling first - and
+    /// skipping the registration is worse: a major upgrade removes the old
+    /// product (and unregisters its TIP) before the new files arrive.
+    ContinueExisting,
+    /// Uninstall: remove the files, but run no code out of the folder.
+    /// `regsvr32 /u` LOADS the DLL as SYSTEM, so a folder that no longer
+    /// passes the check must not reach it. The TIP registration is then left
+    /// behind - which beats a product that cannot be removed at all.
+    ContinueWithoutCode,
+}
+
+impl Session {
+    pub fn disposition(&self) -> Disposition {
+        if self.remove {
+            Disposition::ContinueWithoutCode
+        } else if self.upgrading || self.installed || self.action == "REPAIR" {
+            Disposition::ContinueExisting
+        } else {
+            Disposition::Refuse
+        }
+    }
+}
+
 #[cfg(windows)]
 mod ca {
+    use super::Disposition;
     use std::path::Path;
 
     /// `MSIHANDLE` is `unsigned long` in msi.h - 32-bit on every supported
@@ -108,10 +158,15 @@ mod ca {
     const ERROR_MORE_DATA: u32 = 234;
     const ERROR_INSTALL_FAILURE: u32 = 1603;
     const INSTALLMESSAGE_ERROR: u32 = 0x0100_0000;
+    const INSTALLMESSAGE_WARNING: u32 = 0x0200_0000;
+
+    /// Set by the guard when an uninstall runs from a folder that no longer
+    /// passes the check: the sequence skips `UnregisterTsfDll` on it.
+    const UNSAFE_PROPERTY: &str = "AVRO_INSTALLDIR_UNSAFE";
 
     // Raw msi.dll imports: the crate is a workspace "portable" member (tested
     // on ubuntu in ci.yml) and a `windows` crate dependency would break that
-    // classification for four functions.
+    // classification for five functions.
     #[link(name = "msi")]
     extern "system" {
         fn MsiGetPropertyW(
@@ -120,6 +175,7 @@ mod ca {
             value: *mut u16,
             len: *mut u32,
         ) -> u32;
+        fn MsiSetPropertyW(handle: MsiHandle, name: *const u16, value: *const u16) -> u32;
         fn MsiCreateRecord(fields: u32) -> MsiHandle;
         fn MsiRecordSetStringW(record: MsiHandle, field: u32, value: *const u16) -> u32;
         fn MsiProcessMessage(handle: MsiHandle, message_type: u32, record: MsiHandle) -> u32;
@@ -158,7 +214,7 @@ mod ca {
         String::from_utf16_lossy(&buffer)
     }
 
-    fn report_error(handle: MsiHandle, message: &str) {
+    fn report(handle: MsiHandle, message_type: u32, message: &str) {
         unsafe {
             let record = MsiCreateRecord(2);
             if record == 0 {
@@ -166,14 +222,21 @@ mod ca {
             }
             let message = wide(message);
             MsiRecordSetStringW(record, 1, message.as_ptr());
-            MsiProcessMessage(handle, INSTALLMESSAGE_ERROR, record);
+            MsiProcessMessage(handle, message_type, record);
             MsiCloseHandle(record);
         }
     }
 
+    fn set_property(handle: MsiHandle, name: &str, value: &str) {
+        let (name, value) = (wide(name), wide(value));
+        unsafe {
+            MsiSetPropertyW(handle, name.as_ptr(), value.as_ptr());
+        }
+    }
+
     /// Entry point of the `VerifyInstallDir` custom action in main.wxs
-    /// (`DllEntry="VerifyInstallDir"`): 0 lets the install continue, 1603
-    /// aborts it after the error message has been shown/logged.
+    /// (`DllEntry="VerifyInstallDir"`): 0 lets the run continue, 1603 aborts
+    /// it after the error message has been shown/logged.
     #[no_mangle]
     #[allow(non_snake_case)]
     pub extern "system" fn VerifyInstallDir(handle: MsiHandle) -> u32 {
@@ -184,16 +247,43 @@ mod ca {
             // never one, but an unresolvable root must not silently pass.
             program_files = property(handle, "ProgramFilesFolder");
         }
+        let action = property(handle, "ACTION");
+        let session = super::Session {
+            remove: action == "REMOVE" || !property(handle, "REMOVE").is_empty(),
+            upgrading: !property(handle, "UPGRADINGPRODUCTCODE").is_empty(),
+            installed: !property(handle, "Installed").is_empty(),
+            action,
+        };
         let outcome = if install_dir.is_empty() || program_files.is_empty() {
             Err("Avro Keyboard: the install directory could not be resolved - refusing to run the TSF registration. Pass INSTALLFOLDER=<installed folder under Program Files> on the msiexec command line.".to_string())
         } else {
             super::check_install_dir(Path::new(&install_dir), Path::new(&program_files))
         };
-        match outcome {
-            Ok(()) => ERROR_SUCCESS,
-            Err(message) => {
-                report_error(handle, &message);
+        match (outcome, session.disposition()) {
+            (Ok(()), _) => ERROR_SUCCESS,
+            (Err(message), Disposition::Refuse) => {
+                report(handle, INSTALLMESSAGE_ERROR, &message);
                 ERROR_INSTALL_FAILURE
+            }
+            (Err(message), Disposition::ContinueWithoutCode) => {
+                // Uninstall: still remove the files, but keep regsvr32 /u (a
+                // SYSTEM load of the DLL) away from the folder.
+                set_property(handle, UNSAFE_PROPERTY, "1");
+                report(
+                    handle,
+                    INSTALLMESSAGE_WARNING,
+                    &format!(
+                        "{message} Skipping the TSF unregistration - the registration is left in place; remove it manually if this folder is not yours."
+                    ),
+                );
+                ERROR_SUCCESS
+            }
+            (Err(message), Disposition::ContinueExisting) => {
+                // Upgrade/repair of an existing install: never block it, but
+                // say so in the log - the folder is the one the product
+                // already lives in and the registration must still run.
+                report(handle, INSTALLMESSAGE_WARNING, &message);
+                ERROR_SUCCESS
             }
         }
     }
@@ -201,7 +291,7 @@ mod ca {
 
 #[cfg(test)]
 mod tests {
-    use super::check_install_dir;
+    use super::{check_install_dir, Disposition, Session};
     use std::path::Path;
 
     // Forward slashes: both Windows and unix path parsing split on them, so
@@ -291,5 +381,60 @@ mod tests {
     #[test]
     fn entry_point_fails_closed_without_a_session() {
         assert_eq!(super::ca::VerifyInstallDir(0), 1603);
+    }
+
+    #[test]
+    fn a_fresh_install_is_refused() {
+        let fresh = Session {
+            action: "INSTALL".to_string(),
+            ..Session::default()
+        };
+        assert_eq!(fresh.disposition(), Disposition::Refuse);
+    }
+
+    #[test]
+    fn an_upgrade_is_never_blocked() {
+        // Installed is NOT set on a major upgrade (the NEW product code is not
+        // installed yet) - UPGRADINGPRODUCTCODE is the discriminator.
+        let upgrade = Session {
+            action: "INSTALL".to_string(),
+            upgrading: true,
+            ..Session::default()
+        };
+        assert_eq!(upgrade.disposition(), Disposition::ContinueExisting);
+    }
+
+    #[test]
+    fn a_repair_or_reinstall_is_never_blocked() {
+        let repair = Session {
+            action: "REPAIR".to_string(),
+            ..Session::default()
+        };
+        assert_eq!(repair.disposition(), Disposition::ContinueExisting);
+        let reinstall = Session {
+            action: "INSTALL".to_string(),
+            installed: true,
+            ..Session::default()
+        };
+        assert_eq!(reinstall.disposition(), Disposition::ContinueExisting);
+    }
+
+    #[test]
+    fn an_uninstall_continues_without_running_code() {
+        // ACTION=REMOVE and the REMOVE property are both honoured; the old
+        // product's removal inside a major upgrade also carries REMOVE.
+        let uninstall = Session {
+            action: "REMOVE".to_string(),
+            remove: true,
+            upgrading: true,
+            ..Session::default()
+        };
+        assert_eq!(uninstall.disposition(), Disposition::ContinueWithoutCode);
+        let via_property = Session {
+            action: "INSTALL".to_string(),
+            remove: true,
+            ..Session::default()
+        };
+        assert_eq!(via_property.disposition(), Disposition::ContinueWithoutCode);
     }
 }

@@ -326,17 +326,24 @@
              VerifyTsfDll*, EnableTIP;
            - uninstall: UnregisterTsfDll (regsvr32 /u - it LOADS the DLL
              too), DisableTIP.
-         It runs After InstallValidate (sequence 1401) on install, upgrade,
-         repair and uninstall alike - administrative installs excepted, they
-         register nothing (see the sequence entry). The check lives in
+         It runs After InstallValidate (sequence 1401), administrative
+         installs excepted (they register nothing, see the sequence entry).
+         A FRESH install that fails exits 1603 with the path in the message.
+         An EXISTING install never blocks: upgrades and repairs of a product
+         installed elsewhere (the old WixUI_InstallDir let users pick a
+         folder) must still work, and an uninstall must always be possible.
+         There the CA logs a warning and continues; on uninstall it also sets
+         AVRO_INSTALLDIR_UNSAFE, and the sequence below skips UnregisterTsfDll
+         on it (the TIP registration is left behind - better than a product
+         that cannot be removed). The check lives in
          crates/installer/src/lib.rs: it canonicalizes both paths when they
          exist (resolves junctions/short names) and otherwise compares
          lexically, component by component and case-insensitively - "..",
          "\\?\" and prefix-sibling tricks ("Program FilesEvil") all fail
-         closed. A rejected install exits 1603 with the path in the message.
-         Residual risk it does not cover: an INSTALLFOLDER whose ACLs let a
-         standard user write (a pre-created folder with weak permissions) -
-         that is a permissions bug, not a path one. -->
+         closed. Residual risks it does not cover: an INSTALLFOLDER whose
+         ACLs let a standard user write (a permissions bug, not a path one),
+         and, on a fresh install, a junction already under Program Files that
+         points at a user-writable folder (creating one needs an admin). -->
     <Binary Id="InstallerCA" SourceFile="$(var.BinDir)/avro_installer_ca.dll"/>
     <CustomAction Id="VerifyInstallDir"
                   BinaryRef="InstallerCA"
@@ -355,7 +362,10 @@
     <Custom Action="VerifyTsfDllLegacy" After="VerifyTsfDll" Condition="NOT Installed"/>
     <Custom Action="EnableTIP" After="VerifyTsfDllLegacy" Condition="NOT Installed"/>
       <Custom Action="DisableTIP" Before="UnregisterTsfDll" Condition="REMOVE AND NOT UPGRADINGPRODUCTCODE"/>
-      <Custom Action="UnregisterTsfDll" Before="RemoveFiles" Condition="REMOVE"/>
+      <!-- AVRO_INSTALLDIR_UNSAFE is set by VerifyInstallDir when an uninstall
+           runs from a folder that fails the path check: regsvr32 /u loads the
+           DLL as SYSTEM, so it is skipped while the files are still removed. -->
+      <Custom Action="UnregisterTsfDll" Before="RemoveFiles" Condition="REMOVE AND NOT AVRO_INSTALLDIR_UNSAFE"/>
       <Custom Action="override $(var.CloseAppsCA)" Before="DisableTIP"/>
       <RegisterFonts Sequence="5300"/>
       <UnregisterFonts Sequence="3400"/>
