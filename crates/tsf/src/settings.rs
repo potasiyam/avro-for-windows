@@ -630,6 +630,32 @@ mod tests {
     }
 
     #[test]
+    fn predict_setting_maps_to_the_option() {
+        // The registry/GUI key must reach EngineOptions.predict, or the
+        // commit -> Predicting wire would be dead even with the option
+        // flipped (issue #35). Malformed values reset to the default OFF,
+        // matching Avro's ValidateSettings.
+        let o = options_from_getter(|name| match name {
+            "Predict" => Some("YES".into()),
+            _ => None,
+        });
+        assert!(o.predict, "Predict=YES must enable the option");
+        let o = options_from_getter(|name| match name {
+            "Predict" => Some("NO".into()),
+            _ => None,
+        });
+        assert!(!o.predict, "Predict=NO stays inert");
+        let o = options_from_getter(|name| match name {
+            "Predict" => Some("maybe".into()),
+            _ => None,
+        });
+        assert!(
+            !o.predict,
+            "malformed Predict falls back to the default OFF"
+        );
+    }
+
+    #[test]
     fn restore_saved_candidate_merges_with_save_candidate() {
         // MERGED TOGGLE: the GUI writes both keys, and an absent
         // RestoreSavedCandidate inherits SaveCandidate so pre-merge installs
