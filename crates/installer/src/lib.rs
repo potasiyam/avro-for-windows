@@ -185,8 +185,25 @@ pub fn same_upgrade_code(carried: &str, ours: &str) -> bool {
 /// The `REMOVE` property is likewise believed only for a product that is
 /// installed (the OLD product's removal inside a major upgrade is such a
 /// session).
-pub fn upgrading_is_real(claimed: bool, old_product_state: i32, old_upgrade_code: &str) -> bool {
-    claimed && old_product_state > 0 && same_upgrade_code(old_upgrade_code, OUR_UPGRADE_CODE)
+///
+/// The `UpgradeCode` match still does not prove the named product is OUR
+/// install: a standard user can install a per-user MSI without elevation and
+/// its author sets any `UpgradeCode`, so `all_users` must say the product is
+/// per-machine (`ALLUSERS` is `"1"` - the installer resets it to `1` in the
+/// per-machine context and to an empty string in the per-user one). Our
+/// package is `Scope="perMachine"` (`main.wxs`), and only an administrator
+/// can create a per-machine product, so a real upgrade always satisfies this
+/// and a per-user impostor can never.
+pub fn upgrading_is_real(
+    claimed: bool,
+    old_product_state: i32,
+    old_upgrade_code: &str,
+    old_all_users: &str,
+) -> bool {
+    claimed
+        && old_product_state > 0
+        && same_upgrade_code(old_upgrade_code, OUR_UPGRADE_CODE)
+        && old_all_users == "1"
 }
 
 /// `Installed` is public and command-line settable, so it is believed only
@@ -386,6 +403,11 @@ mod ca {
                 } else {
                     String::new()
                 },
+                &if old_state > 0 {
+                    product_info(&upgrade_code, "ALLUSERS")
+                } else {
+                    String::new()
+                },
             ),
             installed,
             action,
@@ -551,7 +573,8 @@ mod tests {
             assert!(!super::upgrading_is_real(
                 true,
                 state,
-                super::OUR_UPGRADE_CODE
+                super::OUR_UPGRADE_CODE,
+                "1"
             ));
         }
         // A real product of OUR family: INSTALLSTATE_DEFAULT (5) or a
@@ -560,22 +583,33 @@ mod tests {
             assert!(super::upgrading_is_real(
                 true,
                 state,
-                super::OUR_UPGRADE_CODE
+                super::OUR_UPGRADE_CODE,
+                "1"
             ));
         }
         assert!(
-            !super::upgrading_is_real(false, 5, super::OUR_UPGRADE_CODE),
+            !super::upgrading_is_real(false, 5, super::OUR_UPGRADE_CODE, "1"),
             "state alone is not a claim"
         );
         // Any installed product's code can be named - an unrelated product's
         // upgrade code must not turn a spoof into an upgrade.
         assert!(
-            !super::upgrading_is_real(true, 5, "AAAAAAAA-0000-0000-0000-000000000000"),
+            !super::upgrading_is_real(true, 5, "AAAAAAAA-0000-0000-0000-000000000000", "1"),
             "an unrelated installed product is not our upgrade"
         );
         // Braces and lowercase are how MSI and the registry may hand it over.
         let braced = format!("{{{}}}", super::OUR_UPGRADE_CODE.to_lowercase());
-        assert!(super::upgrading_is_real(true, 5, &braced));
+        assert!(super::upgrading_is_real(true, 5, &braced, "1"));
+        // A per-user product can carry our UpgradeCode (no elevation needed to
+        // install one), so only a per-machine product counts: the installer
+        // leaves ALLUSERS empty for a per-user install and "2" is what an
+        // author may have written before it was reset.
+        for all_users in ["", "2", "0"] {
+            assert!(
+                !super::upgrading_is_real(true, 5, super::OUR_UPGRADE_CODE, all_users),
+                "a per-user product named in UPGRADINGPRODUCTCODE is not our upgrade"
+            );
+        }
     }
 
     #[test]
