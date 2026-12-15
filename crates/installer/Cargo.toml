@@ -8,6 +8,14 @@ repository.workspace = true
 description = "WiX v4 (cargo-wix) installer config for AvroKeyboard."
 publish = false
 
+# The MSI custom actions (main.wxs loads this DLL from the Binary table).
+# `cdylib` is the shipped avro_installer_ca.dll; `rlib` keeps `cargo test -p
+# avro-keyboard-installer` (and the ubuntu leg in ci.yml) able to run the
+# unit tests of the path check.
+[lib]
+name = "avro_installer_ca"
+crate-type = ["cdylib", "rlib"]
+
 [package.metadata.wix]
 eula = false
 

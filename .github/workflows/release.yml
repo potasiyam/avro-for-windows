@@ -232,7 +232,7 @@ jobs:
           # The PE FileVersion/ProductVersion still come from
           # CARGO_PKG_VERSION (base) - this env is not a resource input.
           AVRO_FULL_VERSION: ${{ steps.ver.outputs.asset_version }}
-        run: cargo build --release ${{ matrix.arch == 'arm64' && '--target aarch64-pc-windows-msvc' || '' }} -p avro-keyboard -p avro-keyboard-host -p parser-capi
+        run: cargo build --release ${{ matrix.arch == 'arm64' && '--target aarch64-pc-windows-msvc' || '' }} -p avro-keyboard -p avro-keyboard-host -p parser-capi -p avro-keyboard-installer
 
       # Assert the full version really landed in the host binary: the
       # round-trip checks the PE (base) only, so a lost AVRO_FULL_VERSION
@@ -352,7 +352,7 @@ jobs:
           $arch = '${{ matrix.arch }}'
           $machine = if ($arch -eq 'arm64') { 0xAA64 } else { 0x8664 }
           $bindir = if ($arch -eq 'arm64') { 'target\aarch64-pc-windows-msvc\release' } else { 'target\release' }
-          foreach ($pe in @((Join-Path $bindir 'AvroKeyboard.dll'), (Join-Path $bindir 'AvroKeyboardHost.exe'), (Join-Path $bindir 'parser_capi.dll'), 'crates\config-winui\publish-slim\AvroKeyboardConfig.exe')) {
+          foreach ($pe in @((Join-Path $bindir 'AvroKeyboard.dll'), (Join-Path $bindir 'AvroKeyboardHost.exe'), (Join-Path $bindir 'parser_capi.dll'), (Join-Path $bindir 'avro_installer_ca.dll'), 'crates\config-winui\publish-slim\AvroKeyboardConfig.exe')) {
             # PE header: e_lfanew at 0x3c, Machine 4 bytes into the signature.
             $fs = [IO.File]::OpenRead($pe)
             try {
@@ -497,6 +497,19 @@ jobs:
           if (Test-Path $enProfile) { throw 'en-US fallback profile key still present after silent uninstall (#130)' }
           if (Test-Path (Join-Path $pf 'config\AvroKeyboardConfig.exe')) { throw 'config app exe still present after silent uninstall (#132)' }
           if (Test-Path (Join-Path $pf 'config\parser_capi.dll')) { throw 'parser-capi shim still present after silent uninstall' }
+          # #36 review E3: the install directory is pinned under Program Files
+          # because the elevated TSF CAs run regsvr32 as SYSTEM on a DLL from
+          # it, and a pin in main.wxs cannot stop an msiexec command-line
+          # override - the VerifyInstallDir CA must. Assert the override is
+          # refused: non-zero exit, no files, no registration.
+          $bad = Join-Path $env:ProgramData 'AvroInstallDirGuardTest'
+          $p = Start-Process msiexec -Wait -PassThru -ArgumentList '/i', $msi, '/qn', '/norestart', "INSTALLFOLDER=$bad"
+          if ($p.ExitCode -eq 0) { throw "install accepted INSTALLFOLDER=$bad - the VerifyInstallDir guard is gone (#36 E3)" }
+          if (Test-Path $bad) { throw "the rejected install wrote into $bad" }
+          foreach ($tip in $tips) {
+            if (Test-Path $tip) { throw "the rejected install registered the TIP: $tip" }
+          }
+          Write-Host "out-of-tree INSTALLFOLDER rejected (msiexec exit $($p.ExitCode))"
           Write-Host 'silent round-trip OK'
 
       - name: SHA256 + asset naming

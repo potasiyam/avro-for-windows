@@ -113,6 +113,18 @@
          amber app tile - reference it separately so ARP stays ink. -->
     <Icon Id="AvroKeyboardApp.ico" SourceFile="../../../assets/avro.ico"/>
 
+    <!-- INSTALLFOLDER is FIXED, not user-selectable (#36 review, section E
+         item 3). The elevated RegisterTsfDll / UnregisterTsfDll CAs below run
+         regsvr32 as SYSTEM on [INSTALLFOLDER]AvroKeyboard.dll, and regsvr32
+         loads that DLL *and its dependencies* out of the same folder: a
+         folder a standard user can write must never reach those CAs. So the
+         Feature has no ConfigurableDirectory and no dialog offers the path
+         (WixUI_Minimal, not WixUI_InstallDir); the name under Program Files
+         stays "Avro Keyboard" for the normal case, and every location-pin in
+         tools\ and .github\ still matches. A public directory property can
+         still be set on the msiexec command line (INSTALLFOLDER=...), which
+         no .wxs pin can stop - the VerifyInstallDir CA re-checks the
+         RESOLVED path at run time before any file is copied. -->
     <StandardDirectory Id="$(var.ProgramFilesDir)">
       <Directory Id="INSTALLFOLDER" Name="Avro Keyboard">
         <Directory Id="DATAFOLDER" Name="data">
@@ -302,7 +314,42 @@
                   Impersonate="no"
                   Return="ignore"/>
 
+    <!-- Runtime guard for the pinned install directory (#36 review, section
+         E item 3). The pin above (no ConfigurableDirectory, no InstallDir
+         dialog) removes every supported way to choose the folder, but MSI
+         still honours a public directory property passed on the command
+         line - `msiexec /i AvroKeyboard.msi INSTALLFOLDER=C:\Users\me\evil`
+         installs there silently. So the RESOLVED path is re-checked before
+         any file is copied and before every CA that runs something out of
+         it:
+           - install/upgrade: RegisterTsfDll (regsvr32 as SYSTEM),
+             VerifyTsfDll*, EnableTIP;
+           - uninstall: UnregisterTsfDll (regsvr32 /u - it LOADS the DLL
+             too), DisableTIP.
+         It runs After InstallValidate (sequence 1401) on install, upgrade,
+         repair and uninstall alike - administrative installs excepted, they
+         register nothing (see the sequence entry). The check lives in
+         crates/installer/src/lib.rs: it canonicalizes both paths when they
+         exist (resolves junctions/short names) and otherwise compares
+         lexically, component by component and case-insensitively - "..",
+         "\\?\" and prefix-sibling tricks ("Program FilesEvil") all fail
+         closed. A rejected install exits 1603 with the path in the message.
+         Residual risk it does not cover: an INSTALLFOLDER whose ACLs let a
+         standard user write (a pre-created folder with weak permissions) -
+         that is a permissions bug, not a path one. -->
+    <Binary Id="InstallerCA" SourceFile="$(var.BinDir)/avro_installer_ca.dll"/>
+    <CustomAction Id="VerifyInstallDir"
+                  BinaryRef="InstallerCA"
+                  DllEntry="VerifyInstallDir"
+                  Execute="immediate"
+                  Return="check"/>
+
     <InstallExecuteSequence>
+      <!-- NOT ADMIN: an administrative install (/a) only extracts an image -
+           no HKLM registration is possible there, it runs at the caller's
+           privilege, and its INSTALLFOLDER resolves under TARGETDIR, so the
+           Program Files rule would wrongly break it. -->
+      <Custom Action="VerifyInstallDir" After="InstallValidate" Condition="NOT ACTION=&quot;ADMIN&quot;"/>
       <Custom Action="RegisterTsfDll" After="InstallFiles" Condition="NOT Installed"/>
     <Custom Action="VerifyTsfDll" After="RegisterTsfDll" Condition="NOT Installed"/>
     <Custom Action="VerifyTsfDllLegacy" After="VerifyTsfDll" Condition="NOT Installed"/>
@@ -326,7 +373,8 @@
 
     <WixVariable Id="WixUILicenseRtf" Value="License.rtf"/>
 
-    <!-- WixUI_InstallDir already authors BOTH files-in-use dialogs: the
+    <!-- WixUI_Minimal (no directory page - INSTALLFOLDER is pinned, see the
+         Directory comment above) still authors BOTH files-in-use dialogs: the
          classic FilesInUse and the Restart Manager MsiRMFilesInUse (the
          DialogRef is in the v6.0.2 UI wixlib; the built MSI's Dialog table
          proves it). MSIRESTARTMANAGERCONTROL is deliberately NOT set: its
@@ -341,13 +389,12 @@
          / ForceReboot, no REBOOT=Force) - an install that cannot free a file
          ends with 3010 (reboot required), which is a SUCCESS exit code, and
          the user decides when to reboot. Do not "fix" that by forcing one. -->
-    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER"/>
+    <ui:WixUI Id="WixUI_Minimal"/>
 
     <Feature Id="Complete"
              Title="Avro Keyboard for Windows"
              Description="Avro Keyboard for Windows Bengali phonetic IME (TSF), host, data, LM pack and fonts."
              Level="1"
-             ConfigurableDirectory="INSTALLFOLDER"
              Display="expand">
       <ComponentRef Id="HostExe"/>
       <ComponentRef Id="TsfDll"/>
