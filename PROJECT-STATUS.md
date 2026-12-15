@@ -135,9 +135,11 @@ rules for working on the code are in [AGENTS.md](AGENTS.md).
 - **Code signing: not yet.** The binaries are unsigned, so SmartScreen warns
   on first download. SignPath is a dead end: the Foundation OSS application was
   declined in December 2026 (lack of public visibility) and the project is not
-  re-applying. Remaining paid options: a Certum OSS certificate (~EUR 49) or
-  Azure Artifact Signing (individuals: US/Canada only). The policy that will
-  govern signed releases is CODE_SIGNING_POLICY.md.
+  re-applying. Azure Artifact Signing was ruled out too (not available to this
+  org). The remaining paid option is a Certum OSS certificate (~EUR 49); the
+  decided path is to stay unsigned for now and revisit only if a publisher
+  identity becomes a blocker (#68). The policy that will govern signed releases
+  is CODE_SIGNING_POLICY.md.
 - **Release workflow** (`release.yml`), triggered by a `v*` tag. It runs the
   tests, builds the MSI for x64 and ARM64, and on the x64 runner performs a
   silent install and uninstall, asserting the registration, installed files,

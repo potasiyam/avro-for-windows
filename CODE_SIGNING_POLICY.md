@@ -33,7 +33,7 @@ project does not sign through a third-party signing service.
 ## How users verify a download
 
 ```powershell
-# Signature
+# Signature (meaningful once release signing exists - today it reports NotSigned)
 Get-AuthenticodeSignature .\AvroKeyboard-<version>.msi | Format-List
 
 # Checksum (the .sha256 file is published next to the MSI)
