@@ -5,11 +5,16 @@ namespace AvroKeyboardConfig.Core.Tests;
 
 /// The settings-app error-log contract (gate #66 criterion 3): timestamped
 /// append, SwitchInterop's "switch:" prefix format, truncate-on-open past
-/// MaxBytes, and history kept under the cap. All tests inject a scratch path -
-/// the real %TEMP%\avro_cs_err.log is never touched.
+/// MaxBytes, history kept under the cap, and the opt-in gate. All tests inject
+/// a scratch path - the real %TEMP%\avro_cs_err.log is never touched.
 public class DebugLogTests : IDisposable
 {
     readonly string _path = Path.Combine(Path.GetTempPath(), $"avro_cs_gate66_{Guid.NewGuid():N}.log");
+
+    // The sink is opt-in at runtime: these tests exercise the writing path,
+    // so the gate is opened per test (xunit makes a fresh instance each time)
+    // and restored to its default-off state in Dispose.
+    public DebugLogTests() => DebugLog.Configure(true);
 
     [Fact]
     public void Appends_timestamped_line()
@@ -47,8 +52,47 @@ public class DebugLogTests : IDisposable
         Assert.Contains("new line\n", text);
     }
 
+    // ---- opt-in gate (#36 E.9) ---------------------------------------------
+
+    [Fact]
+    public void Disabled_gate_writes_nothing()
+    {
+        DebugLog.Configure(false);
+        DebugLog.Append("must not land", path: _path);
+        Assert.False(File.Exists(_path), "no file may be created while logging is off");
+    }
+
+    [Fact]
+    public void Configure_opens_and_closes_the_gate()
+    {
+        DebugLog.Configure(false);
+        Assert.False(DebugLog.Enabled);
+        DebugLog.Append("still nothing", path: _path);
+        Assert.False(File.Exists(_path));
+
+        DebugLog.Configure(true);
+        Assert.True(DebugLog.Enabled);
+        DebugLog.Append("now it lands", path: _path);
+        Assert.Contains("now it lands", File.ReadAllText(_path));
+    }
+
+    [Theory]
+    [InlineData("YES", true)]
+    [InlineData("yes", true)]
+    [InlineData(" TRUE ", true)]
+    [InlineData("1", true)]
+    [InlineData("NO", false)]
+    [InlineData("false", false)]
+    [InlineData("0", false)]
+    [InlineData("garbage", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void Opt_in_dialect_matches_the_rust_twin(string? raw, bool expected) =>
+        Assert.Equal(expected, DebugLog.EnabledFromValue(raw));
+
     public void Dispose()
     {
+        DebugLog.Configure(false); // restore the production default
         try { File.Delete(_path); } catch { /* scratch cleanup, best effort */ }
     }
 }

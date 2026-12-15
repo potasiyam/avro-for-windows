@@ -245,6 +245,10 @@ pub struct Strs {
     pub runtime_install_cancelled: &'static str,
     pub runtime_installed: &'static str,
     pub runtime_link_copied: &'static str,
+
+    // Fatal-error fallback (unhandled exception; logging may be off).
+    pub fatal_error_title: &'static str,
+    pub fatal_error_body: &'static str,
     pub btn_install_now: &'static str,
     pub btn_copy_link: &'static str,
     pub btn_close: &'static str,
@@ -468,6 +472,8 @@ pub static EN: Strs = Strs {
     runtime_install_cancelled: "The runtime installation was cancelled.",
     runtime_installed: "The Windows App SDK runtime is installed. Avro will restart.",
     runtime_link_copied: "Download link copied to the clipboard.",
+    fatal_error_title: "Avro Keyboard hit a problem",
+    fatal_error_body: "Something went wrong. Try again; if it keeps happening, reinstall Avro Keyboard.",
     btn_install_now: "Install now",
     btn_copy_link: "Copy download link",
     btn_close: "Close",
@@ -691,6 +697,8 @@ pub static BN: Strs = Strs {
     runtime_install_cancelled: "রানটাইম ইনস্টলেশন বাতিল হয়েছে।",
     runtime_installed: "Windows App SDK রানটাইম ইনস্টল হয়েছে। Avro পুনরায় চালু হবে।",
     runtime_link_copied: "ডাউনলোড লিংক ক্লিপবোর্ডে কপি হয়েছে।",
+    fatal_error_title: "Avro Keyboard-এ সমস্যা হয়েছে",
+    fatal_error_body: "কিছু একটা ভুল হয়েছে। আবার চেষ্টা করুন; বারবার হলে Avro Keyboard পুনরায় ইনস্টল করুন।",
     btn_install_now: "এখনই ইনস্টল করুন",
     btn_copy_link: "ডাউনলোড লিংক কপি করুন",
     btn_close: "বন্ধ করুন",
