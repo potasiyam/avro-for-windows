@@ -76,8 +76,7 @@ Settings), and Kalpurush (OFL)
 - The WinUI settings app IS included in this MSI (NativeAOT, so it needs no
   .NET runtime), but it needs the Windows App SDK runtime, which this MSI
   does not install. On a machine without that runtime the settings app will
-  not start (typing is unaffected). A setup bundle that chains the runtime
-  exists but is not attached to this release yet (see #157).
+  not start (typing is unaffected). The setup bundle that the release job builds and attaches to each release chains the sha256-pinned Windows App SDK 1.8 runtime, so use the bundle on a machine without that runtime.
 
 Licenses: MPL-2.0 (code), SIL OFL 1.1 (Kalpurush), GPL-3.0 (Siyam Rupali),
 CC-BY-4.0 (LM-pack counts derived from hishab/titulm-bangla-corpus, with

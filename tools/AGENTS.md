@@ -14,7 +14,7 @@ Nearest-file-wins context for `tools/*.ps1` and the workflow YAMLs. Project-wide
 
 ## Gate entry points (fail-closed)
 
-- `tools\quality-gates.ps1` — enforced fmt + `test-all.ps1` + README claims + `check-doc-links.ps1`; clippy report-only until #108 cleanup.
+- `tools\quality-gates.ps1` — enforced fmt + `test-all.ps1` + README claims + `check-doc-links.ps1`; clippy is report-only in CI's ubuntu lint job (it cannot lint the Windows crates).
 - `tools\check-agents-size.ps1` — repo-local chain cap (root + deepest AGENTS.md), not the Codex default; also asserts per-file budgets.
 - `tools\check-doc-links.ps1` — Markdown links resolve in-repo or name a manifest avro-docs path; scans bare avro-docs URLs in source comments; **enforces the md allowlist** — the repo carries only the named instruction/readme/legal md files, no `docs/` directory (narrative docs live in the avro-docs repo).
 - `tools\log-gate.ps1` — zero user-content paths in production logging.
