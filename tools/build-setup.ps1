@@ -149,12 +149,12 @@ if ($Arch -eq 'arm64') {
 }
 
 if ($Version -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') {
-  Write-Host "NOTE: version '$Version' is a pre-release. The MSI ProductVersion is the shared base x.y.z (build-msi.ps1 passes it; MajorUpgrade AllowSameVersionUpgrades replaces an installed build of the same base). This script builds the BUNDLE only, and Burn is not known to upgrade between two pre-releases of one base (#212: the bundle needs a higher x.y.z) - uninstall the old pre-release first, or give the release its own x.y.z."
+  Write-Host "NOTE: version '$Version' is a pre-release. The MSI ProductVersion is the shared base x.y.z (build-msi.ps1 passes it; MajorUpgrade AllowSameVersionUpgrades replaces an installed build of the same base). This script builds the BUNDLE only; Burn orders bundles by the full version including the label (0.0.1 > 0.0.1-beta.1 > 0.0.1-alpha.N), so a newer pre-release or the stable release upgrades an installed pre-release - only the reverse is a downgrade, which Burn refuses (#49, WiX 6.0.2)."
 }
 
 Get-Item (Join-Path $repo "target\release\AvroKeyboardSetup-$Version$suffix.exe") | Format-Table Name, LastWriteTimeUtc, Length
 # The binder hard-links every non-embedded payload beside the bundle (WiX lays
-# out loose payloads so the output folder runs without downloading) - hence the
-# two runtime installer links in target\release.
+# out loose payloads so the output folder runs without downloading) - hence
+# the one runtime installer link in target\release (one per arch since #157).
 Write-Host 'ship the setup exe BY ITSELF: it downloads the Windows App SDK runtime installer from its official URL and verifies it against the hash the binder embedded'
 Write-Host 'bundle built - test: install on a machine WITHOUT the Windows App SDK 1.8 runtime (or a clean VM), then launch AvroKeyboardConfig.exe from Program Files\Avro Keyboard\config as a standard user'
