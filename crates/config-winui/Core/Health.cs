@@ -49,10 +49,29 @@ public static class Health
     /// The registered TIP DLL path (HKLM first, then HKCU), or null.
     public static string? RegisteredDllPath() => RegisteredDll()?.Path;
 
-    /// The elevated registration command's target: the DLL beside this exe
-    /// (both the dev tree and the install folder place AvroKeyboard.dll there).
-    public static string RepairCommand() =>
-        $"regsvr32 \"{Path.Combine(AppContext.BaseDirectory, "AvroKeyboard.dll")}\"";
+    /// The elevated registration command's target: the TIP DLL resolved from
+    /// this exe's directory.
+    public static string RepairCommand() => $"regsvr32 \"{TipDllPath(AppContext.BaseDirectory)}\"";
+
+    /// The TIP DLL to register, from <paramref name="startDir"/>: beside the exe
+    /// in the dev tree, one directory up in the installed layout (the settings
+    /// exe lives in INSTALLFOLDER\config, AvroKeyboard.dll in INSTALLFOLDER).
+    /// Falls back to the beside-exe path when neither exists, so the command
+    /// still names a file. Public: pure FS probe, unit-tested against temp dirs.
+    public static string TipDllPath(string startDir)
+    {
+        var beside = Path.Combine(startDir, "AvroKeyboard.dll");
+        if (File.Exists(beside))
+            return beside;
+        var parent = Directory.GetParent(Path.TrimEndingDirectorySeparator(startDir))?.FullName;
+        if (parent is not null)
+        {
+            var up = Path.Combine(parent, "AvroKeyboard.dll");
+            if (File.Exists(up))
+                return up;
+        }
+        return beside;
+    }
 
     public static List<Probe> RunAll(string localeTag)
     {

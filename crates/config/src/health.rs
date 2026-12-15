@@ -177,12 +177,28 @@ pub fn tip_dll_path() -> Option<std::path::PathBuf> {
     tip_registration().map(|(_, path)| path)
 }
 
-/// The DLL next to this exe — both layouts (dev tree `target\debug`, MSI
-/// install folder) place `AvroKeyboard.dll` beside `AvroKeyboardConfig.exe`.
+/// The TIP DLL resolved from `dir`: beside the exe in the dev tree, one
+/// directory up in the installed layout (the settings exe lives in
+/// `INSTALLFOLDER\config`, `AvroKeyboard.dll` in `INSTALLFOLDER`). Falls back
+/// to the beside-exe path when neither exists, so the command names a file.
+fn dll_in_or_above(dir: &std::path::Path) -> std::path::PathBuf {
+    let beside = dir.join("AvroKeyboard.dll");
+    if beside.is_file() {
+        return beside;
+    }
+    if let Some(parent) = dir.parent() {
+        let up = parent.join("AvroKeyboard.dll");
+        if up.is_file() {
+            return up;
+        }
+    }
+    beside
+}
+
 fn sibling_dll_path() -> std::path::PathBuf {
     std::env::current_exe()
         .ok()
-        .and_then(|p| p.parent().map(|d| d.join("AvroKeyboard.dll")))
+        .and_then(|p| p.parent().map(dll_in_or_above))
         .unwrap_or_else(|| std::path::PathBuf::from("AvroKeyboard.dll"))
 }
 
@@ -340,6 +356,32 @@ fn user_dict_row(x: &Text, lang: Lang) -> Row {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The repair target must exist in BOTH layouts: beside the exe (dev tree)
+    /// or one directory up (installed: exe in `config\`, DLL in the parent).
+    #[test]
+    fn dll_in_or_above_prefers_beside_then_parent() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("avro_repair_{}_{stamp}", std::process::id()));
+        let config = root.join("config");
+        std::fs::create_dir_all(&config).unwrap();
+
+        // Neither exists: the beside-exe path is returned.
+        assert_eq!(dll_in_or_above(&config), config.join("AvroKeyboard.dll"));
+
+        // Installed layout: only the parent holds the DLL.
+        std::fs::write(root.join("AvroKeyboard.dll"), b"x").unwrap();
+        assert_eq!(dll_in_or_above(&config), root.join("AvroKeyboard.dll"));
+
+        // Dev layout: the sibling wins over the parent.
+        std::fs::write(config.join("AvroKeyboard.dll"), b"x").unwrap();
+        assert_eq!(dll_in_or_above(&config), config.join("AvroKeyboard.dll"));
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     /// Read order is HKLM first, HKCU fallback: a per-user install is still
     /// reported (not "not registered"), and a machine-wide one wins when both

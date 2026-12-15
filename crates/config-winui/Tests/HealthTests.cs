@@ -95,3 +95,58 @@ public class HealthRegistrationTests
         }
     }
 }
+
+/// The repair command's target must be a DLL that actually exists in BOTH
+/// layouts: beside the settings exe in the dev tree, one directory up in the
+/// install (exe in INSTALLFOLDER\config, AvroKeyboard.dll in INSTALLFOLDER).
+public class RepairTargetTests
+{
+    static string TempTree()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "avro_repair_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    [Fact]
+    public void Beside_the_exe_wins()
+    {
+        var root = TempTree();
+        try
+        {
+            var config = Path.Combine(root, "config");
+            Directory.CreateDirectory(config);
+            File.WriteAllText(Path.Combine(config, "AvroKeyboard.dll"), "x");
+            File.WriteAllText(Path.Combine(root, "AvroKeyboard.dll"), "x");
+            Assert.Equal(Path.Combine(config, "AvroKeyboard.dll"), Health.TipDllPath(config));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public void Installed_layout_resolves_one_directory_up()
+    {
+        var root = TempTree();
+        try
+        {
+            var config = Path.Combine(root, "config");
+            Directory.CreateDirectory(config);
+            File.WriteAllText(Path.Combine(root, "AvroKeyboard.dll"), "x");
+            Assert.Equal(Path.Combine(root, "AvroKeyboard.dll"), Health.TipDllPath(config));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public void Falls_back_to_the_beside_exe_path_when_neither_exists()
+    {
+        var root = TempTree();
+        try
+        {
+            var config = Path.Combine(root, "config");
+            Directory.CreateDirectory(config);
+            Assert.Equal(Path.Combine(config, "AvroKeyboard.dll"), Health.TipDllPath(config));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+}
