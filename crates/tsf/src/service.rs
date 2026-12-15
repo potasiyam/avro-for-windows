@@ -394,6 +394,11 @@ pub struct TextService {
     /// swallow that new key indefinitely — a VK mismatch invalidates it.
     /// 0 = nothing pending (VK 0 is never a real keystroke VK).
     test_key_down_pending: Cell<u32>,
+    /// When the pending entry was recorded. The dedup expires after
+    /// `TEST_KEY_DEDUP_WINDOW` (see `test_key_duplicate`): a host that never
+    /// delivers the matching key-up or OnKeyDown cannot swallow a genuinely
+    /// repeated key forever.
+    test_key_down_at: Cell<Option<std::time::Instant>>,
     /// Word-active edge tracker: the candidate view resets to page 0 when a
     /// NEW word starts (empty->composing transition).
     word_active: Cell<bool>,
@@ -550,6 +555,7 @@ impl TextService {
             last_ctx: RefCell::new(None),
             caret_anchor: RefCell::new(None),
             test_key_down_pending: Cell::new(0),
+            test_key_down_at: Cell::new(None),
             word_active: Cell::new(false),
             keystroke_t0: Cell::new(None),
             ui_mgr: RefCell::new(None),
@@ -922,6 +928,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         // Deactivate drops the whole key state — a stale pending entry here
         // would swallow the first key after reactivation.
         self.test_key_down_pending.set(0);
+        self.test_key_down_at.set(None);
         if let Some(thread_mgr) = thread_mgr {
             // SAFETY: unadvise/remove with the cookie or handle returned by the matching Advise/Add earlier in this object's lifetime.
             unsafe {
@@ -1142,16 +1149,23 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
     /// that deliver both.
     fn OnTestKeyDown(&self, pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
         let vk = wparam.0 as u32;
-        if self.test_key_down_pending.get() == vk {
+        let now = std::time::Instant::now();
+        let pending_age = self
+            .test_key_down_at
+            .get()
+            .map(|at| now.saturating_duration_since(at));
+        if Self::test_key_duplicate(self.test_key_down_pending.get(), pending_age, vk, lparam.0) {
             return Ok(BOOL(1));
         }
         // A different VK while a stale pending entry exists (its matching
         // OnKeyDown never arrived) invalidates the pending entry — process
         // this key normally instead of swallowing it.
         self.test_key_down_pending.set(0);
+        self.test_key_down_at.set(None);
         let eaten = self.process_key(&pic, vk, lparam.0);
         if eaten {
             self.test_key_down_pending.set(vk);
+            self.test_key_down_at.set(Some(now));
         }
         Ok(BOOL(eaten as i32))
     }
@@ -1159,6 +1173,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
     fn OnKeyDown(&self, pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
         let vk = wparam.0 as u32;
         let pending = self.test_key_down_pending.replace(0);
+        self.test_key_down_at.set(None);
         if pending != 0 && pending == vk {
             // Already processed (and eaten) in OnTestKeyDown.
             return Ok(BOOL(1));
@@ -1168,10 +1183,14 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         Ok(BOOL(self.process_key(&pic, vk, lparam.0) as i32))
     }
 
-    fn OnTestKeyUp(&self, _pic: Ref<ITfContext>, _wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
+    fn OnTestKeyUp(&self, _pic: Ref<ITfContext>, wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
+        // A released key ends the dedup window: the next keydown with the
+        // same VK is a NEW press, not Word 2010's duplicate callback.
+        self.clear_pending_test_key(wparam.0 as u32);
         Ok(BOOL(0))
     }
-    fn OnKeyUp(&self, _pic: Ref<ITfContext>, _wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
+    fn OnKeyUp(&self, _pic: Ref<ITfContext>, wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
+        self.clear_pending_test_key(wparam.0 as u32);
         Ok(BOOL(0))
     }
     fn OnPreservedKey(
@@ -1292,30 +1311,8 @@ impl TextService_Impl {
                 _ => {}
             }
         }
-        // Session gate: per-thread activation outlives
-        // a session-default switch-out, and GetActiveProfile answers
-        // stale-ours after a programmatic switch — the thread's OWN HKL is
-        // ground truth for the keystroke at hand. Our en-US profile being
-        // session-active passes despite an English HKL (deliberate input
-        // method). Fail-open by design.
-        let hkl_bangla = crate::active::thread_layout_is_bangla();
-        let english_ours = crate::active::session_profile_is_english_avro();
-        let session_us = crate::active::gate_passes(
-            crate::active::we_are_session_active(),
-            hkl_bangla,
-            english_ours,
-        );
-        if session_us != self.was_session_us.get() {
-            crate::alog!(
-                "session-active gate: ours={} hkl_bangla={} en_avro={} (was={})",
-                session_us,
-                hkl_bangla,
-                english_ours,
-                self.was_session_us.get()
-            );
-            self.was_session_us.set(session_us);
-        }
-        if !session_us {
+        // Session gate (see `session_gate_passes`).
+        if !self.session_gate_passes() {
             return BOOL(0);
         }
         // VK_PACKET (software keyboards / SendInput unicode): the char comes
@@ -1331,6 +1328,38 @@ impl TextService_Impl {
             .borrow()
             .is_key_needed(vk, ch, self.is_composing());
         BOOL(needed as i32)
+    }
+
+    /// The session-active half of `eat_key`'s gate: per-thread activation
+    /// outlives a session-default switch-out, and GetActiveProfile answers
+    /// stale-ours after a programmatic switch — the thread's OWN HKL is
+    /// ground truth for the keystroke at hand. Our en-US profile being
+    /// session-active passes despite an English HKL (deliberate input
+    /// method). Fail-open by design.
+    fn session_gate_passes(&self) -> bool {
+        // #179-style test seam: the gate reads the REAL thread HKL and the
+        // TSF profile, neither of which a unit test can seed (changing the
+        // desktop keyboard layout is not hermetic). Tests force the answer;
+        // compiled out of non-test builds.
+        #[cfg(test)]
+        if let Some(forced) = SESSION_GATE_OVERRIDE.with(|c| c.get()) {
+            return forced;
+        }
+        let hkl_bangla = crate::active::thread_layout_is_bangla();
+        let english_ours = crate::active::session_profile_is_english_avro();
+        let session_ours = crate::active::we_are_session_active();
+        let session_us = crate::active::gate_passes(session_ours, hkl_bangla, english_ours);
+        if session_us != self.was_session_us.get() {
+            crate::alog!(
+                "session-active gate: ours={} hkl_bangla={} en_avro={} (was={})",
+                session_ours,
+                hkl_bangla,
+                english_ours,
+                self.was_session_us.get()
+            );
+            self.was_session_us.set(session_us);
+        }
+        session_us
     }
 
     /// The shared composition sink (created lazily, kept for the service
@@ -1379,6 +1408,48 @@ impl TextService_Impl {
     pub(crate) fn dismiss_predictions(&self) {
         self.engine.borrow_mut().leave_predicting();
         self.refresh_candidate_window();
+    }
+
+    /// How long a `test_key_down_pending` entry stays eligible for dedup.
+    /// Word 2010's duplicate OnTestKeyDown calls arrive back-to-back (same
+    /// input event, microseconds apart); a human re-press of the same key
+    /// takes tens of milliseconds at minimum, and auto-repeat is excluded by
+    /// the previous-key-state bit. 50 ms is orders of magnitude above the
+    /// duplicate gap and below any real repeat, so the window only ever
+    /// saves one key in a host that delivers neither key-up nor OnKeyDown.
+    const TEST_KEY_DEDUP_WINDOW: std::time::Duration = std::time::Duration::from_millis(50);
+
+    /// Is this OnTestKeyDown call a duplicate of the pending one? ONLY the
+    /// Word-2010 shape (same VK, same key event, answered twice) dedups:
+    /// - VK_PACKET is never a duplicate: every packet is a distinct
+    ///   character (OSK/SendInput), so two identical taps must both reach
+    ///   `process_key`;
+    /// - an auto-repeat (LPARAM bit 30 = previous key state) is a new key
+    ///   event, not a duplicate callback;
+    /// - the entry expires after `TEST_KEY_DEDUP_WINDOW`;
+    /// - a key-up clears it (`clear_pending_test_key`), so a re-press after
+    ///   release is always processed.
+    fn test_key_duplicate(
+        pending_vk: u32,
+        pending_age: Option<std::time::Duration>,
+        vk: u32,
+        lparam: isize,
+    ) -> bool {
+        let auto_repeat = (lparam as usize) & (1 << 30) != 0;
+        pending_vk != 0
+            && pending_vk == vk
+            && vk != avro_keyboard_parser::engine::vk::VK_PACKET
+            && !auto_repeat
+            && pending_age.is_some_and(|age| age <= Self::TEST_KEY_DEDUP_WINDOW)
+    }
+
+    /// Forget the OnTestKeyDown dedup entry when `vk` is released (a pending
+    /// entry for a different VK belongs to a key that is still down).
+    fn clear_pending_test_key(&self, vk: u32) {
+        if self.test_key_down_pending.get() == vk {
+            self.test_key_down_pending.set(0);
+            self.test_key_down_at.set(None);
+        }
     }
 
     /// Shared key processing (weasel `_ProcessKeyEvent` shape) — called from
@@ -2406,6 +2477,9 @@ thread_local! {
     /// #179 test seam (see `modifiers_pressed`): Some(true) = a modifier
     /// is held, Some(false) = none held, None = read the real state.
     static MODIFIERS_HELD_OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
+    /// Test seam for the session-active gate (see `session_gate_passes`):
+    /// Some(x) forces the answer; None reads the real HKL/profile.
+    static SESSION_GATE_OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
 /// True if a modifier (Ctrl/Alt/Win) is currently held — those combos are app
@@ -2738,6 +2812,46 @@ mod tests {
         assert!(e.is_key_needed(avro_keyboard_parser::engine::vk::VK_PACKET, 'a', false));
         assert!(!e.is_key_needed(avro_keyboard_parser::engine::vk::VK_PACKET, ' ', false));
         assert!(!e.is_key_needed(avro_keyboard_parser::engine::vk::VK_PACKET, '\0', false));
+    }
+
+    // #36 LENS 4 finding 1 decision table: dedup ONLY the Word-2010
+    // duplicate-callback shape. A VK_PACKET, an auto-repeat, an expired
+    // entry, or a different VK must always be processed.
+    #[test]
+    fn test_key_duplicate_only_matches_a_fresh_same_vk_event() {
+        use std::time::Duration;
+        let fresh = Some(Duration::from_millis(1));
+        let auto_repeat = 1 << 30;
+        // Word 2010 double call: same VK, fresh, no repeat bit -> duplicate.
+        assert!(TextService_Impl::test_key_duplicate(0x41, fresh, 0x41, 1));
+        // VK_PACKET is never a duplicate: every OSK/SendInput packet is a
+        // distinct character, so two identical taps must both be processed.
+        assert!(!TextService_Impl::test_key_duplicate(
+            0xE7,
+            fresh,
+            0xE7,
+            ('a' as isize) << 16
+        ));
+        // Auto-repeat (previous key state set) is a new key event.
+        assert!(!TextService_Impl::test_key_duplicate(
+            0x41,
+            fresh,
+            0x41,
+            auto_repeat
+        ));
+        // The entry expired: process the key rather than swallow it.
+        assert!(!TextService_Impl::test_key_duplicate(
+            0x41,
+            Some(TextService_Impl::TEST_KEY_DEDUP_WINDOW + Duration::from_millis(1)),
+            0x41,
+            1
+        ));
+        // No recorded timestamp (cleared/never set) is not a duplicate.
+        assert!(!TextService_Impl::test_key_duplicate(0x41, None, 0x41, 1));
+        // A different VK invalidates the entry.
+        assert!(!TextService_Impl::test_key_duplicate(0x41, fresh, 0x42, 1));
+        // Nothing pending.
+        assert!(!TextService_Impl::test_key_duplicate(0, fresh, 0, 1));
     }
 
     #[test]
@@ -3338,6 +3452,74 @@ mod tests {
                 sink.OnSetFocus(true).unwrap();
             }
             assert!(state.advised.borrow().is_some());
+        }
+
+        // #36 LENS 4 finding 1: a host that delivers keys ONLY through the
+        // test sink must get EVERY genuinely repeated key processed. A
+        // repeated key is keydown → keyup → keydown; the Word-2010
+        // double-call dedup must not answer the second keydown "eaten"
+        // without process_key once the key was released in between.
+        #[test]
+        fn repeated_key_after_key_up_is_processed_every_time() {
+            let svc = TextService::with_autocorrect(avro_keyboard_parser::Autocorrect::empty())
+                .into_object();
+            SESSION_GATE_OVERRIDE.with(|c| c.set(Some(true)));
+            MODIFIERS_HELD_OVERRIDE.with(|c| c.set(Some(false)));
+            let (ctx, _state) = test_context();
+            let sink: ITfKeyEventSink = svc.to_interface();
+            // Plain 'A' keydown: repeat count 1, previous state 0.
+            let lparam = LPARAM(1);
+            unsafe {
+                assert_eq!(
+                    sink.OnTestKeyDown(&ctx, WPARAM(0x41), lparam).unwrap(),
+                    BOOL(1)
+                );
+                // The host delivers the matching key-up...
+                let _ = sink.OnTestKeyUp(&ctx, WPARAM(0x41), lparam).unwrap();
+                // ...so the next keydown is a NEW press, not a duplicate.
+                assert_eq!(
+                    sink.OnTestKeyDown(&ctx, WPARAM(0x41), lparam).unwrap(),
+                    BOOL(1)
+                );
+            }
+            assert_eq!(
+                svc.engine.borrow().buffer(),
+                "aa",
+                "a re-pressed key must reach the engine, not be deduped"
+            );
+            SESSION_GATE_OVERRIDE.with(|c| c.set(None));
+            MODIFIERS_HELD_OVERRIDE.with(|c| c.set(None));
+        }
+
+        // The other half of the dedup contract: Word 2010 calls
+        // OnTestKeyDown twice for ONE physical key (no key-up in between) and
+        // the second call must stay "eaten" without processing again.
+        #[test]
+        fn duplicate_test_key_down_without_key_up_is_deduped() {
+            let svc = TextService::with_autocorrect(avro_keyboard_parser::Autocorrect::empty())
+                .into_object();
+            SESSION_GATE_OVERRIDE.with(|c| c.set(Some(true)));
+            MODIFIERS_HELD_OVERRIDE.with(|c| c.set(Some(false)));
+            let (ctx, _state) = test_context();
+            let sink: ITfKeyEventSink = svc.to_interface();
+            let lparam = LPARAM(1);
+            unsafe {
+                assert_eq!(
+                    sink.OnTestKeyDown(&ctx, WPARAM(0x41), lparam).unwrap(),
+                    BOOL(1)
+                );
+                assert_eq!(
+                    sink.OnTestKeyDown(&ctx, WPARAM(0x41), lparam).unwrap(),
+                    BOOL(1)
+                );
+            }
+            assert_eq!(
+                svc.engine.borrow().buffer(),
+                "a",
+                "Word 2010's duplicate callback must not process the key twice"
+            );
+            SESSION_GATE_OVERRIDE.with(|c| c.set(None));
+            MODIFIERS_HELD_OVERRIDE.with(|c| c.set(None));
         }
 
         // ---- #24: the mode pill's editable-text-context gate ----------------
