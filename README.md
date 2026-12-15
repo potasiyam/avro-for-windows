@@ -31,17 +31,20 @@ Requires Windows 10 1809 or later, 64-bit.
 1. If classic Avro Keyboard or another keyboard translator is running, close
    it first. It translates keystrokes on its own and will interfere with this
    one.
-2. Download `AvroKeyboard-<version>.msi` from
+2. Download `AvroKeyboardSetup-<version>.exe` from
    [Releases](https://github.com/potasiyam/avro-for-windows/releases) and run
-   it. The install is per-machine (one UAC prompt) and adds the **অভ্র**
-   keyboard to your language list during setup, so it is in Win+Space as soon
-   as setup finishes.
+   it: it installs the MSI preceded by the Windows App SDK runtime the
+   Settings window needs (see below). If that runtime is already installed,
+   or you need the arm64 build, run `AvroKeyboard-<version>.msi` instead. The
+   install is per-machine (one UAC prompt) and adds the **অভ্র** keyboard to
+   your language list during setup, so it is in Win+Space as soon as setup
+   finishes.
 
 The MSI does not install the Windows App SDK 1.8 runtime, which the Settings
 window needs. Typing works without it, but on a PC that lacks the runtime the
 Settings window will not open. Releases also publish
-`AvroKeyboardSetup-<version>.exe`, the same MSI preceded by that runtime's
-installer, so use it unless the runtime is already installed.
+`AvroKeyboardSetup-<version>.exe` (when built), the same MSI preceded by that
+runtime's installer.
 
 ## Using it
 
