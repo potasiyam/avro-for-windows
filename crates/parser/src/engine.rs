@@ -33,12 +33,15 @@ const MAX_ENGLISH_LENGTH: usize = 50;
 /// unbounded buffer makes per-keystroke work grow quadratically with the
 /// composition length, and the WinUI Playground calls the shim synchronously
 /// with no debounce — a paste-like burst of characters freezes the UI. The
-/// cap bounds both the memory and the per-keystroke work.
+/// cap bounds both the memory and the per-keystroke work. The dictionary
+/// pipeline is skipped for `mid_len > MAX_ENGLISH_LENGTH`, but the cost does
+/// not stop there: the T1/T2 converts, `cut_text` and `english.clone()` all
+/// still run over the whole buffer.
 ///
 /// This is a deliberate IMPROVEMENT OVER CLASSIC, not a parity change: classic
 /// Avro (`clsE2BCharBased.pas`) keeps an unbounded Delphi string in
-/// `EnglishT`. 256 is far above `MAX_ENGLISH_LENGTH` (50), the longest word
-/// the dictionary path accepts, so no realistic word is truncated.
+/// `EnglishT`. 256 is far above the dictionary path's length limit
+/// (`MAX_ENGLISH_LENGTH`, 50), so no realistic word is truncated.
 pub const MAX_COMPOSITION_CHARS: usize = 256;
 
 /// Prediction rows offered per commit — digits 1-9 select them.
@@ -379,15 +382,17 @@ impl Engine {
     /// multi-char string: VK_DECIMAL's `` AddStr('.`') `` (audit #118, F-1).
     /// `translate('|')` under PipeToDot routes here with the same ".`".
     ///
-    /// #36: only as many chars as fit under `MAX_COMPOSITION_CHARS` are
-    /// appended (the sequence is truncated, never the cap exceeded); at the
-    /// cap the call is a no-op returning the current composition.
+    /// #36: the sequence is all-or-nothing. If the WHOLE sequence does not
+    /// fit under `MAX_COMPOSITION_CHARS`, nothing is appended and the current
+    /// composition is returned without a reparse: a truncated sequence could
+    /// change meaning (at 255 chars the PipeToDot ".`" would append only ".",
+    /// a dāri, instead of the intended period).
     pub fn translate_seq(&mut self, s: &str) -> String {
         let remaining = MAX_COMPOSITION_CHARS.saturating_sub(self.english.chars().count());
-        if remaining == 0 {
+        if s.chars().count() > remaining {
             return self.current_composition();
         }
-        self.english.extend(s.chars().take(remaining));
+        self.english.push_str(s);
         self.compose()
     }
 
@@ -395,10 +400,13 @@ impl Engine {
     /// the last parse. Returned for a keystroke ignored at the cap (#36) — no
     /// reparse is needed because the buffer did not change.
     fn current_composition(&self) -> String {
+        // Never fall back to "": the TSF layer treats an empty preedit as a
+        // cancel and resets, which would discard a full composition.
         self.selected_index
             .and_then(|i| self.last_candidates.get(i))
+            .or_else(|| self.last_candidates.first())
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_else(|| self.english.clone())
     }
 
     /// Port of `DoBackspace`: pop one character from the buffer (if any) and
@@ -545,8 +553,8 @@ impl Engine {
             if t2 != t1 {
                 list.push(t2.clone());
             }
+            self.selected_index = list.iter().position(|c| *c == selected);
             self.last_candidates = list;
-            self.selected_index = Some(0);
             self.manually_selected = false;
             return selected;
         }
@@ -2325,22 +2333,81 @@ mod tests {
     }
 
     /// #36: `translate_seq` (multi-char pushes: PipeToDot `|`, numpad decimal)
-    /// appends only as many chars as fit, and is a no-op at the cap.
+    /// is all-or-nothing: a sequence that fits is appended whole, one that
+    /// does not is dropped whole (no partial append, no reparse).
     #[test]
-    fn translate_seq_caps_each_push_to_the_limit() {
+    fn translate_seq_is_all_or_nothing_at_the_limit() {
+        // Mixed repeating pattern with multi-byte chars at the boundary: a
+        // homogeneous repeat cannot tell the exact slice from any other, and
+        // a byte-length count would stop short of 256 chars on the Bengali
+        // and accented chars.
+        let unit = "ka১é.";
+        let pattern: String = unit.repeat(MAX_COMPOSITION_CHARS);
+        let expected: String = pattern.chars().take(MAX_COMPOSITION_CHARS).collect();
+        assert_eq!(expected.chars().count(), MAX_COMPOSITION_CHARS);
+
         let mut e = eng();
-        let long = "k".repeat(MAX_COMPOSITION_CHARS * 4);
-        let got = e.translate_seq(&long);
-        assert_eq!(e.buffer().chars().count(), MAX_COMPOSITION_CHARS);
+        let got = e.translate_seq(&expected);
+        assert_eq!(e.buffer(), expected.as_str());
 
+        // Same from a fresh engine fed exactly the fitting sequence.
         let mut capped = eng();
-        let expected = capped.translate_seq(&"k".repeat(MAX_COMPOSITION_CHARS));
-        assert_eq!(got, expected);
+        let expected_result = capped.translate_seq(&expected);
+        assert_eq!(got, expected_result);
 
-        // At the cap a further sequence is ignored entirely.
+        // A sequence that does not fit ENTIRELY is skipped whole, even with
+        // an empty buffer: nothing is appended and no reparse happens.
+        let mut fresh = eng();
+        assert_eq!(fresh.translate_seq(&pattern), "");
+        assert!(fresh.buffer().is_empty());
+
+        // At the cap nothing changes; one char short of the cap a 2-char
+        // sequence (the PipeToDot ".`") appends nothing rather than a lone
+        // "." (a dāri instead of the intended period).
         let before = e.buffer().to_string();
         assert_eq!(e.translate_seq("k`"), got);
         assert_eq!(e.buffer(), before.as_str());
+
+        e.backspace();
+        assert_eq!(e.buffer().chars().count(), MAX_COMPOSITION_CHARS - 1);
+        let last = e.current_composition();
+        assert_eq!(e.translate('|'), last);
+        assert_eq!(e.buffer().chars().count(), MAX_COMPOSITION_CHARS - 1);
+    }
+
+    /// #36: `current_composition()` must return exactly what the last
+    /// `compose()` returned. In the no-db branch with autocorrect OFF and
+    /// T1 != T2, compose() returns T2, so `selected_index` must point at T2
+    /// (it used to be pinned to 0 = T1, flipping the preedit on the cap path).
+    #[test]
+    fn current_composition_matches_last_compose_without_db_or_autocorrect() {
+        let mut e = Engine::new(EngineOptions {
+            autocorrect: false,
+            ..Default::default()
+        });
+        // No DB attached: the no-db branch. The autocorrect entry makes
+        // T1 (ON) = আমারা differ from T2 (OFF) = আমি.
+        e.with_autocorrect(Autocorrect::parse("ami আমারা\n"));
+        let last = type_word(&mut e, "ami");
+        assert_eq!(last, "আমি", "autocorrect OFF selects T2");
+        assert_ne!(
+            e.last_candidates()[0],
+            e.last_candidates()[1],
+            "T1 != T2 in this branch"
+        );
+        // The preedit must stay T2, not flip back to T1.
+        assert_eq!(e.current_composition(), last);
+        assert_eq!(e.selected_index(), Some(1));
+
+        // And through the cap path: an ignored keystroke repeats the last
+        // compose() result instead of returning "".
+        for _ in 0..(MAX_COMPOSITION_CHARS * 2) {
+            e.translate('k');
+        }
+        assert_eq!(e.buffer().chars().count(), MAX_COMPOSITION_CHARS);
+        let last = e.translate('k');
+        assert_eq!(e.translate('k'), last);
+        assert!(!last.is_empty());
     }
 
     /// #36: the cap never blocks Backspace — it always shrinks the buffer and
