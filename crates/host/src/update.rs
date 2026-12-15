@@ -217,6 +217,37 @@ pub fn verify_and_launch<E>(
     Ok(LaunchDecision::Launched)
 }
 
+/// What WinVerifyTrust said about the downloaded installer's embedded
+/// Authenticode signature. The product is deliberately UNSIGNED (maintainer
+/// ruling 2026-12-15), so `Unsigned` is allowed today - but it stays a
+/// distinct state so the caller can record it and a future signing policy can
+/// reject it in ONE place ([`signature_allows_install`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignatureState {
+    /// No embedded signature (WinVerifyTrust: TRUST_E_NOSIGNATURE).
+    Unsigned,
+    /// Embedded signature validated against a trusted chain.
+    Valid,
+    /// Embedded signature present but NOT valid: tampered, expired,
+    /// untrusted chain, revoked, ...
+    Invalid,
+}
+
+/// The single policy point for signature state -> install allowed. Flip the
+/// `Unsigned` arm to `false` when the product starts shipping signed
+/// installers - and add a signer pin (subject or thumbprint, e.g. via
+/// `WINTRUST_FILE_INFO.pgKnownSubject` or a `WinVerifyTrust` policy action)
+/// in the same change: `Valid` today only means "signed by ANYONE whose
+/// chain is trusted", so a signed-only policy without the pin would accept
+/// any cheap certificate.
+pub fn signature_allows_install(state: SignatureState) -> bool {
+    match state {
+        SignatureState::Valid => true,
+        SignatureState::Unsigned => true,
+        SignatureState::Invalid => false,
+    }
+}
+
 /// Delay after `consecutive_failures` (1-based): 1 h, 6 h, then capped at 24 h.
 /// 0 is treated as the first rung so a corrupt counter never shortens the wait.
 pub fn backoff_after_failure(consecutive_failures: u32) -> Duration {
@@ -517,5 +548,27 @@ mod tests {
         assert!(should_offer_update("v0.0.1", "0.0.1-alpha.4"));
         assert!(!should_offer_update("v0.0.1-alpha.5", "0.0.1-alpha.5"));
         assert!(!should_offer_update("v0.0.0", "0.0.1-alpha.4"));
+    }
+
+    // ---- E1: embedded-signature policy seam ----------------------------
+
+    #[test]
+    fn valid_signature_is_allowed() {
+        assert!(signature_allows_install(SignatureState::Valid));
+    }
+
+    #[test]
+    fn unsigned_installer_is_allowed_under_the_unsigned_product_policy() {
+        // Maintainer ruling 2026-12-15: the product is deliberately
+        // unsigned. This pins the policy so a future signing step flips it
+        // in ONE place (signature_allows_install), not at every call site.
+        assert!(signature_allows_install(SignatureState::Unsigned));
+    }
+
+    #[test]
+    fn invalid_signature_is_rejected() {
+        // An embedded signature that does NOT validate is always fatal,
+        // signed product or not.
+        assert!(!signature_allows_install(SignatureState::Invalid));
     }
 }

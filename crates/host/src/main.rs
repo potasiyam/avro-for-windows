@@ -21,6 +21,11 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Gdi::{
     CreateBitmap, CreateDIBSection, DeleteObject, DIB_RGB_COLORS, HBITMAP,
 };
+use windows::Win32::Security::WinTrust::{
+    WinVerifyTrust, WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0,
+    WINTRUST_FILE_INFO, WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE,
+    WTD_STATEACTION_VERIFY, WTD_UI_NONE,
+};
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, FILE_SHARE_READ,
 };
@@ -160,6 +165,8 @@ const INSTALL_FAILED_LAUNCH: usize = 4;
 const INSTALL_FAILED_INSTALLER: usize = 5;
 /// The user declined the UAC prompt: nothing ran, nothing is wrong.
 const INSTALL_CANCELLED: usize = 6;
+/// The installer carries an embedded signature that did NOT validate.
+const INSTALL_FAILED_SIGNATURE: usize = 7;
 
 /// Timer id for the jittered automatic update check (one timer, rescheduled
 /// after every check so backoff and the 24 h + jitter interval take effect).
@@ -404,6 +411,9 @@ fn install_failure_text(code: usize) -> &'static str {
             "The installer did not complete. Nothing was changed; you can install the update manually from the release page."
         }
         INSTALL_CANCELLED => "The update was cancelled. Nothing was installed.",
+        INSTALL_FAILED_SIGNATURE => {
+            "The downloaded installer's signature did not validate, so it was deleted. Nothing was installed."
+        }
         _ => "The installer could not be started.",
     }
 }
@@ -460,22 +470,109 @@ fn download_verify_launch(
         .share_mode(FILE_SHARE_READ.0)
         .open(path)
         .map_err(|_| INSTALL_FAILED_DOWNLOAD)?;
-    hash_and_launch(&mut file, expected, || launch_installer(path))
+    hash_and_launch(
+        &mut file,
+        expected,
+        |f| verify_signature(f, path),
+        || launch_installer(path),
+    )
 }
 
-/// Hash an ALREADY-OPEN read-only handle and run `launch` only on a match.
-/// Split out from `download_verify_launch` so a test can assert that the
-/// launcher runs while the handle's share mode still denies writers.
+/// `TRUST_E_NOSIGNATURE`: the file carries no embedded signature.
+const TRUST_E_NOSIGNATURE: i32 = 0x800B_0100u32 as i32;
+
+/// Ask WinVerifyTrust about the embedded Authenticode signature of the
+/// ALREADY-OPEN installer handle (`WINTRUST_FILE_INFO.hFile`). The API
+/// requires a non-NULL path field and does not document hFile as taking
+/// precedence over it, so the real swap protection is the handle's SHARE
+/// MODE (`FILE_SHARE_READ`): it denies writers, renames and deletes for as
+/// long as the handle is open, which is the same handle whose bytes were
+/// hashed. Do not widen the share mode and still expect hFile to protect the
+/// check.
+///
+/// Policy is NOT decided here: `Unsigned` is returned as its own state so
+/// [`update::signature_allows_install`] stays the single place where the
+/// deliberately-unsigned product policy can later flip to signed-only.
+fn verify_signature(file: &std::fs::File, path: &std::path::Path) -> update::SignatureState {
+    use std::os::windows::io::AsRawHandle;
+
+    let path = wide(&path.to_string_lossy());
+    let mut file_info = WINTRUST_FILE_INFO {
+        cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
+        pcwszFilePath: PCWSTR(path.as_ptr()),
+        hFile: HANDLE(file.as_raw_handle()),
+        pgKnownSubject: std::ptr::null_mut(),
+    };
+    let mut data = WINTRUST_DATA {
+        cbStruct: std::mem::size_of::<WINTRUST_DATA>() as u32,
+        dwUIChoice: WTD_UI_NONE,
+        fdwRevocationChecks: WTD_REVOKE_NONE,
+        dwUnionChoice: WTD_CHOICE_FILE,
+        Anonymous: WINTRUST_DATA_0 {
+            pFile: &mut file_info,
+        },
+        dwStateAction: WTD_STATEACTION_VERIFY,
+        ..Default::default()
+    };
+    let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    // SAFETY: both structs point at live locals for the whole call, hFile is
+    // a valid read handle owned by the caller, and the state data opened by
+    // the first call is closed by the second on every path.
+    let status = unsafe {
+        let status = WinVerifyTrust(
+            HWND::default(),
+            &mut action,
+            &mut data as *mut WINTRUST_DATA as *mut core::ffi::c_void,
+        );
+        data.dwStateAction = WTD_STATEACTION_CLOSE;
+        let _ = WinVerifyTrust(
+            HWND::default(),
+            &mut action,
+            &mut data as *mut WINTRUST_DATA as *mut core::ffi::c_void,
+        );
+        status
+    };
+    signature_state_from_status(status)
+}
+
+/// Map a WinVerifyTrust status onto the policy state. A status other than
+/// S_OK / TRUST_E_NOSIGNATURE means an embedded signature EXISTS but did not
+/// validate (bad digest, expired, untrusted root, revoked, ...), so it fails
+/// closed - unlike the allowed-but-recorded `Unsigned`.
+fn signature_state_from_status(status: i32) -> update::SignatureState {
+    if status == 0 {
+        update::SignatureState::Valid
+    } else if status == TRUST_E_NOSIGNATURE {
+        update::SignatureState::Unsigned
+    } else {
+        update::SignatureState::Invalid
+    }
+}
+
+/// Hash an ALREADY-OPEN read-only handle, check its embedded signature, and
+/// run `launch` only when the hash matches AND the signature policy allows
+/// the state. Split out from `download_verify_launch` so tests can inject the
+/// trust result (`signature`) and assert that the launcher runs while the
+/// handle's share mode still denies writers.
 fn hash_and_launch(
     file: &mut std::fs::File,
     expected: &str,
+    signature: impl FnOnce(&std::fs::File) -> update::SignatureState,
     launch: impl FnOnce() -> Result<(), usize>,
 ) -> Result<(), usize> {
-    let actual = update::sha256_hex_of(file).map_err(|_| INSTALL_FAILED_HASH)?;
-    match update::verify_and_launch(expected, &actual, launch) {
-        Ok(update::LaunchDecision::Launched) => Ok(()),
-        Ok(update::LaunchDecision::HashMismatch) => Err(INSTALL_FAILED_HASH),
-        Err(code) => Err(code),
+    let actual = update::sha256_hex_of(&mut *file).map_err(|_| INSTALL_FAILED_HASH)?;
+    match update::verify_and_launch(expected, &actual, || {
+        // Hash matched: only now pay for the trust check (the slow path), on
+        // the same held handle and still before any launch.
+        let state = signature(file);
+        probe(&format!("host update: installer signature {state:?}"));
+        if !update::signature_allows_install(state) {
+            return Err(INSTALL_FAILED_SIGNATURE);
+        }
+        launch()
+    })? {
+        update::LaunchDecision::Launched => Ok(()),
+        update::LaunchDecision::HashMismatch => Err(INSTALL_FAILED_HASH),
     }
 }
 
@@ -547,6 +644,29 @@ mod update_install_tests {
     use super::*;
     use std::os::windows::fs::OpenOptionsExt;
 
+    /// Write `bytes` to a unique temp file and reopen it read-only with
+    /// FileShare.Read, the same handle shape `download_verify_launch` uses.
+    /// Returns (path, handle, sha256-hex of the bytes).
+    fn held_read_handle(tag: &str, bytes: &[u8]) -> (std::path::PathBuf, std::fs::File, String) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!(
+            "avro-host-{tag}-{}-{nanos}.bin",
+            std::process::id()
+        ));
+        std::fs::write(&path, bytes).unwrap();
+        let mut known = std::io::Cursor::new(bytes.to_vec());
+        let expected = update::sha256_hex_of(&mut known).unwrap();
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0)
+            .open(&path)
+            .unwrap();
+        (path, file, expected)
+    }
+
     /// B1 regression: the launcher must run while the held handle is
     /// read-only with FileShare.Read, so a writer attempt from INSIDE the
     /// launcher fails. (Windows also refuses to map an executable image
@@ -554,33 +674,97 @@ mod update_install_tests {
     /// closed first.)
     #[test]
     fn launcher_runs_while_the_held_handle_denies_writers() {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let path = std::env::temp_dir().join(format!(
-            "avro-host-hash-launch-test-{}-{nanos}.bin",
-            std::process::id()
-        ));
-        std::fs::write(&path, b"abc").unwrap();
-        let mut known = std::io::Cursor::new(b"abc".to_vec());
-        let expected = update::sha256_hex_of(&mut known).unwrap();
-
-        let mut file = std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(FILE_SHARE_READ.0)
-            .open(&path)
-            .unwrap();
+        let (path, mut file, expected) = held_read_handle("hash-launch", b"abc");
         let mut writer_blocked = false;
-        let result = hash_and_launch(&mut file, &expected, || {
-            writer_blocked = std::fs::OpenOptions::new().write(true).open(&path).is_err();
-            Ok(())
-        });
+        let result = hash_and_launch(
+            &mut file,
+            &expected,
+            |_| update::SignatureState::Valid,
+            || {
+                writer_blocked = std::fs::OpenOptions::new().write(true).open(&path).is_err();
+                Ok(())
+            },
+        );
         assert_eq!(result, Ok(()));
         assert!(
             writer_blocked,
             "the launcher ran while a writer could still open the file"
         );
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// E1 mapping: only TRUST_E_NOSIGNATURE is the allowed `Unsigned`
+    /// state; every other non-S_OK status is a present-but-invalid
+    /// signature and fails closed.
+    #[test]
+    fn wintrust_status_maps_to_the_policy_states() {
+        assert_eq!(
+            signature_state_from_status(0),
+            update::SignatureState::Valid
+        );
+        assert_eq!(
+            signature_state_from_status(TRUST_E_NOSIGNATURE),
+            update::SignatureState::Unsigned
+        );
+        // TRUST_E_BAD_DIGEST, CERT_E_EXPIRED, CERT_E_UNTRUSTEDROOT.
+        for status in [
+            0x8009_6010u32 as i32,
+            0x800B_0101u32 as i32,
+            0x800B_0109u32 as i32,
+        ] {
+            assert_eq!(
+                signature_state_from_status(status),
+                update::SignatureState::Invalid,
+                "status {status:#010x} must fail closed"
+            );
+        }
+    }
+
+    /// E1 decision seam: an embedded signature that does not validate is
+    /// fatal even for the deliberately-unsigned product - the launcher is
+    /// never reached.
+    #[test]
+    fn invalid_signature_never_reaches_the_launcher() {
+        let (path, mut file, expected) = held_read_handle("sig-invalid", b"abc");
+        let mut launched = false;
+        let result = hash_and_launch(
+            &mut file,
+            &expected,
+            |_| update::SignatureState::Invalid,
+            || {
+                launched = true;
+                Ok(())
+            },
+        );
+        assert_eq!(result, Err(INSTALL_FAILED_SIGNATURE));
+        assert!(
+            !launched,
+            "an invalid signature must never run the installer"
+        );
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// E1 policy: the product is deliberately unsigned (maintainer ruling
+    /// 2026-12-15), so TRUST_E_NOSIGNATURE is allowed-but-recorded, not
+    /// fatal. A future signing policy flips this in ONE place
+    /// (`update::signature_allows_install`), not here.
+    #[test]
+    fn unsigned_signature_still_reaches_the_launcher() {
+        let (path, mut file, expected) = held_read_handle("sig-unsigned", b"abc");
+        let mut launched = false;
+        let result = hash_and_launch(
+            &mut file,
+            &expected,
+            |_| update::SignatureState::Unsigned,
+            || {
+                launched = true;
+                Ok(())
+            },
+        );
+        assert_eq!(result, Ok(()));
+        assert!(launched, "an unsigned installer must still install today");
         drop(file);
         let _ = std::fs::remove_file(&path);
     }
@@ -1998,8 +2182,9 @@ fn about_box(owner: HWND) {
 fn ask_install_consent(owner: HWND, tag: &str) -> bool {
     let body = wide(&format!(
         "Download and install Avro Keyboard {tag}?\n\n\
-         The installer's SHA-256 checksum is verified against the release \
-         before it runs. The host closes while the installer works."
+         The installer's SHA-256 checksum is verified against the release, \
+         and its embedded signature is checked when present, before it runs. \
+         The host closes while the installer works."
     ));
     let title = wide("Avro Keyboard update");
     // SAFETY: MessageBoxW with local wide buffers and a window handle owned
