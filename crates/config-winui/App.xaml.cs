@@ -23,6 +23,7 @@ public partial class App : Application
     /// a duplicate launch win the next race.
     static Mutex? _singleInstanceMutex;
     static EventWaitHandle? _showEvent;
+    static bool _runtimeNotified;
 
     public static MainWindow? Main { get; private set; }
 
@@ -36,9 +37,15 @@ public partial class App : Application
         try { DebugLog.Configure(Persist.LoadDebugLogging()); } catch { }
         UnhandledException += (s, e) =>
         {
-            var policy = ExceptionPolicy.Decide(DebugLog.Enabled, startup: Main is null, canContinue: true);
+            var policy = ExceptionPolicy.Decide(DebugLog.Enabled, startup: Main is null, canContinue: true, alreadyNotified: _runtimeNotified);
             if (policy.Log) Log($"UnhandledException: {e.Message}\n{e.Exception}");
-            if (policy.Notify) NotifyFatal();
+            if (policy.Notify)
+            {
+                NotifyFatal();
+                // One runtime dialog per session; the flag is irrelevant when
+                // the process is about to exit.
+                _runtimeNotified |= policy.Continue;
+            }
             // Take ownership: a handled exception must not take the process
             // down silently just because there is no log to look at.
             e.Handled = true;

@@ -42,6 +42,28 @@ public class ExceptionPolicyTests
         Assert.False(p.Continue);
     }
 
+    [Fact]
+    public void Runtime_error_with_logging_off_notifies_only_once_per_session()
+    {
+        // A fault on a repeating path (layout pass, timer, per-keystroke
+        // callback) must not stack one modal box per occurrence.
+        var first = ExceptionPolicy.Decide(debugLogging: false, startup: false, canContinue: true);
+        var second = ExceptionPolicy.Decide(debugLogging: false, startup: false, canContinue: true, alreadyNotified: true);
+        Assert.True(first.Notify);
+        Assert.False(second.Notify);
+        Assert.True(second.Continue);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Startup_error_notifies_even_after_a_runtime_dialog(bool debugLogging)
+    {
+        var p = ExceptionPolicy.Decide(debugLogging, startup: true, canContinue: true, alreadyNotified: true);
+        Assert.True(p.Notify);
+        Assert.False(p.Continue);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

@@ -11,13 +11,17 @@ public readonly record struct ExceptionPolicy(bool Log, bool Notify, bool Contin
     /// launch and the process exits after notifying.</param>
     /// <param name="canContinue">The event can suppress termination at all
     /// (WinUI UnhandledException can; AppDomain.UnhandledException cannot).</param>
-    public static ExceptionPolicy Decide(bool debugLogging, bool startup, bool canContinue) =>
+    /// <param name="alreadyNotified">A runtime dialog was already shown this
+    /// session: a repeating fault must not stack modal boxes.</param>
+    public static ExceptionPolicy Decide(bool debugLogging, bool startup, bool canContinue, bool alreadyNotified = false) =>
         new(
             Log: debugLogging,
             // A startup failure must always reach the user: the log alone is
             // invisible and the app is about to die. At runtime the log is
-            // enough when it is on; with it off the dialog is the only trace.
-            Notify: startup || !debugLogging,
+            // enough when it is on; with it off the dialog is the only trace -
+            // shown once per session, since a fault on a repeating path would
+            // otherwise open a modal box per occurrence.
+            Notify: startup || (!debugLogging && !alreadyNotified),
             // Suppress termination only while the app can keep running: a
             // startup failure has no window to keep, so it exits after the
             // dialog instead of lingering as a windowless process.
