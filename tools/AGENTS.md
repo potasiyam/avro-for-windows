@@ -18,6 +18,7 @@ Nearest-file-wins context for `tools/*.ps1` and the workflow YAMLs. Project-wide
 - `tools\check-agents-size.ps1` — repo-local chain cap (root + deepest AGENTS.md), not the Codex default; also asserts per-file budgets.
 - `tools\check-doc-links.ps1` — Markdown links resolve in-repo or name a manifest avro-docs path; scans bare avro-docs URLs in source comments; **enforces the md allowlist** — the repo carries only the named instruction/readme/legal md files, no `docs/` directory (narrative docs live in the avro-docs repo).
 - `tools\log-gate.ps1` — zero user-content paths in production logging.
+- `tools\uat-setup-upgrade.ps1` — #49 Burn bundle upgrade UAT (pre-release -> stable / pre-release -> pre-release): elevated Sandbox/VM, asserts the ARP bundle transition plus cleanup, `-SelfTest` fixture mode; exits 0 only on PASS. Run it before a stable tag that follows a pre-release.
 - Anything load-bearing must be a script EXIT CODE, not a model-evaluated "done" check.
 
 ## Script discipline (PowerShell 5.1)
