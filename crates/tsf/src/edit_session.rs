@@ -88,6 +88,10 @@ pub(crate) struct EditSession {
     /// synchronous lock either as the outer HRESULT or as the returned session
     /// HRESULT).
     ran: Rc<Cell<bool>>,
+    /// Activation epoch at request time. A queued session granted after
+    /// Deactivate (or a later Activate) is stale: the engine was reset and
+    /// the context belongs to the old activation. `DoEditSession` drops it.
+    epoch: u64,
 }
 
 impl EditSession {
@@ -97,6 +101,7 @@ impl EditSession {
         context: ITfContext,
         action: SessionAction,
         ran: Rc<Cell<bool>>,
+        epoch: u64,
     ) -> Self {
         Self {
             svc,
@@ -104,6 +109,7 @@ impl EditSession {
             context,
             action,
             ran,
+            epoch,
         }
     }
 }
@@ -637,6 +643,19 @@ impl ITfEditSession_Impl for EditSession_Impl {
         self.ran.set(true);
         // SAFETY: `svc` points at the TextService_Impl that created this child object; the child is kept alive by the service's IUnknown hold and TSF invokes it only on the service's apartment thread while that pointer is valid (see the constructor that received it).
         let svc = unsafe { &*self.svc };
+        // A queued TF_ES_ASYNC session can be granted AFTER Deactivate (the
+        // session's keep_alive is then the only live reference) and even after
+        // a later Activate: the engine was reset and this context belongs to
+        // the old activation. Dropping it here is what keeps the next
+        // activation from starting with a stale buffer/composition.
+        if self.epoch != svc.activation_epoch() {
+            crate::alog!(
+                "edit session from a stale activation dropped (epoch {} != {})",
+                self.epoch,
+                svc.activation_epoch()
+            );
+            return Ok(());
+        }
         let result = unsafe {
             match self.action.clone() {
                 // Advance the engine INSIDE the session — only when it

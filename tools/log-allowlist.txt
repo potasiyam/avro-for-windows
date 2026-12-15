@@ -60,6 +60,7 @@ DllRegisterServer: TSF sees bn-BD profile immediately: {visible}
 DoEditSession Cancel (empty)
 DoEditSession Commit
 DoEditSession PredictSelect({idx})
+edit session from a stale activation dropped (epoch {} != {})
 EN
 EndComposition (cancel) failed: {e}
 EndComposition failed: {e}

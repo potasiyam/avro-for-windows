@@ -353,6 +353,11 @@ pub struct TextService {
     /// Last session-active-gate answer, to log transitions only (see
     /// `eat_key`).
     was_session_us: Cell<bool>,
+    /// Activation epoch: bumped at Activate AND Deactivate. A queued
+    /// (TF_ES_ASYNC) edit session captures it when requested and drops
+    /// itself if it is granted after the epoch moved — the engine reset and
+    /// the context it was built against belong to an activation that ended.
+    activation_epoch: Cell<u64>,
     /// Thread manager passed to `Activate`, kept for `Deactivate`.
     thread_mgr: RefCell<Option<ITfThreadMgr>>,
     /// `TfClientId` from `Activate` — used for edit sessions + key-sink (un)advise.
@@ -394,6 +399,11 @@ pub struct TextService {
     /// swallow that new key indefinitely — a VK mismatch invalidates it.
     /// 0 = nothing pending (VK 0 is never a real keystroke VK).
     test_key_down_pending: Cell<u32>,
+    /// When the pending entry was recorded. The dedup expires after
+    /// `TEST_KEY_DEDUP_WINDOW` (see `test_key_duplicate`): a host that never
+    /// delivers the matching key-up or OnKeyDown cannot swallow a genuinely
+    /// repeated key forever.
+    test_key_down_at: Cell<Option<std::time::Instant>>,
     /// Word-active edge tracker: the candidate view resets to page 0 when a
     /// NEW word starts (empty->composing transition).
     word_active: Cell<bool>,
@@ -535,6 +545,7 @@ impl TextService {
             engine: RefCell::new(engine),
             reconversion_ring: RefCell::new(VecDeque::new()),
             was_session_us: Cell::new(true),
+            activation_epoch: Cell::new(0),
             // Baseline for the settings-version poll: don't reload for a
             // change that predates this TIP's activation.
             settings_ver: Cell::new(crate::settings::settings_version()),
@@ -550,6 +561,7 @@ impl TextService {
             last_ctx: RefCell::new(None),
             caret_anchor: RefCell::new(None),
             test_key_down_pending: Cell::new(0),
+            test_key_down_at: Cell::new(None),
             word_active: Cell::new(false),
             keystroke_t0: Cell::new(None),
             ui_mgr: RefCell::new(None),
@@ -580,6 +592,13 @@ impl TextService {
     /// The open composition, if any (cloned interface ref).
     pub(crate) fn composition(&self) -> Option<ITfComposition> {
         self.composition.borrow().clone()
+    }
+
+    /// Current activation epoch: queued edit sessions capture it at request
+    /// time and validate themselves against it when the host grants them
+    /// (see `EditSession::DoEditSession`).
+    pub(crate) fn activation_epoch(&self) -> u64 {
+        self.activation_epoch.get()
     }
 
     pub(crate) fn set_composition(&self, comp: ITfComposition) {
@@ -670,6 +689,9 @@ impl Drop for TextService {
 impl ITfTextInputProcessor_Impl for TextService_Impl {
     fn Activate(&self, ptim: Ref<ITfThreadMgr>, tid: u32) -> Result<()> {
         let thread_mgr = ptim.ok()?;
+        // A new activation invalidates every edit session queued by a
+        // previous one (see `EditSession::DoEditSession`).
+        self.activation_epoch.set(self.activation_epoch.get() + 1);
         self.client_id.set(tid);
         // Re-read settings on activation so config changes apply live (the
         // engine re-parses the whole buffer each keystroke, so an option flip
@@ -834,6 +856,10 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
     }
 
     fn Deactivate(&self) -> Result<()> {
+        // Any session still queued from this activation is stale the moment
+        // it ends: bump the epoch BEFORE the engine reset so a late grant
+        // (keep_alive keeps us alive) cannot mutate post-Deactivate state.
+        self.activation_epoch.set(self.activation_epoch.get() + 1);
         // SAFETY: pointerless Win32 thread/state query; nothing to violate.
         crate::badge::tip_deactivated(unsafe {
             windows::Win32::System::Threading::GetCurrentThreadId()
@@ -922,6 +948,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         // Deactivate drops the whole key state — a stale pending entry here
         // would swallow the first key after reactivation.
         self.test_key_down_pending.set(0);
+        self.test_key_down_at.set(None);
         if let Some(thread_mgr) = thread_mgr {
             // SAFETY: unadvise/remove with the cookie or handle returned by the matching Advise/Add earlier in this object's lifetime.
             unsafe {
@@ -1003,7 +1030,17 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
         // probed (see probe_pill_editable_context). Pushes are ordered
         // AFTER the stack update (the context is already the top), so the
         // pushed context is a valid probe target inline.
-        self.probe_pill_editable_context(pic.ok().ok(), false);
+        //
+        // #36 LENS 4 finding 3: the same push changes the top the document
+        // sinks (text-edit + layout) are advised on. Follow it exactly like
+        // the OnSetFocus path, or caret-away commits and layout re-anchoring
+        // stop firing in apps that push contexts. Clone the interface out of
+        // the Ref first: every helper below scopes its RefCell borrows to a
+        // single statement and never holds one across a COM call.
+        let ctx = pic.ok().ok().cloned();
+        self.init_text_edit_sink_ctx(ctx.as_ref());
+        self.advise_text_layout_sink_ctx(ctx.as_ref());
+        self.probe_pill_editable_context(ctx.as_ref(), false);
         self.sync_mode_pill_visibility();
         Ok(())
     }
@@ -1031,12 +1068,22 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
             // nothing to show: forget the cached answer AND close the gate,
             // or a pill created later by refresh_mode_pill would show from
             // the popped context's stale 'editable' until the next event.
+            //
+            // The document sinks cannot be re-advised either - the new top is
+            // unknowable until the stack settles, and advising the popped
+            // context is what we are trying to avoid. The next focus/push
+            // event re-advises them; this branch is the Wine/ReactOS shape,
+            // not the Windows one (where GetTop already answers the new top).
             if !self.post_deferred_pill_probe() {
                 *self.pill_probed_ctx.borrow_mut() = None;
                 self.pill_editable_context.set(false);
             }
             return Ok(());
         }
+        // Pop completed: the new top owns the document sinks too (#36 LENS 4
+        // finding 3) - same advise shape as OnSetFocus/OnPushContext.
+        self.init_text_edit_sink_ctx(ctx.as_ref());
+        self.advise_text_layout_sink_ctx(ctx.as_ref());
         self.probe_pill_editable_context(ctx.as_ref(), false);
         self.sync_mode_pill_visibility();
         Ok(())
@@ -1142,16 +1189,23 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
     /// that deliver both.
     fn OnTestKeyDown(&self, pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
         let vk = wparam.0 as u32;
-        if self.test_key_down_pending.get() == vk {
+        let now = std::time::Instant::now();
+        let pending_age = self
+            .test_key_down_at
+            .get()
+            .map(|at| now.saturating_duration_since(at));
+        if Self::test_key_duplicate(self.test_key_down_pending.get(), pending_age, vk, lparam.0) {
             return Ok(BOOL(1));
         }
         // A different VK while a stale pending entry exists (its matching
         // OnKeyDown never arrived) invalidates the pending entry — process
         // this key normally instead of swallowing it.
         self.test_key_down_pending.set(0);
+        self.test_key_down_at.set(None);
         let eaten = self.process_key(&pic, vk, lparam.0);
         if eaten {
             self.test_key_down_pending.set(vk);
+            self.test_key_down_at.set(Some(now));
         }
         Ok(BOOL(eaten as i32))
     }
@@ -1159,6 +1213,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
     fn OnKeyDown(&self, pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
         let vk = wparam.0 as u32;
         let pending = self.test_key_down_pending.replace(0);
+        self.test_key_down_at.set(None);
         if pending != 0 && pending == vk {
             // Already processed (and eaten) in OnTestKeyDown.
             return Ok(BOOL(1));
@@ -1168,10 +1223,14 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         Ok(BOOL(self.process_key(&pic, vk, lparam.0) as i32))
     }
 
-    fn OnTestKeyUp(&self, _pic: Ref<ITfContext>, _wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
+    fn OnTestKeyUp(&self, _pic: Ref<ITfContext>, wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
+        // A released key ends the dedup window: the next keydown with the
+        // same VK is a NEW press, not Word 2010's duplicate callback.
+        self.clear_pending_test_key(wparam.0 as u32);
         Ok(BOOL(0))
     }
-    fn OnKeyUp(&self, _pic: Ref<ITfContext>, _wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
+    fn OnKeyUp(&self, _pic: Ref<ITfContext>, wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
+        self.clear_pending_test_key(wparam.0 as u32);
         Ok(BOOL(0))
     }
     fn OnPreservedKey(
@@ -1292,30 +1351,8 @@ impl TextService_Impl {
                 _ => {}
             }
         }
-        // Session gate: per-thread activation outlives
-        // a session-default switch-out, and GetActiveProfile answers
-        // stale-ours after a programmatic switch — the thread's OWN HKL is
-        // ground truth for the keystroke at hand. Our en-US profile being
-        // session-active passes despite an English HKL (deliberate input
-        // method). Fail-open by design.
-        let hkl_bangla = crate::active::thread_layout_is_bangla();
-        let english_ours = crate::active::session_profile_is_english_avro();
-        let session_us = crate::active::gate_passes(
-            crate::active::we_are_session_active(),
-            hkl_bangla,
-            english_ours,
-        );
-        if session_us != self.was_session_us.get() {
-            crate::alog!(
-                "session-active gate: ours={} hkl_bangla={} en_avro={} (was={})",
-                session_us,
-                hkl_bangla,
-                english_ours,
-                self.was_session_us.get()
-            );
-            self.was_session_us.set(session_us);
-        }
-        if !session_us {
+        // Session gate (see `session_gate_passes`).
+        if !self.session_gate_passes() {
             return BOOL(0);
         }
         // VK_PACKET (software keyboards / SendInput unicode): the char comes
@@ -1331,6 +1368,38 @@ impl TextService_Impl {
             .borrow()
             .is_key_needed(vk, ch, self.is_composing());
         BOOL(needed as i32)
+    }
+
+    /// The session-active half of `eat_key`'s gate: per-thread activation
+    /// outlives a session-default switch-out, and GetActiveProfile answers
+    /// stale-ours after a programmatic switch — the thread's OWN HKL is
+    /// ground truth for the keystroke at hand. Our en-US profile being
+    /// session-active passes despite an English HKL (deliberate input
+    /// method). Fail-open by design.
+    fn session_gate_passes(&self) -> bool {
+        // #179-style test seam: the gate reads the REAL thread HKL and the
+        // TSF profile, neither of which a unit test can seed (changing the
+        // desktop keyboard layout is not hermetic). Tests force the answer;
+        // compiled out of non-test builds.
+        #[cfg(test)]
+        if let Some(forced) = SESSION_GATE_OVERRIDE.with(|c| c.get()) {
+            return forced;
+        }
+        let hkl_bangla = crate::active::thread_layout_is_bangla();
+        let english_ours = crate::active::session_profile_is_english_avro();
+        let session_ours = crate::active::we_are_session_active();
+        let session_us = crate::active::gate_passes(session_ours, hkl_bangla, english_ours);
+        if session_us != self.was_session_us.get() {
+            crate::alog!(
+                "session-active gate: ours={} hkl_bangla={} en_avro={} (was={})",
+                session_ours,
+                hkl_bangla,
+                english_ours,
+                self.was_session_us.get()
+            );
+            self.was_session_us.set(session_us);
+        }
+        session_us
     }
 
     /// The shared composition sink (created lazily, kept for the service
@@ -1379,6 +1448,48 @@ impl TextService_Impl {
     pub(crate) fn dismiss_predictions(&self) {
         self.engine.borrow_mut().leave_predicting();
         self.refresh_candidate_window();
+    }
+
+    /// How long a `test_key_down_pending` entry stays eligible for dedup.
+    /// Word 2010's duplicate OnTestKeyDown calls arrive back-to-back (same
+    /// input event, microseconds apart); a human re-press of the same key
+    /// takes tens of milliseconds at minimum, and auto-repeat is excluded by
+    /// the previous-key-state bit. 50 ms is orders of magnitude above the
+    /// duplicate gap and below any real repeat, so the window only ever
+    /// saves one key in a host that delivers neither key-up nor OnKeyDown.
+    const TEST_KEY_DEDUP_WINDOW: std::time::Duration = std::time::Duration::from_millis(50);
+
+    /// Is this OnTestKeyDown call a duplicate of the pending one? ONLY the
+    /// Word-2010 shape (same VK, same key event, answered twice) dedups:
+    /// - VK_PACKET is never a duplicate: every packet is a distinct
+    ///   character (OSK/SendInput), so two identical taps must both reach
+    ///   `process_key`;
+    /// - an auto-repeat (LPARAM bit 30 = previous key state) is a new key
+    ///   event, not a duplicate callback;
+    /// - the entry expires after `TEST_KEY_DEDUP_WINDOW`;
+    /// - a key-up clears it (`clear_pending_test_key`), so a re-press after
+    ///   release is always processed.
+    fn test_key_duplicate(
+        pending_vk: u32,
+        pending_age: Option<std::time::Duration>,
+        vk: u32,
+        lparam: isize,
+    ) -> bool {
+        let auto_repeat = (lparam as usize) & (1 << 30) != 0;
+        pending_vk != 0
+            && pending_vk == vk
+            && vk != avro_keyboard_parser::engine::vk::VK_PACKET
+            && !auto_repeat
+            && pending_age.is_some_and(|age| age <= Self::TEST_KEY_DEDUP_WINDOW)
+    }
+
+    /// Forget the OnTestKeyDown dedup entry when `vk` is released (a pending
+    /// entry for a different VK belongs to a key that is still down).
+    fn clear_pending_test_key(&self, vk: u32) {
+        if self.test_key_down_pending.get() == vk {
+            self.test_key_down_pending.set(0);
+            self.test_key_down_at.set(None);
+        }
     }
 
     /// Shared key processing (weasel `_ProcessKeyEvent` shape) — called from
@@ -1571,17 +1682,26 @@ impl TextService_Impl {
     /// Same shape as `advise_text_layout_sink`: unadvise-then-advise, each
     /// sink keeping its own ctx/cookie pair.
     fn init_text_edit_sink(&self, dim: Option<&ITfDocumentMgr>) {
+        let top = dim.and_then(|dim| {
+            // SAFETY: read-only document-manager query; out is an owned interface ref.
+            unsafe { dim.GetTop().ok() }
+        });
+        self.init_text_edit_sink_ctx(top.as_ref());
+    }
+
+    /// [`init_text_edit_sink`] on an already-resolved top context (push/pop
+    /// paths have the context itself, not a document manager).
+    fn init_text_edit_sink_ctx(&self, top: Option<&ITfContext>) {
         self.unadvise_text_edit_sink();
-        let Some(dim) = dim else { return };
+        let Some(top) = top else { return };
         // SAFETY: COM call on an interface obtained/validated above in the same function; out-params are locals; failures are handled, never unwrapped.
         unsafe {
-            let Ok(top) = dim.GetTop() else { return };
             let Ok(source) = top.cast::<ITfSource>() else {
                 return;
             };
             if let Ok(cookie) = source.AdviseSink(&ITfTextEditSink::IID, self.as_interface_ref()) {
                 self.text_edit_sink_cookie.set(cookie);
-                *self.text_edit_sink_ctx.borrow_mut() = Some(top);
+                *self.text_edit_sink_ctx.borrow_mut() = Some(top.clone());
             }
         }
     }
@@ -1609,18 +1729,26 @@ impl TextService_Impl {
     /// focused document's top context (unadvising any previous first); `None`
     /// just unadvises. Kept separate so each sink has its own ctx/cookie.
     fn advise_text_layout_sink(&self, dim: Option<&ITfDocumentMgr>) {
+        let top = dim.and_then(|dim| {
+            // SAFETY: read-only document-manager query; out is an owned interface ref.
+            unsafe { dim.GetTop().ok() }
+        });
+        self.advise_text_layout_sink_ctx(top.as_ref());
+    }
+
+    /// [`advise_text_layout_sink`] on an already-resolved top context.
+    fn advise_text_layout_sink_ctx(&self, top: Option<&ITfContext>) {
         self.unadvise_text_layout_sink();
-        let Some(dim) = dim else { return };
+        let Some(top) = top else { return };
         // SAFETY: COM call on an interface obtained/validated above in the same function; out-params are locals; failures are handled, never unwrapped.
         unsafe {
-            let Ok(top) = dim.GetTop() else { return };
             let Ok(source) = top.cast::<ITfSource>() else {
                 return;
             };
             if let Ok(cookie) = source.AdviseSink(&ITfTextLayoutSink::IID, self.as_interface_ref())
             {
                 self.text_layout_sink_cookie.set(cookie);
-                *self.text_layout_sink_ctx.borrow_mut() = Some(top);
+                *self.text_layout_sink_ctx.borrow_mut() = Some(top.clone());
             }
         }
     }
@@ -2364,6 +2492,7 @@ impl TextService_Impl {
             ctx.clone(),
             action,
             ran.clone(),
+            self.activation_epoch(),
         )
         .into_object()
         .into_interface::<ITfEditSession>();
@@ -2406,6 +2535,9 @@ thread_local! {
     /// #179 test seam (see `modifiers_pressed`): Some(true) = a modifier
     /// is held, Some(false) = none held, None = read the real state.
     static MODIFIERS_HELD_OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
+    /// Test seam for the session-active gate (see `session_gate_passes`):
+    /// Some(x) forces the answer; None reads the real HKL/profile.
+    static SESSION_GATE_OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
 /// True if a modifier (Ctrl/Alt/Win) is currently held — those combos are app
@@ -2740,6 +2872,46 @@ mod tests {
         assert!(!e.is_key_needed(avro_keyboard_parser::engine::vk::VK_PACKET, '\0', false));
     }
 
+    // #36 LENS 4 finding 1 decision table: dedup ONLY the Word-2010
+    // duplicate-callback shape. A VK_PACKET, an auto-repeat, an expired
+    // entry, or a different VK must always be processed.
+    #[test]
+    fn test_key_duplicate_only_matches_a_fresh_same_vk_event() {
+        use std::time::Duration;
+        let fresh = Some(Duration::from_millis(1));
+        let auto_repeat = 1 << 30;
+        // Word 2010 double call: same VK, fresh, no repeat bit -> duplicate.
+        assert!(TextService_Impl::test_key_duplicate(0x41, fresh, 0x41, 1));
+        // VK_PACKET is never a duplicate: every OSK/SendInput packet is a
+        // distinct character, so two identical taps must both be processed.
+        assert!(!TextService_Impl::test_key_duplicate(
+            0xE7,
+            fresh,
+            0xE7,
+            ('a' as isize) << 16
+        ));
+        // Auto-repeat (previous key state set) is a new key event.
+        assert!(!TextService_Impl::test_key_duplicate(
+            0x41,
+            fresh,
+            0x41,
+            auto_repeat
+        ));
+        // The entry expired: process the key rather than swallow it.
+        assert!(!TextService_Impl::test_key_duplicate(
+            0x41,
+            Some(TextService_Impl::TEST_KEY_DEDUP_WINDOW + Duration::from_millis(1)),
+            0x41,
+            1
+        ));
+        // No recorded timestamp (cleared/never set) is not a duplicate.
+        assert!(!TextService_Impl::test_key_duplicate(0x41, None, 0x41, 1));
+        // A different VK invalidates the entry.
+        assert!(!TextService_Impl::test_key_duplicate(0x41, fresh, 0x42, 1));
+        // Nothing pending.
+        assert!(!TextService_Impl::test_key_duplicate(0, fresh, 0, 1));
+    }
+
     #[test]
     fn letters_use_logical_shift_others_use_raw() {
         // Avro (KeyboardFunctions.pas + clsE2BCharBased.MyProcessVKeyDown):
@@ -2861,7 +3033,17 @@ mod tests {
         #[derive(Default)]
         struct SinkState {
             advised: RefCell<Option<(GUID, windows::core::IUnknown, u32)>>,
+            /// Every IID advised on THIS context (the single `advised` slot
+            /// keeps only the last) - lets a test assert that both document
+            /// sinks were advised.
+            advised_log: RefCell<Vec<GUID>>,
             requests: RefCell<Vec<(u32, TF_CONTEXT_EDIT_CONTEXT_FLAGS)>>,
+            /// #36 LENS 4 finding 2: hold edit sessions instead of running
+            /// them (models the queued TF_ES_ASYNC grant that can arrive
+            /// after Deactivate). The same session object is re-requested by
+            /// the sync->async fallback, so only the latest is kept.
+            queue_sessions: Cell<bool>,
+            queued: RefCell<Option<ITfEditSession>>,
             /// #24 probe answers: the session is refused outright.
             refuse_session: Cell<bool>,
             /// #24 probe answers: no focused selection range.
@@ -2887,6 +3069,12 @@ mod tests {
                 self.state.requests.borrow_mut().push((tid, dwflags));
                 if self.state.refuse_session.get() {
                     return Err(windows::core::Error::from(E_UNEXPECTED));
+                }
+                if self.state.queue_sessions.get() {
+                    if let Ok(session) = pes.ok() {
+                        *self.state.queued.borrow_mut() = Some(session.clone());
+                    }
+                    return Ok(HRESULT(0));
                 }
                 if self.state.readonly_session.get() {
                     // A READWRITE request on a read-only document: TSF
@@ -3005,6 +3193,7 @@ mod tests {
                 let unk = punk
                     .cloned()
                     .ok_or_else(|| windows::core::Error::from(E_POINTER))?;
+                self.state.advised_log.borrow_mut().push(guid);
                 *self.state.advised.borrow_mut() = Some((guid, unk, cookie));
                 Ok(cookie)
             }
@@ -3340,6 +3529,139 @@ mod tests {
             assert!(state.advised.borrow().is_some());
         }
 
+        // #36 LENS 4 finding 1: a host that delivers keys ONLY through the
+        // test sink must get EVERY genuinely repeated key processed. A
+        // repeated key is keydown → keyup → keydown; the Word-2010
+        // double-call dedup must not answer the second keydown "eaten"
+        // without process_key once the key was released in between.
+        #[test]
+        fn repeated_key_after_key_up_is_processed_every_time() {
+            let svc = TextService::with_autocorrect(avro_keyboard_parser::Autocorrect::empty())
+                .into_object();
+            SESSION_GATE_OVERRIDE.with(|c| c.set(Some(true)));
+            MODIFIERS_HELD_OVERRIDE.with(|c| c.set(Some(false)));
+            let (ctx, _state) = test_context();
+            let sink: ITfKeyEventSink = svc.to_interface();
+            // Plain 'A' keydown: repeat count 1, previous state 0.
+            let lparam = LPARAM(1);
+            unsafe {
+                assert_eq!(
+                    sink.OnTestKeyDown(&ctx, WPARAM(0x41), lparam).unwrap(),
+                    BOOL(1)
+                );
+                // The host delivers the matching key-up...
+                let _ = sink.OnTestKeyUp(&ctx, WPARAM(0x41), lparam).unwrap();
+                // ...so the next keydown is a NEW press, not a duplicate.
+                assert_eq!(
+                    sink.OnTestKeyDown(&ctx, WPARAM(0x41), lparam).unwrap(),
+                    BOOL(1)
+                );
+            }
+            assert_eq!(
+                svc.engine.borrow().buffer(),
+                "aa",
+                "a re-pressed key must reach the engine, not be deduped"
+            );
+            SESSION_GATE_OVERRIDE.with(|c| c.set(None));
+            MODIFIERS_HELD_OVERRIDE.with(|c| c.set(None));
+        }
+
+        // The other half of the dedup contract: Word 2010 calls
+        // OnTestKeyDown twice for ONE physical key (no key-up in between) and
+        // the second call must stay "eaten" without processing again.
+        #[test]
+        fn duplicate_test_key_down_without_key_up_is_deduped() {
+            let svc = TextService::with_autocorrect(avro_keyboard_parser::Autocorrect::empty())
+                .into_object();
+            SESSION_GATE_OVERRIDE.with(|c| c.set(Some(true)));
+            MODIFIERS_HELD_OVERRIDE.with(|c| c.set(Some(false)));
+            let (ctx, _state) = test_context();
+            let sink: ITfKeyEventSink = svc.to_interface();
+            let lparam = LPARAM(1);
+            unsafe {
+                assert_eq!(
+                    sink.OnTestKeyDown(&ctx, WPARAM(0x41), lparam).unwrap(),
+                    BOOL(1)
+                );
+                assert_eq!(
+                    sink.OnTestKeyDown(&ctx, WPARAM(0x41), lparam).unwrap(),
+                    BOOL(1)
+                );
+            }
+            assert_eq!(
+                svc.engine.borrow().buffer(),
+                "a",
+                "Word 2010's duplicate callback must not process the key twice"
+            );
+            SESSION_GATE_OVERRIDE.with(|c| c.set(None));
+            MODIFIERS_HELD_OVERRIDE.with(|c| c.set(None));
+        }
+
+        // #36 LENS 4 finding 3: TSF changes the top context via push/pop
+        // without a document focus change. The document sinks (text-edit +
+        // layout) must follow the new top exactly as they do on OnSetFocus,
+        // or they stay advised on the old context and caret-away commits /
+        // layout re-anchoring stop firing in apps that push contexts.
+        #[test]
+        fn context_push_and_pop_move_the_document_sinks() {
+            let svc = TextService::with_autocorrect(avro_keyboard_parser::Autocorrect::empty())
+                .into_object();
+            let (base_ctx, _base_state) = test_context();
+            let dim: ITfDocumentMgr = TestDocMgr {
+                top: base_ctx.clone(),
+            }
+            .into_object()
+            .to_interface();
+            let sink: ITfThreadMgrEventSink = svc.to_interface();
+            unsafe {
+                sink.OnSetFocus(&dim, None).unwrap();
+                // Baseline: focus advised the sinks on the base context.
+                assert!(svc
+                    .text_layout_sink_ctx
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|c| TextService_Impl::same_com_object(c, &base_ctx)));
+
+                let (pushed_ctx, pushed_state) = test_context();
+                sink.OnPushContext(&pushed_ctx).unwrap();
+                for (what, ctx) in [
+                    ("text-edit", svc.text_edit_sink_ctx.borrow().clone()),
+                    ("layout", svc.text_layout_sink_ctx.borrow().clone()),
+                ] {
+                    assert!(
+                        ctx.as_ref()
+                            .is_some_and(|c| TextService_Impl::same_com_object(c, &pushed_ctx)),
+                        "{what} sink must be advised on the pushed context"
+                    );
+                }
+                let advised = pushed_state.advised_log.borrow();
+                assert!(advised.contains(&ITfTextEditSink::IID));
+                assert!(advised.contains(&ITfTextLayoutSink::IID));
+                drop(advised);
+
+                // A completed pop: the document manager's top is the base
+                // context again (OnPopContext fires before the stack update on
+                // some managers, after on others - this is the after shape).
+                let dim2: ITfDocumentMgr = TestDocMgr {
+                    top: base_ctx.clone(),
+                }
+                .into_object()
+                .to_interface();
+                *svc.last_dim.borrow_mut() = Some(dim2);
+                sink.OnPopContext(&pushed_ctx).unwrap();
+                for (what, ctx) in [
+                    ("text-edit", svc.text_edit_sink_ctx.borrow().clone()),
+                    ("layout", svc.text_layout_sink_ctx.borrow().clone()),
+                ] {
+                    assert!(
+                        ctx.as_ref()
+                            .is_some_and(|c| TextService_Impl::same_com_object(c, &base_ctx)),
+                        "{what} sink must follow the pop back to the new top"
+                    );
+                }
+            }
+        }
+
         // ---- #24: the mode pill's editable-text-context gate ----------------
 
         #[test]
@@ -3573,6 +3895,58 @@ mod tests {
             );
             assert_eq!(svc.text_edit_sink_cookie.get(), u32::MAX);
             assert!(svc.text_edit_sink_ctx.borrow().is_none());
+        }
+
+        // #36 LENS 4 finding 2: a TF_ES_ASYNC session can be granted AFTER
+        // Deactivate released the service-side references. The session pins
+        // the service (keep_alive), so without an activation epoch the engine
+        // it advances belongs to the NEXT activation: is_composing() starts
+        // true with a stale buffer and the preedit targets an old context.
+        #[test]
+        fn queued_session_is_dropped_after_deactivate() {
+            let svc = TextService::with_autocorrect(avro_keyboard_parser::Autocorrect::empty())
+                .into_object();
+            let (ctx, state) = test_context();
+            state.queue_sessions.set(true);
+            svc.request(&ctx, SessionAction::Char('a'));
+            let queued = state
+                .queued
+                .borrow()
+                .clone()
+                .expect("the fake host queued the session");
+            // Deactivate ends the activation the session was created for.
+            let tip: ITfTextInputProcessorEx = svc.to_interface();
+            let tip: ITfTextInputProcessor = tip.cast().expect("QI for ITfTextInputProcessor");
+            unsafe { tip.Deactivate().unwrap() };
+            // ...then the queued session is finally granted.
+            let _ = unsafe { queued.DoEditSession(7) };
+            assert_eq!(
+                svc.engine.borrow().buffer(),
+                "",
+                "a session queued before Deactivate must not advance the engine"
+            );
+            assert!(
+                !svc.is_composing(),
+                "the next activation must not start composing from a stale session"
+            );
+        }
+
+        // The positive control: the same queued session run while its
+        // activation is still current advances the engine normally.
+        #[test]
+        fn queued_session_in_the_current_activation_still_runs() {
+            let svc = TextService::with_autocorrect(avro_keyboard_parser::Autocorrect::empty())
+                .into_object();
+            let (ctx, state) = test_context();
+            state.queue_sessions.set(true);
+            svc.request(&ctx, SessionAction::Char('a'));
+            let queued = state
+                .queued
+                .borrow()
+                .clone()
+                .expect("the fake host queued the session");
+            let _ = unsafe { queued.DoEditSession(7) };
+            assert_eq!(svc.engine.borrow().buffer(), "a");
         }
 
         // #197 TOCTOU close, full session path: the fake host grants a
