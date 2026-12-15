@@ -228,8 +228,11 @@ public sealed partial class HomePage : Page
         switch (probe.Kind)
         {
             case Health.Kind.Registration when probe.Status == Health.Status.Fail:
+                // The repair target is the DLL beside this app, not the
+                // (possibly missing) registered path — and a valid HKCU
+                // registration reads Ok, so no repair is offered for it.
                 var package = new DataPackage();
-                package.SetText($"regsvr32 \"{probe.Detail}\"");
+                package.SetText(Health.RepairCommand());
                 Clipboard.SetContent(package);
                 App.Main?.Toast.ShowOk(Strings.S("msg_repair_copied"));
                 break;

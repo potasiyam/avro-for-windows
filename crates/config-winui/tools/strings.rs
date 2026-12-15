@@ -84,6 +84,11 @@ pub struct Strs {
     pub reset_failed: &'static str,
     pub repair_already: &'static str,
     pub repair_added: &'static str,
+    pub health_reg_hive_machine: &'static str,
+    pub health_reg_hive_user: &'static str,
+    pub health_reg_ok_fmt: &'static str,
+    pub health_reg_missing_fmt: &'static str,
+    pub health_reg_none: &'static str,
 
     // Dictionary.
     pub dict_discarded: &'static str,
@@ -312,6 +317,11 @@ pub static EN: Strs = Strs {
     reset_failed: "Reset failed. Registry is not writable.",
     repair_already: "Keyboard is already in the input list.",
     repair_added: "Keyboard added. Select it with Win+Space.",
+    health_reg_hive_machine: "per-machine HKLM",
+    health_reg_hive_user: "per-user HKCU",
+    health_reg_ok_fmt: "TIP registered ({0}): {1}",
+    health_reg_missing_fmt: "Registered DLL is missing ({0}): {1}. Reinstall or re-register.",
+    health_reg_none: "TIP is not registered (HKLM or HKCU).",
 
     dict_discarded: "Discarded.",
     dict_save_failed: "Save failed. Could not write user.dict.",
@@ -530,6 +540,11 @@ pub static BN: Strs = Strs {
     reset_failed: "রিসেট ব্যর্থ (রেজিস্ট্রিতে লেখা যায়নি)।",
     repair_already: "কীবোর্ডটি আপনার ইনপুট তালিকায় আগেই আছে।",
     repair_added: "কীবোর্ড যোগ হয়েছে। Win+Space দিয়ে বেছে নিন।",
+    health_reg_hive_machine: "সবার জন্য HKLM",
+    health_reg_hive_user: "শুধু এই ব্যবহারকারী HKCU",
+    health_reg_ok_fmt: "TIP নিবন্ধিত ({0}): {1}",
+    health_reg_missing_fmt: "নিবন্ধিত DLL ডিস্কে নেই ({0}): {1}। MSI মেরামত করুন বা আবার রেজিস্টার করুন।",
+    health_reg_none: "TIP নিবন্ধিত নয় (HKLM বা HKCU)।",
 
     dict_discarded: "বাদ দেওয়া হয়েছে।",
     dict_save_failed: "সেভ ব্যর্থ (user.dict লেখা যায়নি)।",

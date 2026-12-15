@@ -6,6 +6,11 @@ namespace AvroKeyboardConfig.Core.Tests;
 /// String catalog behavior: key fallback, EN/BN parity (a divergence check
 /// the Python generator also enforces at generation time — this one guards
 /// hand edits), live language swap.
+///
+/// `Strings.SetLang` is process-global state: every class that swaps it must
+/// share ONE xunit collection, or parallel classes observe each other's
+/// language mid-assert (HealthRegistrationTests does the same swap).
+[Collection("Strings language")]
 public class CatalogTests
 {
     [Fact]
