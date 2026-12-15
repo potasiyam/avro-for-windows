@@ -154,6 +154,11 @@
 
     <Component Id="TsfDll" Directory="INSTALLFOLDER" Guid="*">
       <File Id="TsfDllFile" Source="$(var.BinDir)/AvroKeyboard.dll" KeyPath="yes"/>
+      <!-- #89: regsvr32 writes the machine-wide TIP registration; the
+           uninstall counterpart (UnregisterTsfDll) is best-effort and can be
+           skipped, so remove both key trees declaratively here. -->
+      <RemoveRegistryKey Id="RemoveTsfCtfTip" Root="HKLM" Key="SOFTWARE\Microsoft\CTF\TIP\{48E0917F-240B-4786-B6DF-9C20736E73E8}" Action="removeOnUninstall"/>
+      <RemoveRegistryKey Id="RemoveTsfClsid" Root="HKLM" Key="Software\Classes\CLSID\{48E0917F-240B-4786-B6DF-9C20736E73E8}" Action="removeOnUninstall"/>
     </Component>
 
     <!-- The license text itself must land on disk — WixUILicenseRtf is
@@ -312,6 +317,10 @@
       <Custom Action="override $(var.CloseAppsCA)" Before="DisableTIP"/>
       <RegisterFonts Sequence="5300"/>
       <UnregisterFonts Sequence="3400"/>
+      <!-- #89: the default RemoveRegistryValues slot is 2600, i.e. BEFORE
+           DisableTIP / UnregisterTsfDll, which still need the TIP registered;
+           3550 runs after both and after RemoveFiles. -->
+      <RemoveRegistryValues Sequence="3550"/>
     </InstallExecuteSequence>
 
     <!-- Offer to start the host on finish: it adds the keyboard to the
