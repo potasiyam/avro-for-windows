@@ -11,18 +11,48 @@ public static class Health
     public enum Status { Ok, Warn, Fail, Unknown }
     public enum Kind { Registration, InputList, Dictionary, UserDict }
 
+    /// Registry hive a CLSID registration was found in.
+    public enum Hive { Machine, User }
+
+    /// A valid registration: the DLL path plus which hive holds it.
+    public sealed record Registration(string Path, Hive Hive);
+
     public sealed record Probe(Kind Kind, Status Status, string Title, string Detail);
 
     public const string TipClsid = "{48E0917F-240B-4786-B6DF-9C20736E73E8}";
     public const string TipProfile = "{9A808248-44DC-43D6-B384-0005C5626714}";
 
-    /// The registered TIP DLL path (HKLM CLSID InprocServer32), or null.
-    public static string? RegisteredDllPath()
+    /// The registered TIP DLL + hive, or null when no hive holds a CLSID
+    /// InprocServer32 entry. HKLM first, HKCU as the fallback (same read order
+    /// as crates/config/src/health.rs); HKLM is the install-wide registration,
+    /// HKCU is the per-user entry. A valid HKCU entry therefore reads as
+    /// registered, so the Home page never offers an elevated repair for one.
+    public static Registration? RegisteredDll()
     {
-        using var key = Registry.LocalMachine.OpenSubKey(
+        return Resolve(ReadHive(Registry.LocalMachine), ReadHive(Registry.CurrentUser));
+    }
+
+    internal static Registration? Resolve(string? machinePath, string? userPath) =>
+        machinePath is not null
+            ? new Registration(machinePath, Hive.Machine)
+            : userPath is not null
+                ? new Registration(userPath, Hive.User)
+                : null;
+
+    static string? ReadHive(RegistryKey root)
+    {
+        using var key = root.OpenSubKey(
             $@"SOFTWARE\Classes\CLSID\{TipClsid}\InprocServer32");
         return (key?.GetValue(null) as string)?.TrimEnd('\0');
     }
+
+    /// The registered TIP DLL path (HKLM first, then HKCU), or null.
+    public static string? RegisteredDllPath() => RegisteredDll()?.Path;
+
+    /// The elevated registration command's target: the DLL beside this exe
+    /// (both the dev tree and the install folder place AvroKeyboard.dll there).
+    public static string RepairCommand() =>
+        $"regsvr32 \"{Path.Combine(AppContext.BaseDirectory, "AvroKeyboard.dll")}\"";
 
     public static List<Probe> RunAll(string localeTag)
     {
@@ -35,16 +65,22 @@ public static class Health
         };
     }
 
-    static Probe ProbeRegistration()
+    internal static Probe ProbeRegistration(Registration? reg)
     {
-        var path = RegisteredDllPath();
-        if (path is null)
+        if (reg is null)
             return new Probe(Kind.Registration, Status.Fail, "Registration",
-                "TIP not registered (HKLM CLSID missing)");
-        return File.Exists(path)
-            ? new Probe(Kind.Registration, Status.Ok, "Registration", path)
-            : new Probe(Kind.Registration, Status.Fail, "Registration", path);
+                Strings.S("health_reg_none"));
+        var hive = Strings.S(reg.Hive == Hive.Machine
+            ? "health_reg_hive_machine"
+            : "health_reg_hive_user");
+        return File.Exists(reg.Path)
+            ? new Probe(Kind.Registration, Status.Ok, "Registration",
+                string.Format(Strings.S("health_reg_ok_fmt"), hive, reg.Path))
+            : new Probe(Kind.Registration, Status.Fail, "Registration",
+                string.Format(Strings.S("health_reg_missing_fmt"), hive, reg.Path));
     }
+
+    static Probe ProbeRegistration() => ProbeRegistration(RegisteredDll());
 
     /// The profile-key langid half: bn-IN entries live under 0445, bn-BD
     /// under 0845 (input_list.rs convention). Internal: pure, unit-tested.

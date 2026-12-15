@@ -57,6 +57,7 @@ DllRegisterServer: profile bn-BD (0x0845) registered
 DllRegisterServer: profile bn-IN (0x0445) registered
 DllRegisterServer: profile en-US (0x0409) registered
 DllRegisterServer: TSF sees bn-BD profile immediately: {visible}
+DllRegisterServer: removed stale HKCU InprocServer32
 DoEditSession Cancel (empty)
 DoEditSession Commit
 DoEditSession PredictSelect({idx})

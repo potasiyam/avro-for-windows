@@ -4,7 +4,7 @@
 //! elevation from this exe is auto-dismissed). Probes run at launch and on
 //! demand, never per frame.
 
-use windows_registry::LOCAL_MACHINE;
+use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
 
 use crate::input_list;
 use crate::lang::Lang;
@@ -27,9 +27,11 @@ struct Text {
     active_input: &'static str,
     dictionary: &'static str,
     user_dict: &'static str,
-    reg_ok: &'static str,
-    reg_missing: &'static str,
+    reg_ok_fmt: &'static str,
+    reg_missing_fmt: &'static str,
     reg_none: &'static str,
+    reg_hive_machine: &'static str,
+    reg_hive_user: &'static str,
     list_ok: &'static str,
     list_missing: &'static str,
     active_ok: &'static str,
@@ -50,9 +52,11 @@ impl Text {
                 active_input: "Active input",
                 dictionary: "Dictionary",
                 user_dict: "User dictionary",
-                reg_ok: "TIP registered",
-                reg_missing: "Registered DLL is missing: {}. Reinstall or re-register.",
-                reg_none: "TIP is not registered.",
+                reg_ok_fmt: "TIP registered ({0}): {1}",
+                reg_missing_fmt: "Registered DLL is missing ({0}): {1}. Reinstall or re-register.",
+                reg_none: "TIP is not registered (HKLM or HKCU).",
+                reg_hive_machine: "per-machine HKLM",
+                reg_hive_user: "per-user HKCU",
                 list_ok: "Keyboard is in your Win+Space list.",
                 list_missing: "Keyboard is missing from Win+Space.",
                 active_ok: "Avro is the active input.",
@@ -69,9 +73,12 @@ impl Text {
                 active_input: "সক্রিয় ইনপুট",
                 dictionary: "অভিধান",
                 user_dict: "ইউজার অভিধান",
-                reg_ok: "TIP সিস্টেমে নিবন্ধিত",
-                reg_missing: "নিবন্ধিত DLL ডিস্কে নেই ({}). MSI মেরামত করুন বা আবার রেজিস্টার করুন।",
-                reg_none: "TIP সিস্টেমে নিবন্ধিত নয় (HKLM\\SOFTWARE\\Classes\\CLSID)।",
+                reg_ok_fmt: "TIP নিবন্ধিত ({0}): {1}",
+                reg_missing_fmt:
+                    "নিবন্ধিত DLL ডিস্কে নেই ({0}): {1}। MSI মেরামত করুন বা আবার রেজিস্টার করুন।",
+                reg_none: "TIP নিবন্ধিত নয় (HKLM বা HKCU)।",
+                reg_hive_machine: "সবার জন্য HKLM",
+                reg_hive_user: "শুধু এই ব্যবহারকারী HKCU",
                 list_ok: "কীবোর্ডটি আপনার Win+Space তালিকায় আছে।",
                 list_missing: "কীবোর্ডটি Win+Space তালিকায় নেই (প্রতি-ব্যবহারকারী)।",
                 active_ok: "এই সেশনে Avro-ই সক্রিয় ইনপুট।",
@@ -108,23 +115,66 @@ const CLSID: &str = "{48e0917f-240b-4786-b6df-9c20736e73e8}";
 /// stay as-is).
 pub fn probe(lang: Lang) -> Vec<Row> {
     let x = Text::of(lang);
-    let dll = tip_dll_path();
+    let reg = tip_registration();
+    let dll = reg.as_ref().map(|(_, p)| p.as_path());
     vec![
-        registration_row(&x, dll.as_deref()),
+        registration_row(&x, reg.as_ref().map(|(h, p)| (*h, p.as_path()))),
         input_list_row(&x),
         session_row(&x),
-        dictionary_row(&x, dll.as_deref()),
+        dictionary_row(&x, dll),
         user_dict_row(&x, lang),
     ]
 }
 
-/// The registered DLL path (HKLM CLSID InprocServer32 default value).
-pub fn tip_dll_path() -> Option<std::path::PathBuf> {
-    let key = LOCAL_MACHINE
+/// Registry hive a COM CLSID registration was found in. The TSF profile stays
+/// machine-wide (HKLM CTF\TIP); only the CLSID/InprocServer32 entry can also be
+/// per-user (HKCU\Software\Classes) for an unelevated install.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Hive {
+    /// `HKLM\Software\Classes` — the MSI / elevated install.
+    Machine,
+    /// `HKCU\Software\Classes` — per-user install.
+    User,
+}
+
+/// Read-order resolution for the CLSID `InprocServer32` default value: HKLM
+/// first, HKCU as the fallback. Pure so the order is unit-testable without a
+/// registry.
+///
+/// HKLM wins deliberately: it is the install-wide registration the TSF profile
+/// lives beside. COM itself resolves the merged HKCR view with HKCU *ahead* of
+/// HKLM, so a leftover per-user entry would win at activation even though this
+/// probe reports HKLM — `DllRegisterServer` removes that stale leftover when it
+/// writes HKLM (crates/tsf/src/registration.rs).
+pub(crate) fn resolve_registration(
+    machine: Option<std::path::PathBuf>,
+    user: Option<std::path::PathBuf>,
+) -> Option<(Hive, std::path::PathBuf)> {
+    machine
+        .map(|p| (Hive::Machine, p))
+        .or_else(|| user.map(|p| (Hive::User, p)))
+}
+
+/// The CLSID `InprocServer32` default value from one hive, if present.
+fn inproc_server_path(root: &windows_registry::Key) -> Option<std::path::PathBuf> {
+    let key = root
         .open(format!("SOFTWARE\\Classes\\CLSID\\{CLSID}\\InprocServer32"))
         .ok()?;
     let value = key.get_string("").ok()?;
     Some(std::path::PathBuf::from(value))
+}
+
+/// The registered DLL and the hive it came from (HKLM first, then HKCU).
+pub(crate) fn tip_registration() -> Option<(Hive, std::path::PathBuf)> {
+    resolve_registration(
+        inproc_server_path(LOCAL_MACHINE),
+        inproc_server_path(CURRENT_USER),
+    )
+}
+
+/// The registered DLL path, whichever hive holds it.
+pub fn tip_dll_path() -> Option<std::path::PathBuf> {
+    tip_registration().map(|(_, path)| path)
 }
 
 /// The DLL next to this exe — both layouts (dev tree `target\debug`, MSI
@@ -136,18 +186,28 @@ fn sibling_dll_path() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("AvroKeyboard.dll"))
 }
 
-fn registration_row(x: &Text, registered: Option<&std::path::Path>) -> Row {
+fn registration_row(x: &Text, registered: Option<(Hive, &std::path::Path)>) -> Row {
+    let hive_label = |hive: Hive| match hive {
+        Hive::Machine => x.reg_hive_machine,
+        Hive::User => x.reg_hive_user,
+    };
     match registered {
-        Some(path) if path.is_file() => Row {
+        Some((hive, path)) if path.is_file() => Row {
             name: x.registration,
             ok: true,
-            detail: format!("{}: {}", x.reg_ok, path.display()),
+            detail: x
+                .reg_ok_fmt
+                .replace("{0}", hive_label(hive))
+                .replace("{1}", &path.display().to_string()),
             repair: Repair::None,
         },
-        Some(path) => Row {
+        Some((hive, path)) => Row {
             name: x.registration,
             ok: false,
-            detail: x.reg_missing.replace("{}", &path.display().to_string()),
+            detail: x
+                .reg_missing_fmt
+                .replace("{0}", hive_label(hive))
+                .replace("{1}", &path.display().to_string()),
             repair: Repair::Elevated(format!("regsvr32 \"{}\"", sibling_dll_path().display())),
         },
         None => Row {
@@ -280,6 +340,58 @@ fn user_dict_row(x: &Text, lang: Lang) -> Row {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Read order is HKLM first, HKCU fallback: a per-user install is still
+    /// reported (not "not registered"), and a machine-wide one wins when both
+    /// exist.
+    #[test]
+    fn registration_resolution_prefers_hklm_then_hkcu() {
+        let machine = std::path::PathBuf::from("C:\\Program Files\\Avro\\AvroKeyboard.dll");
+        let user = std::path::PathBuf::from("C:\\Users\\u\\Avro\\AvroKeyboard.dll");
+
+        assert_eq!(
+            resolve_registration(Some(machine.clone()), Some(user.clone())),
+            Some((Hive::Machine, machine.clone()))
+        );
+        assert_eq!(
+            resolve_registration(None, Some(user.clone())),
+            Some((Hive::User, user))
+        );
+        assert_eq!(
+            resolve_registration(Some(machine.clone()), None),
+            Some((Hive::Machine, machine))
+        );
+        assert_eq!(resolve_registration(None, None), None);
+    }
+
+    /// The row names the hive the registration came from, and keeps the
+    /// elevated repair away from a valid per-user registration.
+    #[test]
+    fn registration_row_reports_the_hive() {
+        let dir = std::env::temp_dir().join(format!("avro_reg_hive_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).ok();
+        let dll = dir.join("AvroKeyboard.dll");
+        std::fs::write(&dll, b"x").ok();
+
+        let x = Text::of(Lang::En);
+        let row = registration_row(&x, Some((Hive::User, &dll)));
+        assert!(row.ok, "a valid per-user registration must pass");
+        assert!(row.detail.contains("per-user HKCU"), "{}", row.detail);
+        assert!(row.detail.contains("TIP registered"), "{}", row.detail);
+
+        let missing = dir.join("missing.dll");
+        let row = registration_row(&x, Some((Hive::Machine, &missing)));
+        assert!(!row.ok, "a missing DLL must fail");
+        assert!(row.detail.contains("per-machine HKLM"), "{}", row.detail);
+        assert!(
+            row.detail.contains("Registered DLL is missing"),
+            "{}",
+            row.detail
+        );
+        assert!(matches!(row.repair, Repair::Elevated(_)));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn dictionary_dev_candidate_reaches_repo_root() {

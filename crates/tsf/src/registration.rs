@@ -1,6 +1,10 @@
 //! COM registration (DllRegisterServer / DllUnregisterServer): CLSID +
-//! `InprocServer32`, the TIP category set, and input profiles. Everything
-//! lives under `HKLM\SOFTWARE\Microsoft\CTF\TIP\{clsid}` (HKCU is not honored) — regsvr32 must be elevated.
+//! `InprocServer32`, the TIP category set, and input profiles. The TSF
+//! profile/category tree lives under `HKLM\SOFTWARE\Microsoft\CTF\TIP\{clsid}`
+//! (HKCU is not honored there) — regsvr32 must be elevated. The COM CLSID entry
+//! may also live under HKCU for a per-user install: COM resolves the merged
+//! HKCR view with HKCU ahead of HKLM, so an elevated install clears a stale
+//! per-user entry (see [`register`]).
 //! Packaged (AppContainer) hosts load the DLL only if its path DACL grants
 //! ALL APPLICATION PACKAGES — otherwise TSF silently falls back to the base layout.
 
@@ -79,16 +83,42 @@ fn module_path() -> Result<String> {
     Ok(String::from_utf16_lossy(&buf[..len as usize]))
 }
 
+/// Which hive a registration write lands in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RegRoot {
+    /// HKLM — elevated (the MSI's regsvr32 runs that way).
+    Machine,
+    /// HKCU — a plain per-user install; no elevation required.
+    User,
+}
+
+impl RegRoot {
+    fn key(self) -> &'static windows_registry::Key {
+        match self {
+            RegRoot::Machine => LOCAL_MACHINE,
+            RegRoot::User => CURRENT_USER,
+        }
+    }
+}
+
 /// Where registration should write: HKLM when the process is elevated (the
 /// MSI's regsvr32 runs that way), else the current user's hive. Per-user
 /// installs must not require any elevation.
-fn write_root() -> &'static windows_registry::Key {
+fn write_root() -> RegRoot {
     if LOCAL_MACHINE.create(CLSID_REG_PATH).is_ok() {
         // Could create HKLM -> elevated; the real write follows.
-        LOCAL_MACHINE
+        RegRoot::Machine
     } else {
-        CURRENT_USER
+        RegRoot::User
     }
+}
+
+/// True when a per-user `InprocServer32` value points somewhere other than the
+/// DLL just registered machine-wide. COM merges `HKCU\Software\Classes` into
+/// HKCR AHEAD of `HKLM\Software\Classes`, so such a leftover wins at activation
+/// and loads the old binary. Windows paths are case-insensitive.
+fn hkcu_is_stale(existing: Option<&str>, registered: &str) -> bool {
+    existing.is_some_and(|p| !p.eq_ignore_ascii_case(registered))
 }
 
 fn register() -> Result<()> {
@@ -171,11 +201,28 @@ fn register() -> Result<()> {
     // CLSID + InprocServer32 — COM activation. The profile registration
     // above already required elevation, so this is HKLM in practice.
     let root = write_root();
-    let clsid_key = root.create(CLSID_REG_PATH)?;
+    let clsid_key = root.key().create(CLSID_REG_PATH)?;
     clsid_key.set_string("", "Avro Keyboard TSF Text Service")?;
     let inproc = clsid_key.create("InprocServer32")?;
     inproc.set_string("", &dll_path)?;
     inproc.set_string("ThreadingModel", "Apartment")?;
+
+    // A per-user CLSID entry shadows the machine-wide one at activation
+    // (HKCR merges HKCU before HKLM). After an elevated write, drop a stale
+    // per-user InprocServer32 for OUR CLSID only so it cannot keep loading an
+    // old DLL. Best effort, like the unregister cleanup: a locked key must not
+    // fail an otherwise-complete install.
+    if root == RegRoot::Machine {
+        let hkcu_inproc = format!("{CLSID_REG_PATH}\\InprocServer32");
+        let existing = CURRENT_USER
+            .open(&hkcu_inproc)
+            .ok()
+            .and_then(|k| k.get_string("").ok());
+        if hkcu_is_stale(existing.as_deref(), &dll_path) {
+            crate::alog!("DllRegisterServer: removed stale HKCU InprocServer32");
+            let _ = CURRENT_USER.remove_tree(&hkcu_inproc);
+        }
+    }
     Ok(())
 }
 
@@ -249,6 +296,23 @@ pub extern "system" fn DllUnregisterServer() -> i32 {
 mod tests {
     use super::*;
     use windows::Win32::UI::TextServices::GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT;
+
+    /// Only a per-user entry pointing at a DIFFERENT DLL is stale: an
+    /// identical path (any case) is not, and no entry means nothing to remove.
+    #[test]
+    fn stale_per_user_registration_is_a_different_path() {
+        let ours = "C:\\Program Files\\Avro\\AvroKeyboard.dll";
+        assert!(!hkcu_is_stale(None, ours));
+        assert!(!hkcu_is_stale(Some(ours), ours));
+        assert!(!hkcu_is_stale(
+            Some("c:\\program files\\avro\\avrokeyboard.DLL"),
+            ours
+        ));
+        assert!(hkcu_is_stale(
+            Some("C:\\Users\\u\\AppData\\Local\\Avro\\AvroKeyboard.dll"),
+            ours
+        ));
+    }
 
     /// #178: the TIP must not advertise a capability it does not honor.
     /// INPUTMODECOMPARTMENT describes CJK kana/fullwidth conversion; a
