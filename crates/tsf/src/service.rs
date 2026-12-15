@@ -353,6 +353,11 @@ pub struct TextService {
     /// Last session-active-gate answer, to log transitions only (see
     /// `eat_key`).
     was_session_us: Cell<bool>,
+    /// Activation epoch: bumped at Activate AND Deactivate. A queued
+    /// (TF_ES_ASYNC) edit session captures it when requested and drops
+    /// itself if it is granted after the epoch moved — the engine reset and
+    /// the context it was built against belong to an activation that ended.
+    activation_epoch: Cell<u64>,
     /// Thread manager passed to `Activate`, kept for `Deactivate`.
     thread_mgr: RefCell<Option<ITfThreadMgr>>,
     /// `TfClientId` from `Activate` — used for edit sessions + key-sink (un)advise.
@@ -540,6 +545,7 @@ impl TextService {
             engine: RefCell::new(engine),
             reconversion_ring: RefCell::new(VecDeque::new()),
             was_session_us: Cell::new(true),
+            activation_epoch: Cell::new(0),
             // Baseline for the settings-version poll: don't reload for a
             // change that predates this TIP's activation.
             settings_ver: Cell::new(crate::settings::settings_version()),
@@ -586,6 +592,13 @@ impl TextService {
     /// The open composition, if any (cloned interface ref).
     pub(crate) fn composition(&self) -> Option<ITfComposition> {
         self.composition.borrow().clone()
+    }
+
+    /// Current activation epoch: queued edit sessions capture it at request
+    /// time and validate themselves against it when the host grants them
+    /// (see `EditSession::DoEditSession`).
+    pub(crate) fn activation_epoch(&self) -> u64 {
+        self.activation_epoch.get()
     }
 
     pub(crate) fn set_composition(&self, comp: ITfComposition) {
@@ -676,6 +689,9 @@ impl Drop for TextService {
 impl ITfTextInputProcessor_Impl for TextService_Impl {
     fn Activate(&self, ptim: Ref<ITfThreadMgr>, tid: u32) -> Result<()> {
         let thread_mgr = ptim.ok()?;
+        // A new activation invalidates every edit session queued by a
+        // previous one (see `EditSession::DoEditSession`).
+        self.activation_epoch.set(self.activation_epoch.get() + 1);
         self.client_id.set(tid);
         // Re-read settings on activation so config changes apply live (the
         // engine re-parses the whole buffer each keystroke, so an option flip
@@ -840,6 +856,10 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
     }
 
     fn Deactivate(&self) -> Result<()> {
+        // Any session still queued from this activation is stale the moment
+        // it ends: bump the epoch BEFORE the engine reset so a late grant
+        // (keep_alive keeps us alive) cannot mutate post-Deactivate state.
+        self.activation_epoch.set(self.activation_epoch.get() + 1);
         // SAFETY: pointerless Win32 thread/state query; nothing to violate.
         crate::badge::tip_deactivated(unsafe {
             windows::Win32::System::Threading::GetCurrentThreadId()
@@ -2435,6 +2455,7 @@ impl TextService_Impl {
             ctx.clone(),
             action,
             ran.clone(),
+            self.activation_epoch(),
         )
         .into_object()
         .into_interface::<ITfEditSession>();
@@ -2976,6 +2997,12 @@ mod tests {
         struct SinkState {
             advised: RefCell<Option<(GUID, windows::core::IUnknown, u32)>>,
             requests: RefCell<Vec<(u32, TF_CONTEXT_EDIT_CONTEXT_FLAGS)>>,
+            /// #36 LENS 4 finding 2: hold edit sessions instead of running
+            /// them (models the queued TF_ES_ASYNC grant that can arrive
+            /// after Deactivate). The same session object is re-requested by
+            /// the sync->async fallback, so only the latest is kept.
+            queue_sessions: Cell<bool>,
+            queued: RefCell<Option<ITfEditSession>>,
             /// #24 probe answers: the session is refused outright.
             refuse_session: Cell<bool>,
             /// #24 probe answers: no focused selection range.
@@ -3001,6 +3028,12 @@ mod tests {
                 self.state.requests.borrow_mut().push((tid, dwflags));
                 if self.state.refuse_session.get() {
                     return Err(windows::core::Error::from(E_UNEXPECTED));
+                }
+                if self.state.queue_sessions.get() {
+                    if let Ok(session) = pes.ok() {
+                        *self.state.queued.borrow_mut() = Some(session.clone());
+                    }
+                    return Ok(HRESULT(0));
                 }
                 if self.state.readonly_session.get() {
                     // A READWRITE request on a read-only document: TSF
@@ -3755,6 +3788,58 @@ mod tests {
             );
             assert_eq!(svc.text_edit_sink_cookie.get(), u32::MAX);
             assert!(svc.text_edit_sink_ctx.borrow().is_none());
+        }
+
+        // #36 LENS 4 finding 2: a TF_ES_ASYNC session can be granted AFTER
+        // Deactivate released the service-side references. The session pins
+        // the service (keep_alive), so without an activation epoch the engine
+        // it advances belongs to the NEXT activation: is_composing() starts
+        // true with a stale buffer and the preedit targets an old context.
+        #[test]
+        fn queued_session_is_dropped_after_deactivate() {
+            let svc = TextService::with_autocorrect(avro_keyboard_parser::Autocorrect::empty())
+                .into_object();
+            let (ctx, state) = test_context();
+            state.queue_sessions.set(true);
+            svc.request(&ctx, SessionAction::Char('a'));
+            let queued = state
+                .queued
+                .borrow()
+                .clone()
+                .expect("the fake host queued the session");
+            // Deactivate ends the activation the session was created for.
+            let tip: ITfTextInputProcessorEx = svc.to_interface();
+            let tip: ITfTextInputProcessor = tip.cast().expect("QI for ITfTextInputProcessor");
+            unsafe { tip.Deactivate().unwrap() };
+            // ...then the queued session is finally granted.
+            let _ = unsafe { queued.DoEditSession(7) };
+            assert_eq!(
+                svc.engine.borrow().buffer(),
+                "",
+                "a session queued before Deactivate must not advance the engine"
+            );
+            assert!(
+                !svc.is_composing(),
+                "the next activation must not start composing from a stale session"
+            );
+        }
+
+        // The positive control: the same queued session run while its
+        // activation is still current advances the engine normally.
+        #[test]
+        fn queued_session_in_the_current_activation_still_runs() {
+            let svc = TextService::with_autocorrect(avro_keyboard_parser::Autocorrect::empty())
+                .into_object();
+            let (ctx, state) = test_context();
+            state.queue_sessions.set(true);
+            svc.request(&ctx, SessionAction::Char('a'));
+            let queued = state
+                .queued
+                .borrow()
+                .clone()
+                .expect("the fake host queued the session");
+            let _ = unsafe { queued.DoEditSession(7) };
+            assert_eq!(svc.engine.borrow().buffer(), "a");
         }
 
         // #197 TOCTOU close, full session path: the fake host grants a
