@@ -25,6 +25,12 @@ use std::path::{Component, Path, PathBuf};
 /// compared component by component, case-insensitively - a plain string
 /// prefix test would accept `C:\Program FilesEvil` and `C:\Program
 /// Files\..\Users\me`.
+///
+/// Two residuals are documented, not checked: a folder whose ACLs let a
+/// standard user write (a permissions bug, not a path one), and on a fresh
+/// install a junction already under `program_files` that points at a
+/// user-writable folder - the lexical compare cannot see it, but creating
+/// one needs an admin, who can bypass this guard anyway.
 pub fn check_install_dir(install_dir: &Path, program_files: &Path) -> Result<(), String> {
     let (install, root) = normalize_pair(install_dir, program_files);
     if is_strict_descendant(&install, &root) {
