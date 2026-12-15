@@ -1030,7 +1030,17 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
         // probed (see probe_pill_editable_context). Pushes are ordered
         // AFTER the stack update (the context is already the top), so the
         // pushed context is a valid probe target inline.
-        self.probe_pill_editable_context(pic.ok().ok(), false);
+        //
+        // #36 LENS 4 finding 3: the same push changes the top the document
+        // sinks (text-edit + layout) are advised on. Follow it exactly like
+        // the OnSetFocus path, or caret-away commits and layout re-anchoring
+        // stop firing in apps that push contexts. Clone the interface out of
+        // the Ref first: every helper below scopes its RefCell borrows to a
+        // single statement and never holds one across a COM call.
+        let ctx = pic.ok().ok().cloned();
+        self.init_text_edit_sink_ctx(ctx.as_ref());
+        self.advise_text_layout_sink_ctx(ctx.as_ref());
+        self.probe_pill_editable_context(ctx.as_ref(), false);
         self.sync_mode_pill_visibility();
         Ok(())
     }
@@ -1058,12 +1068,22 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
             // nothing to show: forget the cached answer AND close the gate,
             // or a pill created later by refresh_mode_pill would show from
             // the popped context's stale 'editable' until the next event.
+            //
+            // The document sinks cannot be re-advised either - the new top is
+            // unknowable until the stack settles, and advising the popped
+            // context is what we are trying to avoid. The next focus/push
+            // event re-advises them; this branch is the Wine/ReactOS shape,
+            // not the Windows one (where GetTop already answers the new top).
             if !self.post_deferred_pill_probe() {
                 *self.pill_probed_ctx.borrow_mut() = None;
                 self.pill_editable_context.set(false);
             }
             return Ok(());
         }
+        // Pop completed: the new top owns the document sinks too (#36 LENS 4
+        // finding 3) - same advise shape as OnSetFocus/OnPushContext.
+        self.init_text_edit_sink_ctx(ctx.as_ref());
+        self.advise_text_layout_sink_ctx(ctx.as_ref());
         self.probe_pill_editable_context(ctx.as_ref(), false);
         self.sync_mode_pill_visibility();
         Ok(())
@@ -1662,17 +1682,26 @@ impl TextService_Impl {
     /// Same shape as `advise_text_layout_sink`: unadvise-then-advise, each
     /// sink keeping its own ctx/cookie pair.
     fn init_text_edit_sink(&self, dim: Option<&ITfDocumentMgr>) {
+        let top = dim.and_then(|dim| {
+            // SAFETY: read-only document-manager query; out is an owned interface ref.
+            unsafe { dim.GetTop().ok() }
+        });
+        self.init_text_edit_sink_ctx(top.as_ref());
+    }
+
+    /// [`init_text_edit_sink`] on an already-resolved top context (push/pop
+    /// paths have the context itself, not a document manager).
+    fn init_text_edit_sink_ctx(&self, top: Option<&ITfContext>) {
         self.unadvise_text_edit_sink();
-        let Some(dim) = dim else { return };
+        let Some(top) = top else { return };
         // SAFETY: COM call on an interface obtained/validated above in the same function; out-params are locals; failures are handled, never unwrapped.
         unsafe {
-            let Ok(top) = dim.GetTop() else { return };
             let Ok(source) = top.cast::<ITfSource>() else {
                 return;
             };
             if let Ok(cookie) = source.AdviseSink(&ITfTextEditSink::IID, self.as_interface_ref()) {
                 self.text_edit_sink_cookie.set(cookie);
-                *self.text_edit_sink_ctx.borrow_mut() = Some(top);
+                *self.text_edit_sink_ctx.borrow_mut() = Some(top.clone());
             }
         }
     }
@@ -1700,18 +1729,26 @@ impl TextService_Impl {
     /// focused document's top context (unadvising any previous first); `None`
     /// just unadvises. Kept separate so each sink has its own ctx/cookie.
     fn advise_text_layout_sink(&self, dim: Option<&ITfDocumentMgr>) {
+        let top = dim.and_then(|dim| {
+            // SAFETY: read-only document-manager query; out is an owned interface ref.
+            unsafe { dim.GetTop().ok() }
+        });
+        self.advise_text_layout_sink_ctx(top.as_ref());
+    }
+
+    /// [`advise_text_layout_sink`] on an already-resolved top context.
+    fn advise_text_layout_sink_ctx(&self, top: Option<&ITfContext>) {
         self.unadvise_text_layout_sink();
-        let Some(dim) = dim else { return };
+        let Some(top) = top else { return };
         // SAFETY: COM call on an interface obtained/validated above in the same function; out-params are locals; failures are handled, never unwrapped.
         unsafe {
-            let Ok(top) = dim.GetTop() else { return };
             let Ok(source) = top.cast::<ITfSource>() else {
                 return;
             };
             if let Ok(cookie) = source.AdviseSink(&ITfTextLayoutSink::IID, self.as_interface_ref())
             {
                 self.text_layout_sink_cookie.set(cookie);
-                *self.text_layout_sink_ctx.borrow_mut() = Some(top);
+                *self.text_layout_sink_ctx.borrow_mut() = Some(top.clone());
             }
         }
     }
@@ -2996,6 +3033,10 @@ mod tests {
         #[derive(Default)]
         struct SinkState {
             advised: RefCell<Option<(GUID, windows::core::IUnknown, u32)>>,
+            /// Every IID advised on THIS context (the single `advised` slot
+            /// keeps only the last) - lets a test assert that both document
+            /// sinks were advised.
+            advised_log: RefCell<Vec<GUID>>,
             requests: RefCell<Vec<(u32, TF_CONTEXT_EDIT_CONTEXT_FLAGS)>>,
             /// #36 LENS 4 finding 2: hold edit sessions instead of running
             /// them (models the queued TF_ES_ASYNC grant that can arrive
@@ -3152,6 +3193,7 @@ mod tests {
                 let unk = punk
                     .cloned()
                     .ok_or_else(|| windows::core::Error::from(E_POINTER))?;
+                self.state.advised_log.borrow_mut().push(guid);
                 *self.state.advised.borrow_mut() = Some((guid, unk, cookie));
                 Ok(cookie)
             }
@@ -3553,6 +3595,71 @@ mod tests {
             );
             SESSION_GATE_OVERRIDE.with(|c| c.set(None));
             MODIFIERS_HELD_OVERRIDE.with(|c| c.set(None));
+        }
+
+        // #36 LENS 4 finding 3: TSF changes the top context via push/pop
+        // without a document focus change. The document sinks (text-edit +
+        // layout) must follow the new top exactly as they do on OnSetFocus,
+        // or they stay advised on the old context and caret-away commits /
+        // layout re-anchoring stop firing in apps that push contexts.
+        #[test]
+        fn context_push_and_pop_move_the_document_sinks() {
+            let svc = TextService::with_autocorrect(avro_keyboard_parser::Autocorrect::empty())
+                .into_object();
+            let (base_ctx, _base_state) = test_context();
+            let dim: ITfDocumentMgr = TestDocMgr {
+                top: base_ctx.clone(),
+            }
+            .into_object()
+            .to_interface();
+            let sink: ITfThreadMgrEventSink = svc.to_interface();
+            unsafe {
+                sink.OnSetFocus(&dim, None).unwrap();
+                // Baseline: focus advised the sinks on the base context.
+                assert!(svc
+                    .text_layout_sink_ctx
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|c| TextService_Impl::same_com_object(c, &base_ctx)));
+
+                let (pushed_ctx, pushed_state) = test_context();
+                sink.OnPushContext(&pushed_ctx).unwrap();
+                for (what, ctx) in [
+                    ("text-edit", svc.text_edit_sink_ctx.borrow().clone()),
+                    ("layout", svc.text_layout_sink_ctx.borrow().clone()),
+                ] {
+                    assert!(
+                        ctx.as_ref()
+                            .is_some_and(|c| TextService_Impl::same_com_object(c, &pushed_ctx)),
+                        "{what} sink must be advised on the pushed context"
+                    );
+                }
+                let advised = pushed_state.advised_log.borrow();
+                assert!(advised.contains(&ITfTextEditSink::IID));
+                assert!(advised.contains(&ITfTextLayoutSink::IID));
+                drop(advised);
+
+                // A completed pop: the document manager's top is the base
+                // context again (OnPopContext fires before the stack update on
+                // some managers, after on others - this is the after shape).
+                let dim2: ITfDocumentMgr = TestDocMgr {
+                    top: base_ctx.clone(),
+                }
+                .into_object()
+                .to_interface();
+                *svc.last_dim.borrow_mut() = Some(dim2);
+                sink.OnPopContext(&pushed_ctx).unwrap();
+                for (what, ctx) in [
+                    ("text-edit", svc.text_edit_sink_ctx.borrow().clone()),
+                    ("layout", svc.text_layout_sink_ctx.borrow().clone()),
+                ] {
+                    assert!(
+                        ctx.as_ref()
+                            .is_some_and(|c| TextService_Impl::same_com_object(c, &base_ctx)),
+                        "{what} sink must follow the pop back to the new top"
+                    );
+                }
+            }
         }
 
         // ---- #24: the mode pill's editable-text-context gate ----------------
