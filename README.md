@@ -64,19 +64,19 @@ Logs never contain what you type. No typed text, search query, composition or
 candidate text is written to any log, and a CI check (`tools/log-gate.ps1`)
 fails on any log statement that would.
 
-The text service and the tray host write nothing unless debug logging is on.
-To turn it on, set `DebugLogging` to `YES` (a string value) under
-`HKCU\Software\OmicronLab\AvroKeyboard`, then restart the tray host and reopen
-the apps you type in. The settings app keeps one small error log whether or
-not debug logging is on.
+The text service, the tray host and the settings app write nothing unless
+debug logging is on. To turn it on, set `DebugLogging` to `YES` (a string
+value) under `HKCU\Software\OmicronLab\AvroKeyboard`, then restart the tray
+host and reopen the apps you type in. A fatal error in the settings app is
+still shown to you in a dialog with logging off.
 
 The files, all in `%TEMP%`:
 
 - `avro_debug.log`: the text service. Every app hosting it appends here, with
   a `[host:pid]` prefix on each line.
 - `avro_config.log`: the tray host and the settings backend.
-- `avro_cs_err.log`: the settings app. Crash details and keyboard-switch
-  results only.
+- `avro_cs_err.log`: the settings app, only with debug logging on. Crash
+  details and keyboard-switch results only.
 
 All three are UTF-8 and start over once they pass about 1 MB, so there is no
 archived history.
