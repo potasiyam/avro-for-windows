@@ -3,15 +3,21 @@
 //! SmartRank's group-aware ranking (#59/#60) must hold these invariants for
 //! every input, not only the handful pinned in `lm_candidate_order.rs`:
 //!
-//! - I1 (smart on + LM): every dictionary row precedes every non-dictionary
-//!   row, except the trailing raw-English row. Membership is a WordDb lookup
-//!   over all 47 phoneme tables (canonicalized).
+//! - I1 (smart on + LM): GROUP BOUNDARY. Let C be the classic list (same word,
+//!   smart_rank off, same autocorrect arm) and S the smart list without its
+//!   trailing raw-English row. G2(S) = every S row that is NOT in C - the
+//!   completions/extra rows appended after the classic block; a T1/T2 that
+//!   equals a classic row counts as classic. Require every row before the
+//!   first G2 row to be classic, no classic row after a G2 row, and
+//!   multiset(S minus G2) == multiset(C) (no classic row dropped or
+//!   duplicated - this subsumes the old I4). G1 is the whole classic
+//!   pipeline output, so it legitimately contains non-dictionary rows
+//!   (fuzzy-on-miss, add_suffix, similar_sort, abbreviation, affix padding);
+//!   only the group boundary is invariant.
 //! - I2 (smart on + LM): `selected_index == Some(0)`.
 //! - I3 (smart off): the candidate list is byte-identical across every
 //!   smart-off config (LM attached or not, autocorrect on or off) - those
 //!   knobs must not move the classic list.
-//! - I4 (smart on + LM): the set of rows equals the smart-off set (ranking
-//!   must not drop or add rows).
 //! - I5 (smart on + LM): inside each ranking group the LM unigram is
 //!   non-increasing. Groups are reconstructed from the smart-off list: G1 is
 //!   the classic pipeline rows (the smart-off list without the leading T1/T2
@@ -39,8 +45,6 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 
-use avro_keyboard_parser::bangla::canonicalize_bengali;
-use avro_keyboard_parser::database::PHONEME_TABLES;
 use avro_keyboard_parser::{
     Autocorrect, Engine, EngineOptions, LanguageModel, PhoneticMode, WordDb,
 };
@@ -173,6 +177,7 @@ struct Violation {
     word: String,
     cfg: &'static str,
     list: Vec<String>,
+    classic: Vec<String>,
     note: String,
 }
 
@@ -188,6 +193,7 @@ fn record(
         word: word.to_string(),
         cfg,
         list: list.to_vec(),
+        classic: Vec::new(),
         note: String::new(),
     });
 }
@@ -196,16 +202,6 @@ fn record(
 fn rank_matrix_invariants() {
     require_real_db!();
     let started = Instant::now();
-
-    // Dictionary membership: the canonicalized rows of all 47 tables.
-    let db = WordDb::open(&common::db_path()).expect("open Database.db3");
-    let mut dict: HashSet<String> = HashSet::new();
-    for t in PHONEME_TABLES {
-        for w in db.words_cached(t).iter() {
-            dict.insert(w.clone());
-        }
-    }
-    let is_dict = |row: &str| dict.contains(&canonicalize_bengali(row));
 
     let (lm, lm_name): (Arc<dyn LanguageModel>, &'static str) = match common::real_lm() {
         Some(real) => (Arc::new(real), "real FstLm (data/lm)"),
@@ -265,45 +261,57 @@ fn rank_matrix_invariants() {
                 continue;
             }
             let list = &lists[ci];
-            let english = &list[list.len() - 1];
 
-            // I1: all dictionary rows before all non-dictionary rows.
-            let mut seen_non_dict: Option<(String, u32)> = None;
-            for row in &list[..list.len() - 1] {
-                if is_dict(row) {
-                    if let Some((prev, prev_score)) = &seen_non_dict {
-                        let s = lm.as_ref().unwrap().unigram(row);
-                        viols.push(Violation {
-                            inv: "I1",
-                            word: typed.clone(),
-                            cfg: cfg.name,
-                            list: list.clone(),
-                            note: format!(
-                                "non-dict `{prev}` (uni={prev_score}, {}) precedes dict `{row}` (uni={s}, {}){}{}",
-                                if g1.contains(prev) { "G1" } else { "G2" },
-                                if g1.contains(row) { "G1" } else { "G2" },
-                                if *prev_score == s { " - score TIE" } else { " - STRICT inversion" },
-                                if pin && cfg.autocorrect { " - PINNED ROW 0" } else { "" }
-                            ),
-                        });
-                        break;
-                    }
-                } else {
-                    seen_non_dict = Some((row.clone(), lm.as_ref().unwrap().unigram(row)));
+            // I1: group boundary. C is the classic list (same autocorrect
+            // arm) and S the smart list, both without the trailing
+            // raw-English row the engine appends last. G2 = S rows not in C.
+            let base = &lists[if cfg.autocorrect { 1 } else { 0 }];
+            let c_rows = &base[..base.len().saturating_sub(1)];
+            let smart = &list[..list.len() - 1];
+            let cset: HashSet<&String> = c_rows.iter().collect();
+            let first_g2 = smart.iter().position(|r| !cset.contains(r));
+            let mut note = String::new();
+            if let Some(k) = first_g2 {
+                // Every row before the first G2 row must be classic (true by
+                // the position definition) and no classic row may follow it.
+                let early: Vec<&String> = smart[..k].iter().filter(|r| !cset.contains(r)).collect();
+                let late: Vec<&String> = smart[k..].iter().filter(|r| cset.contains(r)).collect();
+                if let Some(row) = early.first() {
+                    note = format!("non-classic `{row}` before first G2 at {k}");
+                } else if let Some(row) = late.first() {
+                    note = format!("classic `{row}` after first G2 `{}` at {k}", smart[k]);
                 }
+            }
+            // No classic row dropped or duplicated (subsumes the old I4).
+            let mut got: Vec<&String> = smart.iter().filter(|r| cset.contains(r)).collect();
+            let mut want: Vec<&String> = c_rows.iter().collect();
+            got.sort();
+            want.sort();
+            if got != want {
+                if note.is_empty() {
+                    note = format!(
+                        "multiset mismatch: classic rows in S={}, in C={}",
+                        got.len(),
+                        want.len()
+                    );
+                } else {
+                    note.push_str("; multiset mismatch");
+                }
+            }
+            if !note.is_empty() {
+                viols.push(Violation {
+                    inv: "I1",
+                    word: typed.clone(),
+                    cfg: cfg.name,
+                    list: list.clone(),
+                    classic: base.clone(),
+                    note,
+                });
             }
 
             // I2: row 0 is the default selection.
             if sels[ci] != Some(0) {
                 record(&mut viols, "I2", typed, cfg.name, list);
-            }
-
-            // I4: same row set as the smart-off list (same autocorrect arm).
-            let base = &lists[if cfg.autocorrect { 1 } else { 0 }];
-            let a: HashSet<&String> = list.iter().filter(|r| *r != english).collect();
-            let b: HashSet<&String> = base.iter().filter(|r| *r != english).collect();
-            if a != b {
-                record(&mut viols, "I4", typed, cfg.name, list);
             }
 
             // I5: LM-descending inside each group.
@@ -355,10 +363,10 @@ fn rank_matrix_invariants() {
     md.push_str(&format!("- runtime: {:.2}s\n", elapsed.as_secs_f64()));
     md.push_str(&format!("- I5 skipped (all-zero list): {i5_skipped}\n\n"));
     md.push_str("| invariant | violations |\n|---|---|\n");
-    for inv in ["I1", "I2", "I3", "I4", "I5"] {
+    for inv in ["I1", "I2", "I3", "I5"] {
         md.push_str(&format!("| {inv} | {} |\n", counts(inv)));
     }
-    for inv in ["I1", "I2", "I3", "I4", "I5"] {
+    for inv in ["I1", "I2", "I3", "I5"] {
         md.push_str(&format!("\n## {inv} - {} violations\n\n", counts(inv)));
         for v in viols.iter().filter(|v| v.inv == inv).take(10) {
             md.push_str(&format!(
@@ -369,28 +377,20 @@ fn rank_matrix_invariants() {
                 if v.note.is_empty() { "" } else { "\n    - " },
                 v.note
             ));
+            if !v.classic.is_empty() {
+                md.push_str(&format!("    - classic: {:?}\n", v.classic));
+            }
         }
     }
     if counts("I1") > 0 {
         let i1: Vec<&Violation> = viols.iter().filter(|v| v.inv == "I1").collect();
-        let cat = |g2_before: bool, tie: bool| {
-            i1.iter()
-                .filter(|v| {
-                    v.note.contains("G2) precedes dict") == g2_before
-                        && v.note.contains("score TIE") == tie
-                })
-                .count()
-        };
+        let multi = i1.iter().filter(|v| v.note.contains("multiset")).count();
         md.push_str(&format!(
-            "\nI1 breakdown (`non-dict` row group -> dict row group): \
-             G1->G1 tie={}, G1->G1 strict={}, G2->G1 tie={}, G2->G1 strict={}\n\
-             \nGroup is reconstructed from the smart-off list: a T1/T2 row that is \
-             itself a classic row is dropped from the classic list, so a `G2` label \
-             can mean \"not distinguishable from outside\", not a real G2.\n",
-            cat(false, true),
-            cat(false, false),
-            cat(true, true),
-            cat(true, false)
+            "\nI1 breakdown: boundary={}, multiset={}\n\
+             \nG2 = S rows not in the classic list C (both lists without the \
+             trailing raw-English row).\n",
+            i1.len() - multi,
+            multi
         ));
     }
     let out =
@@ -401,12 +401,6 @@ fn rank_matrix_invariants() {
     let _ = std::fs::write(&out, &md);
     println!("{md}");
     println!("summary written to {}", out.display());
-    for v in viols
-        .iter()
-        .filter(|v| v.inv == "I1" && v.note.contains("G2) precedes dict"))
-    {
-        println!("G2CASE `{}` @ {}: {}", v.word, v.cfg, v.note);
-    }
 
     let total = viols.len();
     let mut detail = String::new();
@@ -419,11 +413,10 @@ fn rank_matrix_invariants() {
     assert_eq!(
         total,
         0,
-        "rank matrix violations: I1={} I2={} I3={} I4={} I5={}\n{}",
+        "rank matrix violations: I1={} I2={} I3={} I5={}\n{}",
         counts("I1"),
         counts("I2"),
         counts("I3"),
-        counts("I4"),
         counts("I5"),
         detail
     );
