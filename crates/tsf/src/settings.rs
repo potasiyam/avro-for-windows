@@ -9,11 +9,14 @@ use std::path::{Path, PathBuf};
 use avro_keyboard_parser::{Autocorrect, EngineOptions, PhoneticMode};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, WAIT_ABANDONED, WAIT_OBJECT_0};
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::LibraryLoader::{
     GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
     GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
 };
-use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
+use windows::Win32::System::Threading::{
+    CreateMutexW, GetCurrentProcess, OpenProcessToken, ReleaseMutex, WaitForSingleObject,
+};
 use windows_registry::CURRENT_USER;
 
 /// Settings hive (per-user) — this project's own key, not classic Avro's.
@@ -21,6 +24,51 @@ pub const APP_KEY: &str = "Software\\OmicronLab\\AvroKeyboard";
 /// Global preedit presentation. Absent/NO keeps shaped Bengali inline; YES
 /// shows the raw phonetic Latin buffer everywhere and commits Bangla on word end.
 pub const KEY_LATIN_PREEDIT: &str = "LatinPreedit";
+
+/// Decide whether per-user data sources (`%APPDATA%\AvroKeyboard\...`) may
+/// feed this process. The TSF DLL is loaded into whatever app activates the
+/// keyboard, including elevated hosts (admin consoles, installers), while the
+/// per-user files stay writable by the unelevated user: an elevated host
+/// parsing them would parse attacker-controlled bytes with admin rights
+/// (#36 E.5, elevation of privilege / memory safety). Elevated hosts skip
+/// them and use machine-wide/bundled data only.
+pub(crate) fn per_user_data_allowed(elevated: bool) -> bool {
+    !elevated
+}
+
+/// Whether THIS process runs elevated (UAC token elevation), cached: the
+/// answer cannot change for a process lifetime and callers sit on the
+/// per-keystroke path. A probe failure reads as not elevated, preserving the
+/// pre-#36 behaviour on hosts where the token is unavailable.
+pub(crate) fn process_elevated() -> bool {
+    static ELEVATED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ELEVATED.get_or_init(probe_process_elevated)
+}
+
+/// One real token query: `TokenElevation` on the current process token.
+fn probe_process_elevated() -> bool {
+    // SAFETY: the process pseudo-handle needs no release; the token handle is
+    // closed here exactly once, and the elevation struct is an owned local
+    // whose size is passed to GetTokenInformation.
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut len = 0u32;
+        let queried = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(&mut elevation as *mut _ as *mut core::ffi::c_void),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        queried && elevation.TokenIsElevated != 0
+    }
+}
 
 /// Read the global preedit presentation choice. This is separate from
 /// `EngineOptions`: it controls the TSF host presentation, not conversion.
@@ -312,7 +360,21 @@ fn candidate_options_path() -> PathBuf {
 
 /// Load the remembered choices (empty map when the file is absent).
 pub fn load_candidate_dict() -> std::collections::HashMap<String, String> {
-    std::fs::read_to_string(candidate_options_path())
+    load_candidate_dict_from(&candidate_options_path(), process_elevated())
+}
+
+/// Seam for [`load_candidate_dict`]: `elevated` decides whether the per-user
+/// file may be read at all, so tests drive both branches without a real
+/// elevated token.
+fn load_candidate_dict_from(
+    path: &Path,
+    elevated: bool,
+) -> std::collections::HashMap<String, String> {
+    if !per_user_data_allowed(elevated) {
+        crate::alog!("elevated host: skipping per-user candidate options");
+        return std::collections::HashMap::new();
+    }
+    std::fs::read_to_string(path)
         .map(|t| avro_keyboard_parser::candidate_dict::parse_candidate_options(&t))
         .unwrap_or_default()
 }
@@ -454,6 +516,13 @@ pub(crate) fn save_candidate_options_sync(
 /// picks from concurrent hosts both survive; ordering is last-writer-wins
 /// per key — a raced rewrite is corrected by the next selection.
 pub(crate) fn save_candidate_options_async(map: &std::collections::HashMap<String, String>) {
+    // Elevated host: the per-user file is not ours to rewrite either (it
+    // would also leave an admin-owned file the unelevated user cannot save
+    // over later). Remembered picks simply don't persist there (#36 E.5).
+    if !per_user_data_allowed(process_elevated()) {
+        crate::alog!("elevated host: skipping per-user candidate options save");
+        return;
+    }
     let path = candidate_options_path();
     let map = map.clone();
     let _ = std::thread::Builder::new()
@@ -501,15 +570,27 @@ pub(crate) fn bundled_database_path() -> Option<PathBuf> {
 /// is `validate_lm_pack` — hashing is the separate FULL verify
 /// (`build_lm --verify`), too slow for a settings-reload path.
 pub(crate) fn bundled_lm_dir() -> Option<PathBuf> {
-    let dll_dir = this_dll_dir()?;
+    bundled_lm_dir_from(
+        &this_dll_dir()?,
+        std::env::var_os("APPDATA").map(PathBuf::from).as_deref(),
+        process_elevated(),
+    )
+}
+
+/// Seam for [`bundled_lm_dir`]: discovery order (installed, per-user APPDATA,
+/// dev tree) with the per-user step gated by `elevated` and the environment
+/// passed in, so tests drive both branches hermetically.
+fn bundled_lm_dir_from(dll_dir: &Path, appdata: Option<&Path>, elevated: bool) -> Option<PathBuf> {
     let installed = dll_dir.join("data").join("lm");
     if validate_lm_pack(&installed).is_some() {
         return Some(installed);
     }
-    if let Some(appdata) = std::env::var_os("APPDATA") {
-        let pack = PathBuf::from(appdata).join("AvroKeyboard").join("lm");
-        if validate_lm_pack(&pack).is_some() {
-            return Some(pack);
+    if per_user_data_allowed(elevated) {
+        if let Some(appdata) = appdata {
+            let pack = appdata.join("AvroKeyboard").join("lm");
+            if validate_lm_pack(&pack).is_some() {
+                return Some(pack);
+            }
         }
     }
     let dev = dll_dir.parent()?.parent()?.join("data").join("lm");
@@ -556,15 +637,28 @@ pub(crate) fn validate_lm_pack(dir: &Path) -> Option<String> {
 /// `autodict.dct` (if installed) merged with the per-user `user.dict` (user
 /// entries win, per [`Autocorrect::merge`]). Empty dict when neither is found.
 pub fn load_autocorrect_dict() -> Autocorrect {
+    load_autocorrect_dict_from(
+        bundled_autodict_path(),
+        &user_dict_path(),
+        process_elevated(),
+    )
+}
+
+/// Seam for [`load_autocorrect_dict`]: the bundled dict is machine-wide and
+/// always merged; the per-user `user.dict` only when `elevated` allows it.
+fn load_autocorrect_dict_from(
+    bundled: Option<PathBuf>,
+    user: &Path,
+    elevated: bool,
+) -> Autocorrect {
     let mut dict = Autocorrect::empty();
-    if let Some(path) = bundled_autodict_path() {
+    if let Some(path) = bundled {
         crate::alog!("loading bundled autocorrect from {:?}", path);
         dict.merge(&Autocorrect::load(&path));
     }
-    let user_path = user_dict_path();
-    if user_path.is_file() {
-        crate::alog!("loading user autocorrect from {:?}", user_path);
-        dict.merge(&Autocorrect::load(&user_path));
+    if per_user_data_allowed(elevated) && user.is_file() {
+        crate::alog!("loading user autocorrect from {:?}", user);
+        dict.merge(&Autocorrect::load(user));
     }
     dict
 }
@@ -838,6 +932,142 @@ mod tests {
         let (dir, blobs) = lm_pack_fixture("badvariant");
         write_manifest(&dir, "deluxe", &blobs);
         assert!(validate_lm_pack(&dir).is_none());
+    }
+
+    /// Throwaway directory tree for the per-user-data gate tests (no
+    /// tempfile dev-dependency: pid+nanos name, as in `candidate_temp_path`).
+    fn temp_tree(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|t| t.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "avro-tsf-elev-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn per_user_data_allowed_is_the_inverse_of_elevation() {
+        // The one policy seam every per-user loader goes through (#36 E.5).
+        assert!(
+            per_user_data_allowed(false),
+            "unelevated keeps per-user data"
+        );
+        assert!(
+            !per_user_data_allowed(true),
+            "elevated must skip per-user data"
+        );
+    }
+
+    #[test]
+    fn elevated_host_skips_the_per_user_lm_pack() {
+        // APPDATA carries a valid pack; the install dir has none, and the dev
+        // fallback (two levels above the dll dir) is empty in the fixture.
+        let root = temp_tree("lm");
+        let dll_dir = root.join("install").join("dll");
+        std::fs::create_dir_all(&dll_dir).unwrap();
+        let appdata = root.join("appdata");
+        let pack = appdata.join("AvroKeyboard").join("lm");
+        std::fs::create_dir_all(&pack).unwrap();
+        let blobs = vec![
+            ("unigram.fst".to_string(), b"unigram-blob".to_vec()),
+            ("succ.fst".to_string(), b"succ-blob".to_vec()),
+        ];
+        write_manifest(&pack, "lite", &blobs);
+
+        assert_eq!(
+            bundled_lm_dir_from(&dll_dir, Some(&appdata), false),
+            Some(pack.clone()),
+            "unelevated host must keep loading the per-user pack"
+        );
+        assert_eq!(
+            bundled_lm_dir_from(&dll_dir, Some(&appdata), true),
+            None,
+            "elevated host must skip the per-user pack (no other pack exists)"
+        );
+    }
+
+    #[test]
+    fn elevated_host_still_uses_the_installed_lm_pack() {
+        // The machine-wide pack is trusted data: elevated hosts must still
+        // get it, and it must win over the per-user one as before.
+        let root = temp_tree("lm-installed");
+        let dll_dir = root.join("install").join("dll");
+        let installed = dll_dir.join("data").join("lm");
+        std::fs::create_dir_all(&installed).unwrap();
+        let blobs = vec![
+            ("unigram.fst".to_string(), b"unigram-blob".to_vec()),
+            ("succ.fst".to_string(), b"succ-blob".to_vec()),
+        ];
+        write_manifest(&installed, "lite", &blobs);
+        let appdata = root.join("appdata");
+        let pack = appdata.join("AvroKeyboard").join("lm");
+        std::fs::create_dir_all(&pack).unwrap();
+        write_manifest(&pack, "lite", &blobs);
+
+        assert_eq!(
+            bundled_lm_dir_from(&dll_dir, Some(&appdata), true),
+            Some(installed),
+            "elevated host falls back to the installed pack, not nothing"
+        );
+    }
+
+    #[test]
+    fn elevated_host_skips_the_per_user_candidate_options() {
+        let path = candidate_temp_path("elevated");
+        let map = HashMap::from([("ami".to_string(), "\u{0986}\u{09ae}\u{09bf}".to_string())]);
+        std::fs::write(
+            &path,
+            avro_keyboard_parser::candidate_dict::render_candidate_options(&map),
+        )
+        .unwrap();
+
+        assert_eq!(
+            load_candidate_dict_from(&path, false),
+            map,
+            "unelevated host must load the per-user file"
+        );
+        assert!(
+            load_candidate_dict_from(&path, true).is_empty(),
+            "elevated host must skip the per-user file even when it parses"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn elevated_host_skips_the_per_user_autocorrect_dict() {
+        let root = temp_tree("autocorrect");
+        let bundled = root.join("autodict.dct");
+        std::fs::write(&bundled, "ami \u{0986}\u{09ae}\u{09be}\u{09b0}\n").unwrap();
+        let user = root.join("user.dict");
+        std::fs::write(
+            &user,
+            "ami \u{0986}\u{09ae}\u{09be}\u{09b0}-\u{09a8}\u{09bf}\u{099c}\nfoo \u{09ac}\u{09be}\u{09b0}\n",
+        )
+        .unwrap();
+
+        let plain = load_autocorrect_dict_from(Some(bundled.clone()), &user, false);
+        assert_eq!(
+            plain.apply("ami"),
+            Some("\u{0986}\u{09ae}\u{09be}\u{09b0}-\u{09a8}\u{09bf}\u{099c}"),
+            "unelevated: user entries win the merge"
+        );
+        assert_eq!(plain.apply("foo"), Some("\u{09ac}\u{09be}\u{09b0}"));
+
+        let elevated = load_autocorrect_dict_from(Some(bundled), &user, true);
+        assert_eq!(
+            elevated.apply("ami"),
+            Some("\u{0986}\u{09ae}\u{09be}\u{09b0}"),
+            "elevated host keeps the bundled entry"
+        );
+        assert!(
+            elevated.apply("foo").is_none(),
+            "elevated host must not load user.dict"
+        );
     }
 
     /// Unique throwaway path for `CandidateOptions.dat` fixtures (no
