@@ -88,6 +88,7 @@ pub struct Strs {
     pub health_reg_hive_user: &'static str,
     pub health_reg_ok_fmt: &'static str,
     pub health_reg_missing_fmt: &'static str,
+    pub health_user_dict_unreadable_fmt: &'static str,
     pub health_reg_none: &'static str,
 
     // Dictionary.
@@ -326,6 +327,7 @@ pub static EN: Strs = Strs {
     health_reg_hive_user: "per-user HKCU",
     health_reg_ok_fmt: "TIP registered ({0}): {1}",
     health_reg_missing_fmt: "Registered DLL is missing ({0}): {1}. Reinstall or re-register.",
+    health_user_dict_unreadable_fmt: "Could not read user.dict: {0}",
     health_reg_none: "TIP is not registered (HKLM or HKCU).",
 
     dict_discarded: "Discarded.",
@@ -552,6 +554,7 @@ pub static BN: Strs = Strs {
     health_reg_hive_user: "শুধু এই ব্যবহারকারী HKCU",
     health_reg_ok_fmt: "TIP নিবন্ধিত ({0}): {1}",
     health_reg_missing_fmt: "নিবন্ধিত DLL ডিস্কে নেই ({0}): {1}। MSI মেরামত করুন বা আবার রেজিস্টার করুন।",
+    health_user_dict_unreadable_fmt: "user.dict পড়া যায়নি: {0}",
     health_reg_none: "TIP নিবন্ধিত নয় (HKLM বা HKCU)।",
 
     dict_discarded: "বাদ দেওয়া হয়েছে।",
