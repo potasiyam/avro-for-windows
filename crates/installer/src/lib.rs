@@ -253,8 +253,14 @@ pub fn installed_is_real(claimed: bool, self_product_state: i32) -> bool {
     claimed && self_product_state > 0
 }
 
-/// `ACTION` is installer-set; the `REMOVE` property is public and only
-/// believed while the product is installed.
+/// `ACTION` is normally installer-set, but public properties can also come in
+/// on the command line (`ACTION=ADMIN` is the documented admin install), so a
+/// spoofed `ACTION=REMOVE` is possible. It is believed unconditionally anyway:
+/// that path runs NO code out of the folder (only `RemoveFiles`), so the worst
+/// a spoof achieves is skipping the TIP unregistration - the same residual a
+/// real uninstall from an unsafe folder leaves (see `ContinueWithoutCode`).
+/// The `REMOVE` property is public and only believed while the product is
+/// installed.
 pub fn remove_is_real(action: &str, remove_property: &str, installed: bool) -> bool {
     action == "REMOVE" || (installed && !remove_property.is_empty())
 }
@@ -798,7 +804,9 @@ mod tests {
 
     #[test]
     fn a_spoofed_remove_property_is_ignored_on_a_fresh_install() {
-        // ACTION is installer-set and always believed.
+        // ACTION is normally installer-set but can be spoofed (it is a public
+        // property); the remove path runs no code out of the folder either
+        // way, so it is believed unconditionally.
         assert!(super::remove_is_real("REMOVE", "", false));
         // The REMOVE property is public: on a fresh install it is a spoof.
         assert!(!super::remove_is_real("INSTALL", "ALL", false));
