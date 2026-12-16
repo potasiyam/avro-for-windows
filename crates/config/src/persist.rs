@@ -4,7 +4,7 @@
 //! exactly. Hive: `HKCU\Software\OmicronLab\AvroKeyboard` (per-user).
 
 use avro_keyboard_parser::{EngineOptions, PhoneticMode};
-use windows_registry::CURRENT_USER;
+use windows_registry::{Key, CURRENT_USER};
 
 /// A settings-persistence failure. The public savers in this module return
 /// `Result<(), StorageError>` instead of a bare `bool` so a write failure can
@@ -315,6 +315,36 @@ fn values_to_reset<'a>(present: impl IntoIterator<Item = &'a str>) -> Vec<String
         .collect()
 }
 
+/// Delete the settings-owned values under `key` (the host/TIP mirror stays)
+/// and every subkey. Returns false on the first failure.
+///
+/// The handle MUST be writable: `Key::open()` is read-only, so deletes on it
+/// fail with access denied. `reset_all` therefore passes `create()`.
+fn reset_key(key: &Key) -> bool {
+    let Ok(values) = key.values() else {
+        return false;
+    };
+    let present: Vec<String> = values.map(|(name, _)| name).collect();
+    for name in values_to_reset(present.iter().map(String::as_str)) {
+        if key.remove_value(&name).is_err() {
+            return false;
+        }
+    }
+    // No host data lives in subkeys today; a legacy subtree from classic
+    // Avro is still reset (twin of the C# ResetAll). Collect first: the
+    // iterator is index-based, and deleting while enumerating would skip
+    // every other subkey.
+    let Ok(subs) = key.keys() else {
+        return false;
+    };
+    for sub in subs.collect::<Vec<String>>() {
+        if key.remove_tree(&sub).is_err() {
+            return false;
+        }
+    }
+    true
+}
+
 /// Delete the settings-owned registry values (the host/TIP mirror stays) and
 /// rewrite the Avro defaults. `user.dict` is deliberately kept (user data,
 /// not settings); the caller bumps `SettingsVersion` afterwards. An absent
@@ -324,27 +354,11 @@ pub fn reset_all() -> bool {
     // monotonicity after the defaults land — the caller's bump then writes
     // prev+2, which no host has seen (§settings-reload).
     let prev_version = crate::reload::settings_version();
-    if let Ok(key) = CURRENT_USER.open(APP_KEY) {
-        let Ok(values) = key.values() else {
+    // create(), not open(): open() returns a KEY_READ handle and every
+    // remove_value/remove_tree on it would fail with access denied.
+    if let Ok(key) = CURRENT_USER.create(APP_KEY) {
+        if !reset_key(&key) {
             return false;
-        };
-        let present: Vec<String> = values.map(|(name, _)| name).collect();
-        for name in values_to_reset(present.iter().map(String::as_str)) {
-            if key.remove_value(&name).is_err() {
-                return false;
-            }
-        }
-        // No host data lives in subkeys today; a legacy subtree from classic
-        // Avro is still reset (twin of the C# ResetAll). Collect first: the
-        // iterator is index-based, and deleting while enumerating would skip
-        // every other subkey.
-        let Ok(subs) = key.keys() else {
-            return false;
-        };
-        for sub in subs.collect::<Vec<String>>() {
-            if key.remove_tree(&sub).is_err() {
-                return false;
-            }
         }
     }
     // PRODUCT defaults (DICT + registry-default toggles), NOT the
@@ -1051,5 +1065,50 @@ mod tests {
         let cur = per_app_input().unwrap_or(false);
         assert!(set_per_app_input(cur));
         assert_eq!(per_app_input(), Some(cur));
+    }
+
+    /// Regression for the reset_all blocker: `Key::open()` is read-only, so
+    /// deletes on it fail with access denied. The helper must report that as
+    /// false (never a silent success) and only a `create()` handle may clear
+    /// the value and the nested subkey.
+    ///
+    /// Uses a SCRATCH key under HKCU, never reset_all(): that would wipe the
+    /// developer's real settings.
+    #[cfg(windows)]
+    #[test]
+    fn reset_key_needs_a_writable_handle() {
+        let parent_path = r"Software\OmicronLab";
+        let name = format!("AvroKeyboard-test-reset-{}", std::process::id());
+        let path = format!(r"{parent_path}\{name}");
+        // Drop a stale scratch key from a crashed earlier run.
+        if let Ok(parent) = CURRENT_USER.create(parent_path) {
+            let _ = parent.remove_tree(&name);
+        }
+
+        let key = CURRENT_USER.create(&path).expect("create scratch key");
+        key.set_string("TestValue", "YES").expect("write value");
+        let nested = key.create("Nested").expect("create nested subkey");
+        nested.set_string("Inner", "1").expect("write nested value");
+        drop(nested);
+        drop(key);
+
+        // Read-only handle: the deletes are denied, so no silent success.
+        let read_only = CURRENT_USER.open(&path).expect("open read-only");
+        assert!(
+            !reset_key(&read_only),
+            "read-only handle must not report a successful reset"
+        );
+        drop(read_only);
+
+        // Writable handle: value and subkey tree both go.
+        let writable = CURRENT_USER.create(&path).expect("open writable");
+        assert!(reset_key(&writable));
+        assert!(writable.get_string("TestValue").is_err());
+        assert!(writable.keys().expect("list subkeys").next().is_none());
+        drop(writable);
+
+        if let Ok(parent) = CURRENT_USER.create(parent_path) {
+            let _ = parent.remove_tree(&name);
+        }
     }
 }
