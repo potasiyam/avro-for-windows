@@ -118,6 +118,29 @@ pub struct Session {
     pub upgrading: bool,
     /// `Installed` - the SAME product code is already installed (reinstall).
     pub installed: bool,
+    /// The RESOLVED `INSTALLFOLDER` this run would install into.
+    pub install_folder: String,
+    /// `InstallLocation` recorded by the installed product this run touches
+    /// (the OLD product on an upgrade, the session's own product on a repair
+    /// or reinstall); empty when there is none or it could not be read.
+    pub install_location: String,
+}
+
+/// True when the resolved `INSTALLFOLDER` is the folder the installed product
+/// already lives in.
+///
+/// Both sides are trimmed, trailing separators are dropped and the compare is
+/// ASCII case-insensitive (Windows paths are). An EMPTY `install_location` is
+/// never a match: `ARPINSTALLLOCATION` is authored as `[INSTALLFOLDER]` in
+/// `main.wxs`, so our own installs always record it - an empty value means the
+/// product or the attribute could not be read, and that must fail closed
+/// rather than compare equal to an empty folder.
+pub fn same_install_folder(install_folder: &str, install_location: &str) -> bool {
+    fn normalized(folder: &str) -> &str {
+        folder.trim().trim_end_matches(['\\', '/'])
+    }
+    let location = normalized(install_location);
+    !location.is_empty() && normalized(install_folder).eq_ignore_ascii_case(location)
 }
 
 /// What a rejected install dir means for this run.
@@ -127,10 +150,12 @@ pub enum Disposition {
     /// and the user can pick the pinned folder instead.
     Refuse,
     /// Upgrade, repair or reinstall of an existing install: continue. The
-    /// folder is where the product already lives - refusing would leave the
-    /// user unable to upgrade or repair without uninstalling first - and
-    /// skipping the registration is worse: a major upgrade removes the old
-    /// product (and unregisters its TIP) before the new files arrive.
+    /// folder is CHECKED to be the one the product already lives in
+    /// (`same_install_folder`) - refusing would leave the user unable to
+    /// upgrade or repair without uninstalling first - and skipping the
+    /// registration is worse: a major upgrade removes the old product (and
+    /// unregisters its TIP) before the new files arrive. A folder that is not
+    /// the recorded one falls through to `Refuse`.
     ContinueExisting,
     /// Uninstall: remove the files, but run no code out of the folder.
     /// `regsvr32 /u` LOADS the DLL as SYSTEM, so a folder that no longer
@@ -140,10 +165,25 @@ pub enum Disposition {
 }
 
 impl Session {
+    /// What a rejected install dir means for this run.
+    ///
+    /// `UPGRADINGPRODUCTCODE`, `Installed` and `ACTION` are public properties,
+    /// so an existing-install claim is not enough: the resolved
+    /// `INSTALLFOLDER` must also equal the installed product's recorded
+    /// `InstallLocation`, or `msiexec /i new.msi
+    /// INSTALLFOLDER=C:\Users\me\evil` over an existing install would
+    /// continue, install there and still run `regsvr32` as SYSTEM on it.
     pub fn disposition(&self) -> Disposition {
         if self.remove {
-            Disposition::ContinueWithoutCode
-        } else if self.upgrading || self.installed || self.action == "REPAIR" {
+            return Disposition::ContinueWithoutCode;
+        }
+        // ACTION is public like REMOVE: `ACTION=REPAIR` alone is a one-word
+        // bypass, so a repair counts only while the product really is
+        // installed - and is then folder-checked like any existing install.
+        let repairing = self.installed && self.action == "REPAIR";
+        if (self.upgrading || self.installed || repairing)
+            && same_install_folder(&self.install_folder, &self.install_location)
+        {
             Disposition::ContinueExisting
         } else {
             Disposition::Refuse
@@ -369,6 +409,7 @@ mod ca {
         }
         let action = property(handle, "ACTION");
         let upgrade_code = property(handle, "UPGRADINGPRODUCTCODE");
+        let product_code = property(handle, "ProductCode");
         // Command-line-settable properties are not evidence of an upgrade, a
         // reinstall or an uninstall: ask the machine about the product codes
         // they carry. Any installed product's code (readable from the
@@ -382,35 +423,48 @@ mod ca {
             let code = wide(&upgrade_code);
             unsafe { MsiQueryProductStateW(code.as_ptr()) }
         };
-        let self_state = {
-            let product_code = property(handle, "ProductCode");
-            if product_code.is_empty() {
-                0
-            } else {
-                let code = wide(&product_code);
-                unsafe { MsiQueryProductStateW(code.as_ptr()) }
-            }
+        let self_state = if product_code.is_empty() {
+            0
+        } else {
+            let code = wide(&product_code);
+            unsafe { MsiQueryProductStateW(code.as_ptr()) }
         };
         let installed =
             super::installed_is_real(!property(handle, "Installed").is_empty(), self_state);
+        let upgrading = super::upgrading_is_real(
+            !upgrade_code.is_empty(),
+            old_state,
+            &if old_state > 0 {
+                product_info(&upgrade_code, "UpgradeCode")
+            } else {
+                String::new()
+            },
+            &if old_state > 0 {
+                product_info(&upgrade_code, "ALLUSERS")
+            } else {
+                String::new()
+            },
+        );
+        // InstallLocation of the product this run would touch: the OLD
+        // product on a real upgrade, otherwise the session's own product (a
+        // repair or reinstall). product_info is empty when the product or the
+        // attribute is unknown, which same_install_folder treats as no match
+        // (fail closed) - ARPINSTALLLOCATION is authored for every install of
+        // ours, so a real existing install always has it.
+        let install_location = if upgrading {
+            product_info(&upgrade_code, "InstallLocation")
+        } else if installed {
+            product_info(&product_code, "InstallLocation")
+        } else {
+            String::new()
+        };
         let session = super::Session {
             remove: super::remove_is_real(&action, &property(handle, "REMOVE"), installed),
-            upgrading: super::upgrading_is_real(
-                !upgrade_code.is_empty(),
-                old_state,
-                &if old_state > 0 {
-                    product_info(&upgrade_code, "UpgradeCode")
-                } else {
-                    String::new()
-                },
-                &if old_state > 0 {
-                    product_info(&upgrade_code, "ALLUSERS")
-                } else {
-                    String::new()
-                },
-            ),
+            upgrading,
             installed,
             action,
+            install_folder: install_dir.clone(),
+            install_location,
         };
         let outcome = if install_dir.is_empty() || program_files.is_empty() {
             Err("Avro Keyboard: the install directory could not be resolved - refusing to run the TSF registration. Pass INSTALLFOLDER=<installed folder under Program Files> on the msiexec command line.".to_string())
@@ -542,6 +596,66 @@ mod tests {
     }
 
     #[test]
+    fn same_install_folder_matches_after_normalizing() {
+        let folder = "C:\\Program Files\\Avro Keyboard";
+        assert!(super::same_install_folder(folder, folder));
+        // Case, trailing separators and surrounding whitespace can differ
+        // between the INSTALLFOLDER property and what ARP stored.
+        assert!(super::same_install_folder(
+            folder,
+            "c:\\program files\\avro keyboard\\"
+        ));
+        assert!(super::same_install_folder(
+            "C:\\Program Files\\Avro Keyboard\\",
+            " C:\\Program Files\\Avro Keyboard "
+        ));
+    }
+
+    #[test]
+    fn same_install_folder_fails_closed() {
+        // An empty InstallLocation is never a match: our own installs always
+        // author ARPINSTALLLOCATION, so empty means "unreadable or not ours".
+        assert!(!super::same_install_folder(
+            "C:\\Program Files\\Avro Keyboard",
+            ""
+        ));
+        assert!(!super::same_install_folder("", ""));
+        assert!(!super::same_install_folder(
+            "",
+            "C:\\Program Files\\Avro Keyboard"
+        ));
+        // A different folder - or a sibling that shares the prefix - is the
+        // spoof this comparison exists to catch.
+        assert!(!super::same_install_folder(
+            "C:\\Users\\me\\evil",
+            "C:\\Program Files\\Avro Keyboard"
+        ));
+        assert!(!super::same_install_folder(
+            "C:\\Program Files\\Avro KeyboardEvil",
+            "C:\\Program Files\\Avro Keyboard"
+        ));
+    }
+
+    /// A session that claims an existing install from `folder`, while the
+    /// installed product records `location`.
+    fn existing(
+        action: &str,
+        upgrading: bool,
+        installed: bool,
+        folder: &str,
+        location: &str,
+    ) -> Session {
+        Session {
+            action: action.to_string(),
+            upgrading,
+            installed,
+            install_folder: folder.to_string(),
+            install_location: location.to_string(),
+            ..Session::default()
+        }
+    }
+
+    #[test]
     fn a_fresh_install_is_refused() {
         let fresh = Session {
             action: "INSTALL".to_string(),
@@ -551,15 +665,32 @@ mod tests {
     }
 
     #[test]
-    fn an_upgrade_is_never_blocked() {
+    fn an_upgrade_from_the_recorded_folder_is_never_blocked() {
         // Installed is NOT set on a major upgrade (the NEW product code is not
-        // installed yet) - UPGRADINGPRODUCTCODE is the discriminator.
-        let upgrade = Session {
-            action: "INSTALL".to_string(),
-            upgrading: true,
-            ..Session::default()
-        };
+        // installed yet) - UPGRADINGPRODUCTCODE is the discriminator, and the
+        // folder is the one the OLD product recorded.
+        let upgrade = existing(
+            "INSTALL",
+            true,
+            false,
+            "C:\\Program Files\\Avro Keyboard",
+            "C:\\Program Files\\Avro Keyboard",
+        );
         assert_eq!(upgrade.disposition(), Disposition::ContinueExisting);
+    }
+
+    #[test]
+    fn an_upgrade_into_another_folder_is_refused() {
+        // msiexec /i avro.msi INSTALLFOLDER=C:\Users\me\evil
+        //   UPGRADINGPRODUCTCODE={old}
+        let spoofed = existing(
+            "INSTALL",
+            true,
+            false,
+            "C:\\Users\\me\\evil",
+            "C:\\Program Files\\Avro Keyboard",
+        );
+        assert_eq!(spoofed.disposition(), Disposition::Refuse);
     }
 
     #[test]
@@ -680,17 +811,41 @@ mod tests {
 
     #[test]
     fn a_repair_or_reinstall_is_never_blocked() {
-        let repair = Session {
-            action: "REPAIR".to_string(),
-            ..Session::default()
-        };
+        // ACTION=REPAIR is folder-checked like any existing install.
+        let repair = existing(
+            "REPAIR",
+            false,
+            true,
+            "C:\\Program Files\\Avro Keyboard",
+            "C:\\Program Files\\Avro Keyboard",
+        );
         assert_eq!(repair.disposition(), Disposition::ContinueExisting);
-        let reinstall = Session {
-            action: "INSTALL".to_string(),
-            installed: true,
-            ..Session::default()
-        };
+        let reinstall = existing(
+            "INSTALL",
+            false,
+            true,
+            "C:\\Program Files\\Avro Keyboard",
+            "C:\\Program Files\\Avro Keyboard",
+        );
         assert_eq!(reinstall.disposition(), Disposition::ContinueExisting);
+    }
+
+    #[test]
+    fn a_repair_without_an_installed_product_is_refused() {
+        // ACTION is public and command-line settable: ACTION=REPAIR alone is
+        // a one-word bypass, so it counts only while the product is really
+        // installed.
+        let bare = existing("REPAIR", false, false, "C:\\Users\\me\\evil", "");
+        assert_eq!(bare.disposition(), Disposition::Refuse);
+        // And with the product installed, a moved folder is still refused.
+        let moved = existing(
+            "REPAIR",
+            false,
+            true,
+            "C:\\Users\\me\\evil",
+            "C:\\Program Files\\Avro Keyboard",
+        );
+        assert_eq!(moved.disposition(), Disposition::Refuse);
     }
 
     #[test]
