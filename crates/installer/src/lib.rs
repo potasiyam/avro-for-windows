@@ -135,6 +135,11 @@ pub struct Session {
 /// `main.wxs`, so our own installs always record it - an empty value means the
 /// product or the attribute could not be read, and that must fail closed
 /// rather than compare equal to an empty folder.
+///
+/// This is a trimmed, case-folded STRING compare, NOT a path normalization:
+/// `C:\Program Files\Avro Keyboard\.\x\..` does not match the recorded
+/// location and is refused. That direction is deliberate (fail closed) - do
+/// not "fix" it by normalizing paths.
 pub fn same_install_folder(install_folder: &str, install_location: &str) -> bool {
     fn normalized(folder: &str) -> &str {
         folder.trim().trim_end_matches(['\\', '/'])
@@ -249,6 +254,10 @@ pub fn upgrading_is_real(
 /// `Installed` is public and command-line settable, so it is believed only
 /// while `MsiQueryProductStateW` on the session's own `ProductCode` confirms
 /// the product is installed (> 0; -1 absent, -2 unknown, 0 no install).
+/// INSTALLSTATE_ADVERTISED also satisfies `> 0`, but an advertised product
+/// has no files and no `InstallLocation`, so the folder comparison refuses it
+/// later; the test stays `> 0` rather than `== 5` so no real install state is
+/// misread as absent.
 pub fn installed_is_real(claimed: bool, self_product_state: i32) -> bool {
     claimed && self_product_state > 0
 }

@@ -471,6 +471,41 @@ jobs:
           # presence-only here: the app needs the Windows App SDK runtime and
           # its selftest needs it too - that runtime-level selftest runs
           # in the Burn bundle acceptance test, not this bare-MSI round-trip.
+          # #36 review (GLM at 6a9ef08): the existing-install branches are
+          # exactly where the folder comparison matters, so prove them too.
+          # `Installed` and `UPGRADINGPRODUCTCODE` are public and settable on
+          # the msiexec command line. Naming OUR installed product as the
+          # upgraded-from product passes upgrading_is_real's state, UpgradeCode
+          # and ALLUSERS checks - only same_install_folder can then refuse the
+          # out-of-tree folder - and Installed=1 passes installed_is_real.
+          $bad = Join-Path $env:ProgramData 'AvroInstallDirGuardTest'
+          $uninstKeys = @(
+            'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+            'HKLM:\SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+          )
+          $installed = Get-ItemProperty $uninstKeys -ErrorAction SilentlyContinue |
+            Where-Object { $_.DisplayName -like 'Avro Keyboard for Windows*' } |
+            Select-Object -First 1
+          if (-not $installed -or -not $installed.PSChildName) { throw 'cannot resolve the installed ProductCode for the spoof legs' }
+          $pc = $installed.PSChildName
+          $spoofs = @(
+            @('Installed=1', 'Installed=1'),
+            @('UPGRADINGPRODUCTCODE', "UPGRADINGPRODUCTCODE=$pc")
+          )
+          foreach ($s in $spoofs) {
+            $p = Start-Process msiexec -Wait -PassThru -ArgumentList '/i', $msi, '/qn', '/norestart', "INSTALLFOLDER=$bad", $s[1]
+            if ($p.ExitCode -eq 0) { throw "$($s[0]) spoof accepted with INSTALLFOLDER=$bad - the existing-install folder check is gone (#36)" }
+            if (Test-Path $bad) { throw "the rejected $($s[0]) spoof install wrote into $bad" }
+            Write-Host "$($s[0]) spoof refused (msiexec exit $($p.ExitCode))"
+          }
+          # a refusal must ROLL BACK, not remove, the real install
+          foreach ($tip in $tips) {
+            if (-not (Test-Path $tip)) { throw "the refused spoof install removed the TIP registration: $tip" }
+          }
+          foreach ($pe in $pes) {
+            if (-not (Test-Path $pe[0])) { throw "the refused spoof install removed $($pe[0])" }
+          }
+          Write-Host 'existing-install spoofs refused, real install intact'
           Start-Process msiexec -Wait -ArgumentList '/x', $msi, '/qn', '/norestart'
           foreach ($tip in $tips) {
             if (Test-Path $tip) { throw "TIP profile key still present after silent uninstall: $tip" }
@@ -502,7 +537,6 @@ jobs:
           # it, and a pin in main.wxs cannot stop an msiexec command-line
           # override - the VerifyInstallDir CA must. Assert the override is
           # refused: non-zero exit, no files, no registration.
-          $bad = Join-Path $env:ProgramData 'AvroInstallDirGuardTest'
           $p = Start-Process msiexec -Wait -PassThru -ArgumentList '/i', $msi, '/qn', '/norestart', "INSTALLFOLDER=$bad"
           if ($p.ExitCode -eq 0) { throw "install accepted INSTALLFOLDER=$bad - the VerifyInstallDir guard is gone (#36 E3)" }
           if (Test-Path $bad) { throw "the rejected install wrote into $bad" }
