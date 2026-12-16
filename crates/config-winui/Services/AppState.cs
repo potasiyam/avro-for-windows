@@ -33,9 +33,7 @@ public static class AppState
     /// shows an English toast.
     public static bool Apply(Action<EngineOptions> mutate, string? okMessage = null)
     {
-        var next = Options.Clone();
-        mutate(next);
-        if (!Persist.Save(next))
+        if (!Persist.TryApply(Options, mutate, Persist.Save, out var next))
         {
             NotifyError?.Invoke(Strings.S("msg_setting_save_failed"));
             return false;

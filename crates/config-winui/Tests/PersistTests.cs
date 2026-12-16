@@ -407,3 +407,45 @@ public class PersistResetScopingTests
         Assert.Empty(Persist.ValuesToReset(new[] { "modeopen", "BADGEHWND", "hostversion" }));
     }
 }
+
+/// The commit-after-save rule: a failed save must leave the live options
+/// exactly as the registry has them. The save delegate is the seam, so no
+/// test here touches the live hive.
+public class PersistTryApplyTests
+{
+    [Fact]
+    public void Failed_save_keeps_current_options()
+    {
+        var current = new EngineOptions { NumpadBangla = true };
+        var mutated = false;
+
+        var ok = Persist.TryApply(
+            current,
+            o => { o.NumpadBangla = false; mutated = true; },
+            _ => false,
+            out var next);
+
+        Assert.False(ok);
+        Assert.True(mutated); // the mutation did run on the draft
+        Assert.True(next.NumpadBangla); // ...but never reached the live state
+        Assert.Same(current, next);
+    }
+
+    [Fact]
+    public void Successful_save_commits_the_mutated_clone_and_leaves_current_alone()
+    {
+        var current = new EngineOptions { NumpadBangla = true };
+        EngineOptions? saved = null;
+
+        var ok = Persist.TryApply(
+            current,
+            o => o.NumpadBangla = false,
+            o => { saved = o; return true; },
+            out var next);
+
+        Assert.True(ok);
+        Assert.Same(next, saved); // what the caller commits is what was saved
+        Assert.False(next.NumpadBangla);
+        Assert.True(current.NumpadBangla); // the input object is untouched
+    }
+}

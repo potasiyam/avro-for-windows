@@ -159,6 +159,27 @@ public static class Persist
         return ok;
     }
 
+    /// Clone, mutate the clone, and commit it only when the save succeeded: a
+    /// failed save returns <paramref name="current"/> untouched, so callers
+    /// never show values the registry does not hold. The save delegate is the
+    /// seam tests inject a failure through.
+    public static bool TryApply(
+        EngineOptions current,
+        Action<EngineOptions> mutate,
+        Func<EngineOptions, bool> save,
+        out EngineOptions next)
+    {
+        var draft = current.Clone();
+        mutate(draft);
+        if (!save(draft))
+        {
+            next = current;
+            return false;
+        }
+        next = draft;
+        return true;
+    }
+
     // ---- UI language / theme / locale --------------------------------------
 
     public static Lang LoadUiLang() =>
