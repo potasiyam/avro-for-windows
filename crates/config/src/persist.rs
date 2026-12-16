@@ -335,11 +335,13 @@ pub fn reset_all() -> bool {
             }
         }
         // No host data lives in subkeys today; a legacy subtree from classic
-        // Avro is still reset (twin of the C# ResetAll).
+        // Avro is still reset (twin of the C# ResetAll). Collect first: the
+        // iterator is index-based, and deleting while enumerating would skip
+        // every other subkey.
         let Ok(subs) = key.keys() else {
             return false;
         };
-        for sub in subs {
+        for sub in subs.collect::<Vec<String>>() {
             if key.remove_tree(&sub).is_err() {
                 return false;
             }
