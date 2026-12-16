@@ -122,6 +122,23 @@ public class PersistDialectTests
     }
 
     [Theory]
+    [InlineData(null, false)]
+    [InlineData("YES", true)]
+    [InlineData("yes", true)]
+    [InlineData(" TRUE ", true)]
+    [InlineData("1", true)]
+    [InlineData("NO", false)]
+    [InlineData("0", false)]
+    [InlineData("garbage", false)] // unlike the pill: opt-in, garbage keeps it off
+    public void Debug_logging_is_opt_in_and_defaults_off(string? raw, bool expected)
+    {
+        // Release gate #66: the C# twin of tsf/settings.rs
+        // debug_logging_from_getter - only YES/TRUE/1 turn the sink on.
+        Assert.Equal(expected, Persist.DebugLoggingFromGetter(
+            name => name == Persist.KeyDebugLogging ? raw : null));
+    }
+
+    [Theory]
     [InlineData(null, new string[0])]
     [InlineData("", new string[0])]
     [InlineData("  , ", new string[0])]

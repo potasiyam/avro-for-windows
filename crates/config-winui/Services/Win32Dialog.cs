@@ -136,6 +136,10 @@ public static class Win32Dialog
     public static void ShowMessage(string title, string text) =>
         _ = MessageBoxW(IntPtr.Zero, text, title, MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
 
+    /// <summary>Last-resort error prompt (unhandled exception fallback).</summary>
+    public static void ShowError(string title, string text) =>
+        _ = MessageBoxW(IntPtr.Zero, text, title, MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+
     // ---- progress worker --------------------------------------------------
 
     static readonly object Gate = new();
@@ -201,6 +205,7 @@ public static class Win32Dialog
 
     const uint MB_OK = 0x0;
     const uint MB_YESNOCANCEL = 0x3;
+    const uint MB_ICONERROR = 0x10;
     const uint MB_ICONWARNING = 0x30;
     const uint MB_ICONINFORMATION = 0x40;
     const uint MB_SETFOREGROUND = 0x10000;

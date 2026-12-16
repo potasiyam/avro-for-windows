@@ -23,6 +23,7 @@ public static class Persist
     public const string DefaultModeSwitchMods = "2";    // Ctrl (TF_MOD/MOD share bit values)
     public const string KeyUiLang = "UiLang";
     public const string KeyLocaleTag = "LocaleTag";
+    public const string KeyDebugLogging = "DebugLogging";
 
     // ---- primitives -------------------------------------------------------
 
@@ -152,6 +153,15 @@ public static class Persist
             ? "bn-IN" : "bn-BD";
 
     public static bool SaveLocaleTag(string tag) => WriteString(KeyLocaleTag, tag);
+
+    /// Opt-in diagnostics (release gate #66): the SAME `DebugLogging` value the
+    /// DLL and host read. Read-only here - the settings app never writes it.
+    public static bool LoadDebugLogging() => DebugLoggingFromGetter(GetString);
+
+    /// Internal: pure getter twin of tsf/settings.rs debug_logging_from_getter
+    /// (tested with in-memory dictionaries, never the live hive).
+    internal static bool DebugLoggingFromGetter(Func<string, string?> get) =>
+        DebugLog.EnabledFromValue(get(KeyDebugLogging));
 
     /// Tray-mode mirror: DLL-published OPENCLOSE state (1 = Bangla). null = never published.
     public static bool? ModeOpen()

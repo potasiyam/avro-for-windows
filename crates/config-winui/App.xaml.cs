@@ -23,17 +23,62 @@ public partial class App : Application
     /// a duplicate launch win the next race.
     static Mutex? _singleInstanceMutex;
     static EventWaitHandle? _showEvent;
+    static bool _runtimeNotified;
 
     public static MainWindow? Main { get; private set; }
 
     public App()
     {
         InitializeComponent();
-        UnhandledException += (s, e) => Log($"UnhandledException: {e.Message}\n{e.Exception}");
-        AppDomain.CurrentDomain.UnhandledException +=
-            (s, e) => Log($"AppDomain: {e.ExceptionObject}");
-        TaskScheduler.UnobservedTaskException +=
-            (s, e) => Log($"Unobserved: {e.Exception}");
+        // Diagnostics are opt-in (release gate #66): the SAME HKCU
+        // DebugLogging value the DLL and host read. Off (the default) keeps
+        // the sink silent; the handlers below still surface a fatal error.
+        // An unreadable hive must not be fatal: the sink just stays off.
+        try { DebugLog.Configure(Persist.LoadDebugLogging()); } catch { }
+        UnhandledException += (s, e) =>
+        {
+            var policy = ExceptionPolicy.Decide(DebugLog.Enabled, startup: Main is null, canContinue: true, alreadyNotified: _runtimeNotified);
+            if (policy.Log) Log($"UnhandledException: {e.Message}\n{e.Exception}");
+            if (policy.Notify)
+            {
+                NotifyFatal();
+                // One runtime dialog per session; the flag is irrelevant when
+                // the process is about to exit.
+                _runtimeNotified |= policy.Continue;
+            }
+            // Take ownership: a handled exception must not take the process
+            // down silently just because there is no log to look at.
+            e.Handled = true;
+            if (!policy.Continue) Environment.Exit(1); // startup: no window to keep
+        };
+        AppDomain.CurrentDomain.UnhandledException += (s, e) =>
+        {
+            // This event cannot stop termination - notify, then let it go.
+            var policy = ExceptionPolicy.Decide(DebugLog.Enabled, startup: Main is null, canContinue: false);
+            if (policy.Log) Log($"AppDomain: {e.ExceptionObject}");
+            if (policy.Notify) NotifyFatal();
+        };
+        TaskScheduler.UnobservedTaskException += (s, e) =>
+        {
+            Log($"Unobserved: {e.Exception}");
+            e.SetObserved(); // a background fault must not escalate
+        };
+    }
+
+    /// Last-resort user-visible error for when the log is off (nothing else
+    /// records it) or the failure is fatal to startup. Win32 MessageBox, not a
+    /// WinUI ContentDialog: this can run before any window exists.
+    static void NotifyFatal()
+    {
+        try
+        {
+            Win32Dialog.ShowError(Strings.S("fatal_error_title"), Strings.S("fatal_error_body"));
+        }
+        catch
+        {
+            // The prompt IS the fallback - if even it fails, the process
+            // still ends the way it would have without the handler.
+        }
     }
 
     // Capped sink (gate #66 criterion 3): truncate-on-open past 1 MB - the
