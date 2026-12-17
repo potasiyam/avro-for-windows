@@ -108,7 +108,10 @@ fn component_eq(a: Component<'_>, b: Component<'_>) -> bool {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Session {
     /// The MSI `ACTION` property: INSTALL, REPAIR, REMOVE (ADMIN never reaches
-    /// the guard - the sequence condition excludes it).
+    /// the guard - the sequence condition excludes it). Recorded for
+    /// diagnostics only: `disposition()` does not branch on it (a repair is an
+    /// install over an existing product, covered by `installed`; a REMOVE
+    /// session is recognised by `remove`).
     pub action: String,
     /// `REMOVE` is set while the product is uninstalled, including the OLD
     /// product's removal inside a major upgrade.
@@ -182,11 +185,12 @@ impl Session {
         if self.remove {
             return Disposition::ContinueWithoutCode;
         }
-        // ACTION is public like REMOVE: `ACTION=REPAIR` alone is a one-word
-        // bypass, so a repair counts only while the product really is
-        // installed - and is then folder-checked like any existing install.
-        let repairing = self.installed && self.action == "REPAIR";
-        if (self.upgrading || self.installed || repairing)
+        // ACTION is public like REMOVE, but it is NOT consulted here: a
+        // repair is an install over an existing product, so it is covered by
+        // `installed` - and `installed` is only believed when the machine
+        // confirms the product (`installed_is_real`). `ACTION=REPAIR` alone
+        // cannot bypass anything, because nothing is installed then.
+        if (self.upgrading || self.installed)
             && same_install_folder(&self.install_folder, &self.install_location)
         {
             Disposition::ContinueExisting
@@ -861,11 +865,13 @@ mod tests {
     #[test]
     fn a_repair_without_an_installed_product_is_refused() {
         // ACTION is public and command-line settable: ACTION=REPAIR alone is
-        // a one-word bypass, so it counts only while the product is really
-        // installed.
+        // a one-word bypass attempt, but the disposition does not trust it -
+        // with nothing installed there is no existing-install branch, so the
+        // folder is refused.
         let bare = existing("REPAIR", false, false, "C:\\Users\\me\\evil", "");
         assert_eq!(bare.disposition(), Disposition::Refuse);
-        // And with the product installed, a moved folder is still refused.
+        // With the product installed, a repair enters the existing-install
+        // branch - and a moved folder is still refused by the folder check.
         let moved = existing(
             "REPAIR",
             false,

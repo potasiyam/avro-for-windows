@@ -483,7 +483,11 @@ jobs:
           # here. That branch is covered by the installer unit tests and the
           # sandbox upgrade leg. What this leg proves: the override writes
           # nothing into an attacker-chosen folder and leaves the install
-          # intact.
+          # intact. Note the UPGRADINGPRODUCTCODE leg names our OWN product
+          # code - it shows the property is inert in a maintenance install,
+          # not that a FOREIGN product's code is rejected (that is what
+          # upgrading_is_real's UpgradeCode/ALLUSERS checks are unit-tested
+          # for).
           $bad = Join-Path $env:ProgramData 'AvroInstallDirGuardTest'
           $uninstKeys = @(
             'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',

@@ -345,6 +345,12 @@
          and, on a fresh install, a junction already under Program Files that
          points at a user-writable folder (creating one needs an admin). -->
     <Binary Id="InstallerCA" SourceFile="$(var.BinDir)/avro_installer_ca.dll"/>
+    <!-- VerifyInstallDir is IMMEDIATE (invoking user's privilege) while the
+         regsvr32 CAs are deferred/SYSTEM. That is sound for a pure check:
+         properties are session-wide and AVRO_INSTALLDIR_UNSAFE is public so
+         the decision crosses the elevate boundary - but the trust model
+         rests on MsiQueryProductStateW / MsiGetProductInfoW answering for
+         per-machine products from a non-admin immediate CA. -->
     <CustomAction Id="VerifyInstallDir"
                   BinaryRef="InstallerCA"
                   DllEntry="VerifyInstallDir"
