@@ -272,6 +272,11 @@ pub fn installed_is_real(claimed: bool, self_product_state: i32) -> bool {
 /// that path runs NO code out of the folder (only `RemoveFiles`), so the worst
 /// a spoof achieves is skipping the TIP unregistration - the same residual a
 /// real uninstall from an unsafe folder leaves (see `ContinueWithoutCode`).
+/// That rests on the installer's own remove semantics plus the sequence
+/// authored in main.wxs, not on this function: `ACTION=REMOVE` sets
+/// `REMOVE=ALL`, which marks every component absent, so the file actions
+/// copy nothing - and `RegisterTsfDll` there is conditioned `NOT Installed`
+/// while `UnregisterTsfDll`/`DisableTIP` are the only CAs a REMOVE schedules.
 /// The `REMOVE` property is public and only believed while the product is
 /// installed.
 pub fn remove_is_real(action: &str, remove_property: &str, installed: bool) -> bool {
@@ -494,6 +499,12 @@ mod ca {
         } else {
             super::check_install_dir(Path::new(&install_dir), Path::new(&program_files))
         };
+        // A caller can pre-set the public AVRO_INSTALLDIR_UNSAFE property on
+        // the msiexec command line, and the sequence keys on it to skip the
+        // unregistration - so a pre-set value would leave an orphaned TIP on a
+        // legitimate uninstall. Reset it so only THIS CA's decision survives;
+        // the ContinueWithoutCode branch below sets it again.
+        set_property(handle, UNSAFE_PROPERTY, "");
         match (outcome, session.disposition()) {
             (Ok(()), _) => ERROR_SUCCESS,
             (Err(message), Disposition::Refuse) => {
