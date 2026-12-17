@@ -332,6 +332,10 @@ mod ca {
         // the buffer was too small.
         let mut buffer = vec![0u16; 2048];
         let mut len = buffer.len() as u32;
+        // `len` is in/out: on entry the buffer size in wchars, on return the
+        // required size EXCLUDING the terminator (ERROR_MORE_DATA) or the
+        // written length (ERROR_SUCCESS) - hence the `+ 1` resize below. Do
+        // not "simplify" this back into a null-buffer size probe.
         let mut rc =
             unsafe { MsiGetPropertyW(handle, name.as_ptr(), buffer.as_mut_ptr(), &mut len) };
         if rc == ERROR_MORE_DATA {
@@ -509,6 +513,13 @@ mod ca {
                 // Upgrade/repair of an existing install: never block it, but
                 // say so in the log - the folder is the one the product
                 // already lives in and the registration must still run.
+                // RESIDUAL RISK: on a major upgrade from a legacy
+                // custom-folder install this is the one branch where the
+                // guard fails yet RegisterTsfDll still regsvr32's as SYSTEM
+                // from a non-ProgramFiles folder. The folder is verified to
+                // equal the recorded InstallLocation of a per-machine
+                // product carrying our UpgradeCode, so it can only be a
+                // folder an admin previously chose - but the load happens.
                 report(handle, INSTALLMESSAGE_WARNING, &message);
                 ERROR_SUCCESS
             }
