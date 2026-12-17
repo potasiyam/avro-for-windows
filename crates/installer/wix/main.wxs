@@ -345,7 +345,7 @@
 
     <Feature Id="Complete"
              Title="Avro Keyboard for Windows"
-             Description="Avro Keyboard for Windows Bengali phonetic IME (TSF), host, data, LM pack and fonts."
+             Description="Avro Keyboard for Windows Bengali phonetic IME (TSF), host, data, n-gram suggestion data and fonts."
              Level="1"
              ConfigurableDirectory="INSTALLFOLDER"
              Display="expand">
