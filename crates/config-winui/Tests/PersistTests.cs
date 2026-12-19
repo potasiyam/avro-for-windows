@@ -294,6 +294,54 @@ public class RegistryMirrorParsingTests
     }
 }
 
+/// The save seam: driven with a fake writer, never the live hive.
+public class PersistSaveTests
+{
+    [Fact]
+    public void Save_attempts_every_value_and_reports_false_when_one_write_fails()
+    {
+        var written = new List<string>();
+        bool ok = Persist.SaveOptions(new EngineOptions(), (name, _) =>
+        {
+            written.Add(name);
+            if (name == "PipeToDot") throw new UnauthorizedAccessException("denied");
+        });
+
+        Assert.False(ok);
+        // Same order and count as the real write set, and the failure did not
+        // stop the remaining values (mirror of persist.rs record_write).
+        Assert.Equal(Persist.OptionPairs(new EngineOptions()).Select(p => p.Name), written);
+        Assert.Contains("PhoneticMode", written);
+    }
+
+    [Fact]
+    public void Save_is_true_when_every_write_succeeds()
+    {
+        var written = new Dictionary<string, string>();
+        Assert.True(Persist.SaveOptions(new EngineOptions(), (n, v) => written[n] = v));
+
+        Assert.Equal("YES", written["PipeToDot"]);
+        Assert.Equal("DICT", written["PhoneticMode"]);
+        Assert.Equal("YES", written["RestoreSavedCandidate"]); // merged toggle
+        Assert.Equal(18, written.Count);
+    }
+
+    [Fact]
+    public void Clone_is_independent_of_the_source()
+    {
+        var a = new EngineOptions();
+        var b = a.Clone();
+        b.PipeToDot = !a.PipeToDot;
+        b.PhoneticMode = PhoneticMode.OnlyChar;
+        b.SaveCandidate = !a.SaveCandidate;
+
+        Assert.NotEqual(a.PipeToDot, b.PipeToDot);
+        Assert.NotEqual(a.PhoneticMode, b.PhoneticMode);
+        Assert.NotEqual(a.SaveCandidate, b.SaveCandidate);
+        Assert.Equal(PhoneticMode.Dict, a.PhoneticMode); // source untouched
+    }
+}
+
 /// The per-app cmdlet must run the System32 powershell by full path, never a
 /// "powershell.exe" resolved through the inherited CWD.
 public class PowerShellResolutionTests
@@ -327,5 +375,77 @@ public class PowerShellResolutionTests
         Assert.EndsWith(Persist.PowerShellRelativePath, path, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(Path.GetFullPath(path!), path);
         Assert.True(Path.IsPathFullyQualified(path!));
+    }
+}
+
+/// Reset scoping: settings-owned values are deleted, the host-published mirror
+/// survives. Driven with a fake value-name list, never the live hive.
+public class PersistResetScopingTests
+{
+    [Fact]
+    public void Reset_deletes_settings_values_but_keeps_the_host_published_mirror()
+    {
+        string[] present =
+        {
+            "EnableJoNukta", "UiLang", "SettingsVersion",
+            "BadgeHwnd", "HostVersion", "ModeOpen",
+        };
+
+        var toReset = Persist.ValuesToReset(present);
+
+        Assert.Contains("EnableJoNukta", toReset);
+        Assert.Contains("UiLang", toReset);
+        Assert.Contains("SettingsVersion", toReset);
+        Assert.DoesNotContain("BadgeHwnd", toReset);
+        Assert.DoesNotContain("HostVersion", toReset);
+        Assert.DoesNotContain("ModeOpen", toReset);
+    }
+
+    [Fact]
+    public void Reset_scoping_matches_host_values_case_insensitively()
+    {
+        Assert.Empty(Persist.ValuesToReset(new[] { "modeopen", "BADGEHWND", "hostversion" }));
+    }
+}
+
+/// The commit-after-save rule: a failed save must leave the live options
+/// exactly as the registry has them. The save delegate is the seam, so no
+/// test here touches the live hive.
+public class PersistTryApplyTests
+{
+    [Fact]
+    public void Failed_save_keeps_current_options()
+    {
+        var current = new EngineOptions { NumpadBangla = true };
+        var mutated = false;
+
+        var ok = Persist.TryApply(
+            current,
+            o => { o.NumpadBangla = false; mutated = true; },
+            _ => false,
+            out var next);
+
+        Assert.False(ok);
+        Assert.True(mutated); // the mutation did run on the draft
+        Assert.True(next.NumpadBangla); // ...but never reached the live state
+        Assert.Same(current, next);
+    }
+
+    [Fact]
+    public void Successful_save_commits_the_mutated_clone_and_leaves_current_alone()
+    {
+        var current = new EngineOptions { NumpadBangla = true };
+        EngineOptions? saved = null;
+
+        var ok = Persist.TryApply(
+            current,
+            o => o.NumpadBangla = false,
+            o => { saved = o; return true; },
+            out var next);
+
+        Assert.True(ok);
+        Assert.Same(next, saved); // what the caller commits is what was saved
+        Assert.False(next.NumpadBangla);
+        Assert.True(current.NumpadBangla); // the input object is untouched
     }
 }

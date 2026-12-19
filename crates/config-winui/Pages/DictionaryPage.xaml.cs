@@ -187,10 +187,27 @@ public sealed partial class DictionaryPage : SettingsPage
     // dialog serves Playground's "Teach this word" prefill.
     async void Add_Click(object sender, RoutedEventArgs e)
     {
-        var added = await ShowAddDialogAsync(null, null);
-        if (added is null) return;
-        _dict.Upsert(added.Value.Key, added.Value.Value);
-        Stage();
+        try
+        {
+            var added = await ShowAddDialogAsync(null, null);
+            if (added is null) return;
+            _dict.Upsert(added.Value.Key, added.Value.Value);
+            Stage();
+        }
+        catch (Exception ex)
+        {
+            Report(ex);
+        }
+    }
+
+    /// Last-resort report for the async void handlers: an exception escaping
+    /// one is rethrown on the dispatcher and would take the process down
+    /// (App.xaml.cs never marked it handled). The toast is the app's error
+    /// surface; the log keeps the stack.
+    void Report(Exception ex)
+    {
+        DebugLog.Append($"DictionaryPage: {ex}");
+        App.Main?.Toast.ShowError(string.Format(Strings.S("msg_unexpected_error_fmt"), ex.Message));
     }
 
     async Task<(string Key, string Value)?> ShowAddDialogAsync(string? presetKey, string? presetValue)
@@ -237,10 +254,17 @@ public sealed partial class DictionaryPage : SettingsPage
     /// prefilled with the conversion.
     public async void Teach(string key, string value)
     {
-        var added = await ShowAddDialogAsync(key, value);
-        if (added is null) return;
-        _dict.Upsert(added.Value.Key, added.Value.Value);
-        Stage();
+        try
+        {
+            var added = await ShowAddDialogAsync(key, value);
+            if (added is null) return;
+            _dict.Upsert(added.Value.Key, added.Value.Value);
+            Stage();
+        }
+        catch (Exception ex)
+        {
+            Report(ex);
+        }
     }
 
     // ---- discard / save -----------------------------------------------------------
@@ -255,7 +279,14 @@ public sealed partial class DictionaryPage : SettingsPage
     {
         try
         {
-            _dict.Save();
+            // Save is atomic and reports a locked/denied target instead of
+            // throwing - the old plain overwrite lost the toast and could
+            // truncate the file.
+            if (!_dict.Save())
+            {
+                App.Main?.Toast.ShowError(Strings.S("dict_save_failed"));
+                return;
+            }
             Reload.BumpSettingsVersion();
             _dirty = false;
             _dirtyEdits = 0;
@@ -297,10 +328,10 @@ public sealed partial class DictionaryPage : SettingsPage
 
     async void Import_Click(object sender, RoutedEventArgs e)
     {
-        var file = await PickOpen();
-        if (file is null) return;
         try
         {
+            var file = await PickOpen();
+            if (file is null) return;
             int added = _dict.ImportText(await Windows.Storage.FileIO.ReadTextAsync(file));
             Stage();
             App.Main?.Toast.ShowOk(string.Format(Strings.S("msg_imported_fmt"), Strings.Current.Digits(added.ToString())));
@@ -313,10 +344,10 @@ public sealed partial class DictionaryPage : SettingsPage
 
     async void Export_Click(object sender, RoutedEventArgs e)
     {
-        var file = await PickSave();
-        if (file is null) return;
         try
         {
+            var file = await PickSave();
+            if (file is null) return;
             await Windows.Storage.FileIO.WriteTextAsync(file, _dict.ToFileString());
             App.Main?.Toast.ShowOk(Strings.S("msg_dict_exported"));
         }

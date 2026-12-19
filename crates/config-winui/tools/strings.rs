@@ -88,6 +88,7 @@ pub struct Strs {
     pub health_reg_hive_user: &'static str,
     pub health_reg_ok_fmt: &'static str,
     pub health_reg_missing_fmt: &'static str,
+    pub health_user_dict_unreadable_fmt: &'static str,
     pub health_reg_none: &'static str,
 
     // Dictionary.
@@ -219,6 +220,7 @@ pub struct Strs {
     pub msg_version_copied: &'static str,
     pub msg_repair_copied: &'static str,
     pub msg_repair_failed: &'static str,
+    pub msg_unexpected_error_fmt: &'static str,
     pub msg_bangla_active: &'static str,
     pub msg_bangla_activate_failed: &'static str,
     pub msg_english_active: &'static str,
@@ -325,6 +327,7 @@ pub static EN: Strs = Strs {
     health_reg_hive_user: "per-user HKCU",
     health_reg_ok_fmt: "TIP registered ({0}): {1}",
     health_reg_missing_fmt: "Registered DLL is missing ({0}): {1}. Reinstall or re-register.",
+    health_user_dict_unreadable_fmt: "Could not read user.dict: {0}",
     health_reg_none: "TIP is not registered (HKLM or HKCU).",
 
     dict_discarded: "Discarded.",
@@ -446,6 +449,7 @@ pub static EN: Strs = Strs {
     msg_version_copied: "Version copied.",
     msg_repair_copied: "Repair command copied.",
     msg_repair_failed: "Repair failed.",
+    msg_unexpected_error_fmt: "Something went wrong: {0}",
     msg_bangla_active: "Avro Bangla is now the session input.",
     msg_bangla_activate_failed: "Could not activate the Bangla TIP.",
     msg_english_active: "English layout is now the session input.",
@@ -550,6 +554,7 @@ pub static BN: Strs = Strs {
     health_reg_hive_user: "শুধু এই ব্যবহারকারী HKCU",
     health_reg_ok_fmt: "TIP নিবন্ধিত ({0}): {1}",
     health_reg_missing_fmt: "নিবন্ধিত DLL ডিস্কে নেই ({0}): {1}। MSI মেরামত করুন বা আবার রেজিস্টার করুন।",
+    health_user_dict_unreadable_fmt: "user.dict পড়া যায়নি: {0}",
     health_reg_none: "TIP নিবন্ধিত নয় (HKLM বা HKCU)।",
 
     dict_discarded: "বাদ দেওয়া হয়েছে।",
@@ -671,6 +676,7 @@ pub static BN: Strs = Strs {
     msg_version_copied: "সংস্করণ কপি হয়েছে।",
     msg_repair_copied: "মেরামতের কমান্ড কপি হয়েছে।",
     msg_repair_failed: "মেরামত ব্যর্থ।",
+    msg_unexpected_error_fmt: "কিছু একটা ভুল হয়েছে: {0}",
     msg_bangla_active: "অভ্র বাংলা এখন এই সেশনের ইনপুট।",
     msg_bangla_activate_failed: "অভ্র বাংলা চালু করা যায়নি।",
     msg_english_active: "ইংরেজি লেআউট এখন এই সেশনের ইনপুট।",

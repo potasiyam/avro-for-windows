@@ -102,13 +102,28 @@ public sealed partial class LanguagePage : SettingsPage
 
     // ---- per-app input ----------------------------------------------------------------
 
-    void PerAppToggle_Toggled(object sender, RoutedEventArgs e)
+    async void PerAppToggle_Toggled(object sender, RoutedEventArgs e)
     {
         if (IsLoading) return;
-        if (Persist.SetPerAppInput(PerAppToggle.IsOn))
-            App.Main?.Toast.ShowOk(Strings.S("msg_saved"));
-        else
+        // The cmdlet wait is up to 15 s - await it off the UI thread and keep
+        // the toggle from stacking a second request while it runs.
+        PerAppToggle.IsEnabled = false;
+        try
+        {
+            if (await Persist.SetPerAppInputAsync(PerAppToggle.IsOn))
+                App.Main?.Toast.ShowOk(Strings.S("msg_saved"));
+            else
+                App.Main?.Toast.ShowError(Strings.S("msg_perapp_failed"));
+        }
+        catch (Exception ex)
+        {
+            DebugLog.Append($"LanguagePage.PerAppToggle: {ex}");
             App.Main?.Toast.ShowError(Strings.S("msg_perapp_failed"));
+        }
+        finally
+        {
+            PerAppToggle.IsEnabled = true;
+        }
     }
 
     // ---- hotkey ---------------------------------------------------------------------

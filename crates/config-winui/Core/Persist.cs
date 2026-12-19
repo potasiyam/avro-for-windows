@@ -100,32 +100,83 @@ public static class Persist
     /// bump are separate; the UI calls both).
     public static bool Save(EngineOptions o)
     {
-        using var key = Registry.CurrentUser.CreateSubKey(AppKey);
-        if (key is null) return false;
-        key.SetValue("EnableJoNukta", Yes(o.EnableJoNukta), RegistryValueKind.String);
-        key.SetValue("PipeToDot", Yes(o.PipeToDot), RegistryValueKind.String);
-        key.SetValue("PhoneticAutoCorrect", Yes(o.Autocorrect), RegistryValueKind.String);
-        key.SetValue("OldStyleReph", Yes(o.OldStyleReph), RegistryValueKind.String);
-        key.SetValue("VowelFormating", Yes(o.VowelFormating), RegistryValueKind.String);
-        key.SetValue("AutomaticallyFixChandra", Yes(o.AutomaticallyFixChandra), RegistryValueKind.String);
-        key.SetValue("NumPadBangla", Yes(o.NumpadBangla), RegistryValueKind.String);
-        key.SetValue("FullOldStyleTyping", Yes(o.FullOldStyleTyping), RegistryValueKind.String);
-        key.SetValue("ShowPrevWindow", Yes(o.ShowPrevWindow), RegistryValueKind.String);
-        key.SetValue("TabBrowsing", Yes(o.TabBrowsing), RegistryValueKind.String);
-        key.SetValue("FollowCaretByDefault", Yes(o.FollowCaret), RegistryValueKind.String);
-        key.SetValue("SaveCandidate", Yes(o.SaveCandidate), RegistryValueKind.String);
-        key.SetValue("SmartRank", Yes(o.SmartRank), RegistryValueKind.String);
+        try
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(AppKey);
+            if (key is null) return false;
+            return SaveOptions(o, (name, value) => key.SetValue(name, value, RegistryValueKind.String));
+        }
+        catch
+        {
+            // A denied/locked hive must read as "not saved", never crash the
+            // caller mid-apply (AppState only commits Options on true).
+            return false;
+        }
+    }
+
+    /// Every persisted option as (registry name, REG_SZ value) in write
+    /// order. Internal: the save seam and the reset scoping share it.
+    internal static IEnumerable<(string Name, string Value)> OptionPairs(EngineOptions o)
+    {
+        yield return ("EnableJoNukta", Yes(o.EnableJoNukta));
+        yield return ("PipeToDot", Yes(o.PipeToDot));
+        yield return ("PhoneticAutoCorrect", Yes(o.Autocorrect));
+        yield return ("OldStyleReph", Yes(o.OldStyleReph));
+        yield return ("VowelFormating", Yes(o.VowelFormating));
+        yield return ("AutomaticallyFixChandra", Yes(o.AutomaticallyFixChandra));
+        yield return ("NumPadBangla", Yes(o.NumpadBangla));
+        yield return ("FullOldStyleTyping", Yes(o.FullOldStyleTyping));
+        yield return ("ShowPrevWindow", Yes(o.ShowPrevWindow));
+        yield return ("TabBrowsing", Yes(o.TabBrowsing));
+        yield return ("FollowCaretByDefault", Yes(o.FollowCaret));
+        yield return ("SaveCandidate", Yes(o.SaveCandidate));
+        yield return ("SmartRank", Yes(o.SmartRank));
         // MERGED TOGGLE: one GUI switch (bound to SaveCandidate) writes BOTH keys.
-        key.SetValue("RestoreSavedCandidate", Yes(o.SaveCandidate), RegistryValueKind.String);
-        key.SetValue("Predict", Yes(o.Predict), RegistryValueKind.String);
-        key.SetValue("FuzzyMatch", Yes(o.FuzzyMatch), RegistryValueKind.String);
-        key.SetValue("WordCompletion", Yes(o.WordCompletion), RegistryValueKind.String);
-        key.SetValue("PhoneticMode", o.PhoneticMode switch
+        yield return ("RestoreSavedCandidate", Yes(o.SaveCandidate));
+        yield return ("Predict", Yes(o.Predict));
+        yield return ("FuzzyMatch", Yes(o.FuzzyMatch));
+        yield return ("WordCompletion", Yes(o.WordCompletion));
+        yield return ("PhoneticMode", o.PhoneticMode switch
         {
             PhoneticMode.Dict => "DICT",
             PhoneticMode.Char => "CHAR",
             _ => "ONLYCHAR",
-        }, RegistryValueKind.String);
+        });
+    }
+
+    /// Write every option through <paramref name="write"/>; a failing write is
+    /// reported as false but the remaining values are still attempted (mirror
+    /// of persist.rs::save's record_write). Internal: the tests drive it with
+    /// a throwing writer instead of the live hive.
+    internal static bool SaveOptions(EngineOptions o, Action<string, string> write)
+    {
+        bool ok = true;
+        foreach (var (name, value) in OptionPairs(o))
+        {
+            try { write(name, value); }
+            catch { ok = false; }
+        }
+        return ok;
+    }
+
+    /// Clone, mutate the clone, and commit it only when the save succeeded: a
+    /// failed save returns <paramref name="current"/> untouched, so callers
+    /// never show values the registry does not hold. The save delegate is the
+    /// seam tests inject a failure through.
+    public static bool TryApply(
+        EngineOptions current,
+        Action<EngineOptions> mutate,
+        Func<EngineOptions, bool> save,
+        out EngineOptions next)
+    {
+        var draft = current.Clone();
+        mutate(draft);
+        if (!save(draft))
+        {
+            next = current;
+            return false;
+        }
+        next = draft;
         return true;
     }
 
@@ -279,23 +330,47 @@ public static class Persist
 
     // ---- reset --------------------------------------------------------------
 
-    /// Armed Reset: delete the subtree, rewrite defaults, keep SettingsVersion
-    /// monotonic (the tree delete wipes it — restore prev+1; the caller's later
-    /// bump then writes prev+2).
+    /// Values the running host and TIP publish into the settings hive. A
+    /// reset keeps them: the host re-publishes BadgeHwnd/HostVersion only on
+    /// its next settings event (host main.rs load_combo) and the DLL writes
+    /// ModeOpen per mode switch, so deleting them leaves the tray badge, the
+    /// About host row and the input-mode mirror dead until then.
+    internal static readonly string[] HostPublishedValues = { "BadgeHwnd", "HostVersion", "ModeOpen" };
+
+    /// The value names a reset deletes: everything present except the
+    /// host-published mirror. Internal: pure, unit-tested against a fake list.
+    internal static List<string> ValuesToReset(IEnumerable<string> present) =>
+        present.Where(n => !HostPublishedValues.Contains(n, StringComparer.OrdinalIgnoreCase)).ToList();
+
+    /// Armed Reset: delete the settings-owned values (the host-published
+    /// mirror stays), rewrite defaults, keep SettingsVersion monotonic (the
+    /// delete wipes it - restore prev+1; the caller's later bump then writes
+    /// prev+2).
     public static bool ResetAll()
     {
         uint prevVersion = Reload.SettingsVersion();
-        using (var parent = Registry.CurrentUser.CreateSubKey(@"Software\OmicronLab"))
+        try
         {
-            if (parent is null) return false;
-            if (parent.OpenSubKey("AvroKeyboard") is not null)
-                parent.DeleteSubKeyTree("AvroKeyboard", throwOnMissingSubKey: false);
+            using (var key = Registry.CurrentUser.CreateSubKey(AppKey))
+            {
+                if (key is null) return false;
+                foreach (var name in ValuesToReset(key.GetValueNames()))
+                    key.DeleteValue(name, throwOnMissingValue: false);
+                // No host data lives in subkeys today; a legacy subtree from
+                // classic Avro is still reset.
+                foreach (var sub in key.GetSubKeyNames())
+                    key.DeleteSubKeyTree(sub, throwOnMissingSubKey: false);
+            }
+            if (!Save(new EngineOptions())) return false;
+            using var defaults = Registry.CurrentUser.CreateSubKey(AppKey);
+            if (defaults is null) return false;
+            defaults.SetValue(Reload.SettingsVersionValue, unchecked(prevVersion + 1), RegistryValueKind.DWord);
+            return true;
         }
-        if (!Save(new EngineOptions())) return false;
-        using var key = Registry.CurrentUser.CreateSubKey(AppKey);
-        if (key is null) return false;
-        key.SetValue(Reload.SettingsVersionValue, unchecked(prevVersion + 1), RegistryValueKind.DWord);
-        return true;
+        catch
+        {
+            return false; // same failure contract as before, without the crash
+        }
     }
 
     // ---- Start with Windows (HKCU Run) --------------------------------------
@@ -352,10 +427,19 @@ public static class Persist
     /// Primary path: the OS-canonical cmdlet (moves persisted bit AND live
     /// session together). Fallback: read-modify-write of the single bit plus a
     /// WM_SETTINGCHANGE broadcast nudge.
-    public static bool SetPerAppInput(bool on)
+    ///
+    /// Async because the cmdlet wait is up to 15 s: a UI-thread caller must
+    /// await this instead of freezing the window. The registry fallback is a
+    /// fast read-modify-write, so it stays on the calling thread.
+    public static async Task<bool> SetPerAppInputAsync(bool on)
     {
-        if (PushPerAppViaCmdlet(on))
+        if (await Task.Run(() => PushPerAppViaCmdlet(on)))
             return true;
+        return SetPerAppInputRegistry(on);
+    }
+
+    static bool SetPerAppInputRegistry(bool on)
+    {
         using var key = Registry.CurrentUser.CreateSubKey(PerAppMaskKey);
         if (key?.GetValue(PerAppMaskValue) is not byte[] current || current.Length <= PerAppByte)
             return false;
@@ -378,8 +462,8 @@ public static class Persist
     /// Full path to Windows PowerShell under <paramref name="systemRoot"/>,
     /// or null when that file is absent (trimmed/Nano-server image, or a
     /// 32-bit process where System32 is redirected to a SysWOW64 tree that
-    /// has no WindowsPowerShell). Null is not fatal: SetPerAppInput falls
-    /// back to the registry read-modify-write path. Pure for the tests.
+    /// has no WindowsPowerShell). Null is not fatal: SetPerAppInputAsync
+    /// falls back to the registry read-modify-write path. Pure for the tests.
     internal static string? ResolvePowerShellPath(string? systemRoot, Func<string, bool> fileExists)
     {
         if (string.IsNullOrEmpty(systemRoot)) return null;

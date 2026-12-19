@@ -12,6 +12,11 @@ public enum PhoneticMode
 /// fields (lm_bigram_weight is not persisted).
 public sealed class EngineOptions
 {
+    /// Independent copy: instant-apply mutates a clone and commits it only
+    /// after the registry write succeeded (a failed save must not leave the
+    /// in-memory options ahead of the persisted ones).
+    public EngineOptions Clone() => (EngineOptions)MemberwiseClone();
+
     public bool EnableJoNukta { get; set; } = false;      // reg 'NO'
     public bool PipeToDot { get; set; } = true;           // reg 'YES'
     public bool Autocorrect { get; set; } = true;         // reg 'Yes'

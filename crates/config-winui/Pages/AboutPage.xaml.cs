@@ -21,16 +21,26 @@ public sealed partial class AboutPage : Page
     // pre-release label); the row shows the running host's published full
     // version instead when available, so it is re-rendered on a language flip.
     string _hostBase = "unknown";
+    readonly Action _onLangChanged;
 
     public AboutPage()
     {
         InitializeComponent();
+        _onLangChanged = () => DispatcherQueue.TryEnqueue(ApplyStrings);
         Apply();
         ApplyStrings();
-        // Liveness/version is a snapshot, so refresh it when the page is
-        // actually shown instead of pretending every render re-probes.
-        Loaded += (_, _) => RenderHostVersion();
-        Strings.LangChanged += () => DispatcherQueue.TryEnqueue(ApplyStrings);
+        // This page is NOT cached (no NavigationCacheMode), so every visit
+        // builds a new instance: the static LangChanged subscription must be
+        // released on Unloaded or each visit leaks a handler that keeps the
+        // dead page and its XAML tree alive. Loaded re-subscribes (and
+        // refreshes the liveness snapshot it renders).
+        Loaded += (_, _) =>
+        {
+            Strings.LangChanged -= _onLangChanged;
+            Strings.LangChanged += _onLangChanged;
+            RenderHostVersion();
+        };
+        Unloaded += (_, _) => Strings.LangChanged -= _onLangChanged;
     }
 
     void ApplyStrings()

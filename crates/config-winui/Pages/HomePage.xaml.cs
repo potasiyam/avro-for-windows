@@ -281,27 +281,37 @@ public sealed partial class HomePage : Page
     // (plus what is kept) stated in the body.
     async void Reset_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = new ContentDialog
+        try
         {
-            Title = Strings.S("reset_title"),
-            Content = Strings.S("reset_armed_note"),
-            PrimaryButtonText = Strings.S("btn_confirm_reset"),
-            CloseButtonText = Strings.S("btn_cancel"),
-            DefaultButton = ContentDialogButton.Close,
-            XamlRoot = Content.XamlRoot,
-        };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
-            return;
+            var dialog = new ContentDialog
+            {
+                Title = Strings.S("reset_title"),
+                Content = Strings.S("reset_armed_note"),
+                PrimaryButtonText = Strings.S("btn_confirm_reset"),
+                CloseButtonText = Strings.S("btn_cancel"),
+                DefaultButton = ContentDialogButton.Close,
+                XamlRoot = Content.XamlRoot,
+            };
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+                return;
 
-        if (Persist.ResetAll())
-        {
-            Reload.BumpSettingsVersion();
-            AppState.ReloadFromRegistry();
-            Reprobe();
-            App.Main?.Toast.ShowSuccess(Strings.S("reset_done"));
+            if (Persist.ResetAll())
+            {
+                Reload.BumpSettingsVersion();
+                AppState.ReloadFromRegistry();
+                Reprobe();
+                App.Main?.Toast.ShowSuccess(Strings.S("reset_done"));
+            }
+            else
+            {
+                App.Main?.Toast.ShowError(Strings.S("reset_failed"));
+            }
         }
-        else
+        catch (Exception ex)
         {
+            // An exception escaping this async void would be rethrown on the
+            // dispatcher with the dialog still open - report and stay alive.
+            DebugLog.Append($"HomePage.Reset: {ex}");
             App.Main?.Toast.ShowError(Strings.S("reset_failed"));
         }
     }

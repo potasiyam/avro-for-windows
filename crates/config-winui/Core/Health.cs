@@ -158,7 +158,14 @@ public static class Health
         var path = UserDict.DefaultPath;
         if (!File.Exists(path))
             return new Probe(Kind.UserDict, Status.Ok, "User dictionary", "Created on first save");
-        int count = UserDict.Load(path).Count;
-        return new Probe(Kind.UserDict, Status.Ok, "User dictionary", $"{count} entries · {path}");
+        // A locked/denied user.dict reads as a failed probe, never an
+        // exception out of the Home page constructor.
+        if (!UserDict.TryLoad(out var dict, path))
+            return new Probe(
+                Kind.UserDict,
+                Status.Fail,
+                "User dictionary",
+                string.Format(Strings.S("health_user_dict_unreadable_fmt"), path));
+        return new Probe(Kind.UserDict, Status.Ok, "User dictionary", $"{dict.Count} entries · {path}");
     }
 }
