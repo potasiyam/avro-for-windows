@@ -20,3 +20,6 @@ memmap2 = "0.9"
 # G1/G3 eval provenance (audit Defect 3): SHA-256 of the lm blobs printed
 # with every benchmark/eval report. Dev-only — never shipped in the DLL.
 sha2 = "0.10"
+# The defaults table is generated from settings-defaults.json; the test
+# parses the JSON back to prove the generated file matches it.
+serde_json = "1"

@@ -1,0 +1,247 @@
+{
+  "rows": [
+    {
+      "rust_const": "KEY_ENABLE_JO_NUKTA",
+      "key": "EnableJoNukta",
+      "doc": [],
+      "type": "bool",
+      "value": false,
+      "text_const": null,
+      "cs_property": "EnableJoNukta"
+    },
+    {
+      "rust_const": "KEY_PIPE_TO_DOT",
+      "key": "PipeToDot",
+      "doc": [],
+      "type": "bool",
+      "value": true,
+      "text_const": null,
+      "cs_property": "PipeToDot"
+    },
+    {
+      "rust_const": "KEY_PHONETIC_AUTOCORRECT",
+      "key": "PhoneticAutoCorrect",
+      "doc": [],
+      "type": "bool",
+      "value": true,
+      "text_const": null,
+      "cs_property": "Autocorrect"
+    },
+    {
+      "rust_const": "KEY_PHONETIC_MODE",
+      "key": "PhoneticMode",
+      "doc": [],
+      "type": "phonetic_mode",
+      "value": "DICT",
+      "text_const": null,
+      "cs_property": "PhoneticMode"
+    },
+    {
+      "rust_const": "KEY_OLD_STYLE_REPH",
+      "key": "OldStyleReph",
+      "doc": [],
+      "type": "bool",
+      "value": true,
+      "text_const": null,
+      "cs_property": "OldStyleReph"
+    },
+    {
+      "rust_const": "KEY_VOWEL_FORMATING",
+      "key": "VowelFormating",
+      "doc": [],
+      "type": "bool",
+      "value": true,
+      "text_const": null,
+      "cs_property": "VowelFormating"
+    },
+    {
+      "rust_const": "KEY_AUTOMATICALLY_FIX_CHANDRA",
+      "key": "AutomaticallyFixChandra",
+      "doc": [],
+      "type": "bool",
+      "value": true,
+      "text_const": null,
+      "cs_property": "AutomaticallyFixChandra"
+    },
+    {
+      "rust_const": "KEY_NUMPAD_BANGLA",
+      "key": "NumPadBangla",
+      "doc": [],
+      "type": "bool",
+      "value": true,
+      "text_const": null,
+      "cs_property": "NumpadBangla"
+    },
+    {
+      "rust_const": "KEY_FULL_OLD_STYLE_TYPING",
+      "key": "FullOldStyleTyping",
+      "doc": [],
+      "type": "bool",
+      "value": false,
+      "text_const": null,
+      "cs_property": "FullOldStyleTyping"
+    },
+    {
+      "rust_const": "KEY_SHOW_PREV_WINDOW",
+      "key": "ShowPrevWindow",
+      "doc": [],
+      "type": "bool",
+      "value": true,
+      "text_const": null,
+      "cs_property": "ShowPrevWindow"
+    },
+    {
+      "rust_const": "KEY_TAB_BROWSING",
+      "key": "TabBrowsing",
+      "doc": [],
+      "type": "bool",
+      "value": true,
+      "text_const": null,
+      "cs_property": "TabBrowsing"
+    },
+    {
+      "rust_const": "KEY_FOLLOW_CARET",
+      "key": "FollowCaretByDefault",
+      "doc": [],
+      "type": "bool",
+      "value": true,
+      "text_const": null,
+      "cs_property": "FollowCaret"
+    },
+    {
+      "rust_const": "KEY_SAVE_CANDIDATE",
+      "key": "SaveCandidate",
+      "doc": [],
+      "type": "bool",
+      "value": true,
+      "text_const": null,
+      "cs_property": "SaveCandidate"
+    },
+    {
+      "rust_const": "KEY_SMART_RANK",
+      "key": "SmartRank",
+      "doc": [],
+      "type": "bool",
+      "value": false,
+      "text_const": null,
+      "cs_property": "SmartRank"
+    },
+    {
+      "rust_const": "KEY_RESTORE_SAVED_CANDIDATE",
+      "key": "RestoreSavedCandidate",
+      "doc": [],
+      "type": "bool",
+      "value": true,
+      "text_const": null,
+      "cs_property": "RestoreSavedCandidate"
+    },
+    {
+      "rust_const": "KEY_PREDICT",
+      "key": "Predict",
+      "doc": [],
+      "type": "bool",
+      "value": false,
+      "text_const": null,
+      "cs_property": "Predict"
+    },
+    {
+      "rust_const": "KEY_FUZZY_MATCH",
+      "key": "FuzzyMatch",
+      "doc": [],
+      "type": "bool",
+      "value": false,
+      "text_const": null,
+      "cs_property": "FuzzyMatch"
+    },
+    {
+      "rust_const": "KEY_WORD_COMPLETION",
+      "key": "WordCompletion",
+      "doc": [],
+      "type": "bool",
+      "value": false,
+      "text_const": null,
+      "cs_property": "WordCompletion"
+    },
+    {
+      "rust_const": "KEY_LATIN_PREEDIT",
+      "key": "LatinPreedit",
+      "doc": [],
+      "type": "bool",
+      "value": false,
+      "text_const": null,
+      "cs_property": null
+    },
+    {
+      "rust_const": "KEY_TOUCH_MODE_PILL",
+      "key": "TouchModePill",
+      "doc": [],
+      "type": "bool",
+      "value": true,
+      "text_const": null,
+      "cs_property": null
+    },
+    {
+      "rust_const": "KEY_TOUCH_KEYBOARD_AWARE",
+      "key": "TouchKeyboardAware",
+      "doc": [],
+      "type": "bool",
+      "value": false,
+      "text_const": null,
+      "cs_property": null
+    },
+    {
+      "rust_const": "KEY_MODE_SWITCH_VK",
+      "key": "ModeSwitchVk",
+      "doc": [],
+      "type": "text",
+      "value": "0x7B",
+      "text_const": "DEFAULT_MODE_SWITCH_VK",
+      "cs_property": null
+    },
+    {
+      "rust_const": "KEY_MODE_SWITCH_MODS",
+      "key": "ModeSwitchMods",
+      "doc": [],
+      "type": "text",
+      "value": "2",
+      "text_const": "DEFAULT_MODE_SWITCH_MODS",
+      "cs_property": null
+    },
+    {
+      "rust_const": "KEY_UI_LANG",
+      "key": "UiLang",
+      "doc": [],
+      "type": "text",
+      "value": "en",
+      "text_const": "DEFAULT_UI_LANG",
+      "cs_property": null
+    },
+    {
+      "rust_const": "KEY_LOCALE_TAG",
+      "key": "LocaleTag",
+      "doc": [],
+      "type": "text",
+      "value": "bn-BD",
+      "text_const": "DEFAULT_LOCALE_TAG",
+      "cs_property": null
+    },
+    {
+      "rust_const": "KEY_CHECK_UPDATES_ENABLED",
+      "key": "CheckUpdatesEnabled",
+      "doc": [],
+      "type": "u32",
+      "value": 1,
+      "text_const": null,
+      "cs_property": null
+    },
+    {
+      "rust_const": "KEY_DEBUG_LOGGING",
+      "key": "DebugLogging",
+      "doc": [],
+      "type": "bool",
+      "value": false,
+      "text_const": null,
+      "cs_property": null
+    }
+  ]
+}
