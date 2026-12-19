@@ -443,7 +443,9 @@
            Program Files rule would wrongly break it. -->
       <Custom Action="VerifyInstallDir" After="InstallValidate" Condition="NOT ACTION=&quot;ADMIN&quot;"/>
       <!-- Two registration paths, one per scope. The all-users path is the
-           pre-existing elevated one and is kept byte for byte; me-only runs
+           pre-existing elevated one and is semantically unchanged for the
+           all-users case (only the sequence conditions gained the scope
+           guard); me-only runs
            the same DLL impersonated into the user hive. The conditions are
            mutually exclusive and read the property SetRegistrationScope has
            already normalized, so an unset or garbage value stays all-users. -->
@@ -452,7 +454,10 @@
       <Custom Action="VerifyTsfDllLegacy" After="VerifyTsfDll" Condition="NOT Installed AND NOT AVRO_TSF_SCOPE=&quot;me&quot;"/>
       <Custom Action="RegisterTsfDllUser" After="VerifyTsfDllLegacy" Condition="NOT Installed AND AVRO_TSF_SCOPE=&quot;me&quot;"/>
       <Custom Action="VerifyTsfDllUser" After="RegisterTsfDllUser" Condition="NOT Installed AND AVRO_TSF_SCOPE=&quot;me&quot;"/>
-      <Custom Action="EnableTIP" After="VerifyTsfDllUser" Condition="NOT Installed"/>
+      <!-- No TIP profile exists in me-only mode (RegisterProfile is HKLM-only),
+           so there is nothing for EnableTIP to enable there; Return="ignore"
+           already made the attempt harmless, the guard stops the noise. -->
+      <Custom Action="EnableTIP" After="VerifyTsfDllUser" Condition="NOT Installed AND AVRO_TSF_SCOPE&lt;&gt;&quot;me&quot;"/>
       <Custom Action="DisableTIP" Before="UnregisterTsfDll" Condition="REMOVE AND NOT UPGRADINGPRODUCTCODE AND NOT AVRO_INSTALLDIR_UNSAFE"/>
       <!-- AVRO_INSTALLDIR_UNSAFE is set by VerifyInstallDir when an uninstall
            runs from a folder that fails the path check: regsvr32 /u loads the
