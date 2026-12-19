@@ -100,7 +100,14 @@
 
     <MediaTemplate EmbedCab="yes" CompressionLevel="high"/>
 
-    <Property Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]"/>
+    <!-- ARPINSTALLLOCATION must hold the RESOLVED folder. A plain
+         <Property Value="[INSTALLFOLDER]"/> is written to ARP as the literal
+         text "[INSTALLFOLDER]" (WiX WIX1077 warning) - and the installer CA
+         compares the requested folder against this recorded value
+         (same_install_folder), so a literal would never match and every
+         upgrade would be refused. A Type 51 CA after CostFinalize sets the
+         resolved path, which is the pattern WiX documents. -->
+    <CustomAction Id="SetArpInstallLocation" Property="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" Execute="immediate"/>
 
     <!-- Brand icon for the MSI itself: the Add/Remove Programs entry renders
          it via ARPPRODUCTICON instead of the generic MSI icon. Fluent ink is
@@ -358,6 +365,7 @@
                   Return="check"/>
 
     <InstallExecuteSequence>
+      <Custom Action="SetArpInstallLocation" After="CostFinalize"/>
       <!-- NOT ADMIN: an administrative install (/a) only extracts an image -
            no HKLM registration is possible there, it runs at the caller's
            privilege, and its INSTALLFOLDER resolves under TARGETDIR, so the
