@@ -553,9 +553,13 @@ jobs:
           # because the elevated TSF CAs run regsvr32 as SYSTEM on a DLL from
           # it, and a pin in main.wxs cannot stop an msiexec command-line
           # override - the VerifyInstallDir CA must. Assert the override is
-          # refused: non-zero exit, no files, no registration.
-          $p = Start-Process msiexec -Wait -PassThru -ArgumentList '/i', $msi, '/qn', '/norestart', "INSTALLFOLDER=$bad"
-          if ($p.ExitCode -eq 0) { throw "install accepted INSTALLFOLDER=$bad - the VerifyInstallDir guard is gone (#36 E3)" }
+          # refused: non-zero exit, no files, no registration. Logged like the
+          # spoof legs above: if the guard regresses to 'accepted', the throw
+          # alone says nothing about WHY (the msiexec log carries the resolved
+          # INSTALLFOLDER and VerifyInstallDir's return value).
+          $log = Join-Path 'target/release' 'refuse-outoftree.log'
+          $p = Start-Process msiexec -Wait -PassThru -ArgumentList '/i', $msi, '/qn', '/norestart', '/l*v', $log, "INSTALLFOLDER=$bad"
+          if ($p.ExitCode -eq 0) { throw "install accepted INSTALLFOLDER=$bad - the VerifyInstallDir guard is gone (#36 E3; read $log)" }
           if (Test-Path $bad) { throw "the rejected install wrote into $bad" }
           foreach ($tip in $tips) {
             if (Test-Path $tip) { throw "the rejected install registered the TIP: $tip" }
@@ -642,6 +646,7 @@ jobs:
             target/release/AvroKeyboard-*.msi.sha256
             target/release/AvroKeyboard-*.msi.arch
             target/release/spoof-*.log
+            target/release/refuse-*.log
           if-no-files-found: error
 
   # Installs the ARM64 MSI on a REAL windows-11-arm runner — the leg the
