@@ -233,7 +233,7 @@ jobs:
           # The PE FileVersion/ProductVersion still come from
           # CARGO_PKG_VERSION (base) - this env is not a resource input.
           AVRO_FULL_VERSION: ${{ steps.ver.outputs.asset_version }}
-        run: cargo build --release ${{ matrix.arch == 'arm64' && '--target aarch64-pc-windows-msvc' || '' }} -p avro-keyboard -p avro-keyboard-host -p parser-capi
+        run: cargo build --release ${{ matrix.arch == 'arm64' && '--target aarch64-pc-windows-msvc' || '' }} -p avro-keyboard -p avro-keyboard-host -p parser-capi -p avro-keyboard-installer
 
       # Assert the full version really landed in the host binary: the
       # round-trip checks the PE (base) only, so a lost AVRO_FULL_VERSION
@@ -353,7 +353,7 @@ jobs:
           $arch = '${{ matrix.arch }}'
           $machine = if ($arch -eq 'arm64') { 0xAA64 } else { 0x8664 }
           $bindir = if ($arch -eq 'arm64') { 'target\aarch64-pc-windows-msvc\release' } else { 'target\release' }
-          foreach ($pe in @((Join-Path $bindir 'AvroKeyboard.dll'), (Join-Path $bindir 'AvroKeyboardHost.exe'), (Join-Path $bindir 'parser_capi.dll'), 'crates\config-winui\publish-slim\AvroKeyboardConfig.exe')) {
+          foreach ($pe in @((Join-Path $bindir 'AvroKeyboard.dll'), (Join-Path $bindir 'AvroKeyboardHost.exe'), (Join-Path $bindir 'parser_capi.dll'), (Join-Path $bindir 'avro_installer_ca.dll'), 'crates\config-winui\publish-slim\AvroKeyboardConfig.exe')) {
             # PE header: e_lfanew at 0x3c, Machine 4 bytes into the signature.
             $fs = [IO.File]::OpenRead($pe)
             try {
@@ -475,6 +475,58 @@ jobs:
           # presence-only here: the app needs the Windows App SDK runtime and
           # its selftest needs it too - that runtime-level selftest runs
           # in the Burn bundle acceptance test, not this bare-MSI round-trip.
+          # #36 review (GLM at 6a9ef08): the existing-install branches are
+          # exactly where the folder comparison matters. `Installed` and
+          # UPGRADINGPRODUCTCODE are public and settable on the msiexec
+          # command line, so run them against the real install. MEASURED
+          # (msiexec log, run 49938822736): a maintenance install RESOLVES
+          # INSTALLFOLDER from the installed product and IGNORES the
+          # command-line override - Property(S): INSTALLFOLDER =
+          # C:\Program Files\Avro Keyboard\, VerifyInstallDir ran, return 1 -
+          # so the override cannot drive the CA into the mismatch branch from
+          # here. That branch is covered by the installer unit tests and the
+          # sandbox upgrade leg. What this leg proves: the override writes
+          # nothing into an attacker-chosen folder and leaves the install
+          # intact. Note the UPGRADINGPRODUCTCODE leg names our OWN product
+          # code - it shows the property is inert in a maintenance install,
+          # not that a FOREIGN product's code is rejected (that is what
+          # upgrading_is_real's UpgradeCode/ALLUSERS checks are unit-tested
+          # for).
+          $bad = Join-Path $env:ProgramData 'AvroInstallDirGuardTest'
+          $uninstKeys = @(
+            'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+            'HKLM:\SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+          )
+          $installed = Get-ItemProperty $uninstKeys -ErrorAction SilentlyContinue |
+            Where-Object { $_.DisplayName -like 'Avro Keyboard for Windows*' } |
+            Select-Object -First 1
+          if (-not $installed -or -not $installed.PSChildName) { throw 'cannot resolve the installed ProductCode for the spoof legs' }
+          $pc = $installed.PSChildName
+          $spoofs = @(
+            @('Installed=1', 'Installed=1'),
+            @('UPGRADINGPRODUCTCODE', "UPGRADINGPRODUCTCODE=$pc")
+          )
+          foreach ($s in $spoofs) {
+            # The msiexec log is the witness of what the CA actually saw (the
+            # resolved INSTALLFOLDER, whether VerifyInstallDir ran, its return
+            # value); logs live under target/release so the always() artifact
+            # upload keeps them.
+            $log = Join-Path 'target/release' ("spoof-{0}.log" -f ($s[0] -replace '[^A-Za-z0-9]', '-'))
+            $p = Start-Process msiexec -Wait -PassThru -ArgumentList '/i', $msi, '/qn', '/norestart', '/l*v', $log, "INSTALLFOLDER=$bad", $s[1]
+            # A maintenance install of a real install must never be refused
+            # (that is the brick the CA design exists to prevent).
+            if ($p.ExitCode -notin 0, 3010) { throw "$($s[0]) spoof install failed with exit $($p.ExitCode) - a maintenance install must not be refused (read $log)" }
+            if (Test-Path $bad) { throw "the $($s[0]) spoof install wrote into $bad - the override reached InstallFiles" }
+            Write-Host "$($s[0]) spoof: override inert, nothing written to $bad (msiexec exit $($p.ExitCode))"
+          }
+          # the override must not have disturbed the real install
+          foreach ($tip in $tips) {
+            if (-not (Test-Path $tip)) { throw "the spoof install removed the TIP registration: $tip" }
+          }
+          foreach ($pe in $pes) {
+            if (-not (Test-Path $pe[0])) { throw "the spoof install removed $($pe[0])" }
+          }
+          Write-Host 'existing-install spoofs inert, real install intact'
           Start-Process msiexec -Wait -ArgumentList '/x', $msi, '/qn', '/norestart'
           foreach ($tip in $tips) {
             if (Test-Path $tip) { throw "TIP profile key still present after silent uninstall: $tip" }
@@ -508,6 +560,22 @@ jobs:
           if (Test-Path $enProfile) { throw 'en-US fallback profile key still present after silent uninstall (#130)' }
           if (Test-Path (Join-Path $pf 'config\AvroKeyboardConfig.exe')) { throw 'config app exe still present after silent uninstall (#132)' }
           if (Test-Path (Join-Path $pf 'config\parser_capi.dll')) { throw 'parser-capi shim still present after silent uninstall' }
+          # #36 review E3: the install directory is pinned under Program Files
+          # because the elevated TSF CAs run regsvr32 as SYSTEM on a DLL from
+          # it, and a pin in main.wxs cannot stop an msiexec command-line
+          # override - the VerifyInstallDir CA must. Assert the override is
+          # refused: non-zero exit, no files, no registration. Logged like the
+          # spoof legs above: if the guard regresses to 'accepted', the throw
+          # alone says nothing about WHY (the msiexec log carries the resolved
+          # INSTALLFOLDER and VerifyInstallDir's return value).
+          $log = Join-Path 'target/release' 'refuse-outoftree.log'
+          $p = Start-Process msiexec -Wait -PassThru -ArgumentList '/i', $msi, '/qn', '/norestart', '/l*v', $log, "INSTALLFOLDER=$bad"
+          if ($p.ExitCode -eq 0) { throw "install accepted INSTALLFOLDER=$bad - the VerifyInstallDir guard is gone (#36 E3; read $log)" }
+          if (Test-Path $bad) { throw "the rejected install wrote into $bad" }
+          foreach ($tip in $tips) {
+            if (Test-Path $tip) { throw "the rejected install registered the TIP: $tip" }
+          }
+          Write-Host "out-of-tree INSTALLFOLDER rejected (msiexec exit $($p.ExitCode))"
           Write-Host 'silent round-trip OK'
 
       - name: SHA256 + asset naming
@@ -588,6 +656,8 @@ jobs:
             target/release/AvroKeyboard-*.msi
             target/release/AvroKeyboard-*.msi.sha256
             target/release/AvroKeyboard-*.msi.arch
+            target/release/spoof-*.log
+            target/release/refuse-*.log
           if-no-files-found: error
 
   # Installs the ARM64 MSI on a REAL windows-11-arm runner — the leg the

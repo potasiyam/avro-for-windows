@@ -100,7 +100,16 @@
 
     <MediaTemplate EmbedCab="yes" CompressionLevel="high"/>
 
-    <Property Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]"/>
+    <!-- ARPINSTALLLOCATION must hold the RESOLVED folder. A plain
+         <Property Value="[INSTALLFOLDER]"/> is written to ARP as the literal
+         text "[INSTALLFOLDER]" (WiX WIX1077 warning) - and the installer CA
+         compares the requested folder against this recorded value
+         (same_install_folder), so a literal can never match a real install
+         whenever that comparison runs (it is only consulted for a requested
+         folder outside Program Files; an in-place Program Files upgrade still
+         passes - see the ca81 upgrade log). A Type 51 CA after CostFinalize
+         sets the resolved path, which is the pattern WiX documents. -->
+    <CustomAction Id="SetArpInstallLocation" Property="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" Execute="immediate"/>
 
     <!-- Brand icon for the MSI itself: the Add/Remove Programs entry renders
          it via ARPPRODUCTICON instead of the generic MSI icon. Fluent ink is
@@ -113,6 +122,18 @@
          amber app tile - reference it separately so ARP stays ink. -->
     <Icon Id="AvroKeyboardApp.ico" SourceFile="../../../assets/avro.ico"/>
 
+    <!-- INSTALLFOLDER is FIXED, not user-selectable (#36 review, section E
+         item 3). The elevated RegisterTsfDll / UnregisterTsfDll CAs below run
+         regsvr32 as SYSTEM on [INSTALLFOLDER]AvroKeyboard.dll, and regsvr32
+         loads that DLL *and its dependencies* out of the same folder: a
+         folder a standard user can write must never reach those CAs. So the
+         Feature has no ConfigurableDirectory and no dialog offers the path
+         (WixUI_Minimal, not WixUI_InstallDir); the name under Program Files
+         stays "Avro Keyboard" for the normal case, and every location-pin in
+         tools\ and .github\ still matches. A public directory property can
+         still be set on the msiexec command line (INSTALLFOLDER=...), which
+         no .wxs pin can stop - the VerifyInstallDir CA re-checks the
+         RESOLVED path at run time before any file is copied. -->
     <StandardDirectory Id="$(var.ProgramFilesDir)">
       <Directory Id="INSTALLFOLDER" Name="Avro Keyboard">
         <Directory Id="DATAFOLDER" Name="data">
@@ -307,13 +328,68 @@
                   Impersonate="no"
                   Return="ignore"/>
 
+    <!-- Runtime guard for the pinned install directory (#36 review, section
+         E item 3). The pin above (no ConfigurableDirectory, no InstallDir
+         dialog) removes every supported way to choose the folder, but MSI
+         still honours a public directory property passed on the command
+         line - `msiexec /i AvroKeyboard.msi INSTALLFOLDER=C:\Users\me\evil`
+         installs there silently. So the RESOLVED path is re-checked before
+         any file is copied and before every CA that runs something out of
+         it:
+           - install/upgrade: RegisterTsfDll (regsvr32 as SYSTEM),
+             VerifyTsfDll*, EnableTIP;
+           - uninstall: UnregisterTsfDll (regsvr32 /u - it LOADS the DLL
+             too), DisableTIP.
+         It runs After InstallValidate (sequence 1401), administrative
+         installs excepted (they register nothing, see the sequence entry).
+         A FRESH install that fails exits 1603 with the path in the message.
+         An EXISTING install never blocks: upgrades and repairs of a product
+         installed elsewhere (the old WixUI_InstallDir let users pick a
+         folder) must still work, and an uninstall must always be possible.
+         There the CA logs a warning and continues; on uninstall it also sets
+         AVRO_INSTALLDIR_UNSAFE, and the sequence below skips UnregisterTsfDll
+         on it (the TIP registration is left behind - better than a product
+         that cannot be removed). The check lives in
+         crates/installer/src/lib.rs: it canonicalizes both paths when they
+         exist (resolves junctions/short names) and otherwise compares
+         lexically, component by component and case-insensitively - "..",
+         "\\?\" and prefix-sibling tricks ("Program FilesEvil") all fail
+         closed. Residual risks it does not cover: an INSTALLFOLDER whose
+         ACLs let a standard user write (a permissions bug, not a path one),
+         and, on a fresh install, a junction already under Program Files that
+         points at a user-writable folder (creating one needs an admin). -->
+    <Binary Id="InstallerCA" SourceFile="$(var.BinDir)/avro_installer_ca.dll"/>
+    <!-- VerifyInstallDir is IMMEDIATE (invoking user's privilege) while the
+         regsvr32 CAs are deferred/SYSTEM. That is sound for a pure check:
+         properties are session-wide and AVRO_INSTALLDIR_UNSAFE is public so
+         the decision crosses the elevate boundary - but the trust model
+         rests on MsiQueryProductStateW / MsiGetProductInfoW answering for
+         per-machine products from a non-admin immediate CA. -->
+    <CustomAction Id="VerifyInstallDir"
+                  BinaryRef="InstallerCA"
+                  DllEntry="VerifyInstallDir"
+                  Execute="immediate"
+                  Return="check"/>
+
     <InstallExecuteSequence>
+      <Custom Action="SetArpInstallLocation" After="CostFinalize"/>
+      <!-- NOT ADMIN: an administrative install (/a) only extracts an image -
+           no HKLM registration is possible there, it runs at the caller's
+           privilege, and its INSTALLFOLDER resolves under TARGETDIR, so the
+           Program Files rule would wrongly break it. -->
+      <Custom Action="VerifyInstallDir" After="InstallValidate" Condition="NOT ACTION=&quot;ADMIN&quot;"/>
       <Custom Action="RegisterTsfDll" After="InstallFiles" Condition="NOT Installed"/>
     <Custom Action="VerifyTsfDll" After="RegisterTsfDll" Condition="NOT Installed"/>
     <Custom Action="VerifyTsfDllLegacy" After="VerifyTsfDll" Condition="NOT Installed"/>
     <Custom Action="EnableTIP" After="VerifyTsfDllLegacy" Condition="NOT Installed"/>
-      <Custom Action="DisableTIP" Before="UnregisterTsfDll" Condition="REMOVE AND NOT UPGRADINGPRODUCTCODE"/>
-      <Custom Action="UnregisterTsfDll" Before="RemoveFiles" Condition="REMOVE"/>
+      <Custom Action="DisableTIP" Before="UnregisterTsfDll" Condition="REMOVE AND NOT UPGRADINGPRODUCTCODE AND NOT AVRO_INSTALLDIR_UNSAFE"/>
+      <!-- AVRO_INSTALLDIR_UNSAFE is set by VerifyInstallDir when an uninstall
+           runs from a folder that fails the path check: regsvr32 /u loads the
+           DLL as SYSTEM, so it is skipped while the files are still removed.
+           DisableTIP runs AvroKeyboardHost.exe OUT OF that folder and is
+           skipped for the same reason - the TIP registration is then left
+           behind (see the CA's warning). -->
+      <Custom Action="UnregisterTsfDll" Before="RemoveFiles" Condition="REMOVE AND NOT AVRO_INSTALLDIR_UNSAFE"/>
       <Custom Action="override $(var.CloseAppsCA)" Before="DisableTIP"/>
       <RegisterFonts Sequence="5300"/>
       <UnregisterFonts Sequence="3400"/>
@@ -335,7 +411,8 @@
 
     <WixVariable Id="WixUILicenseRtf" Value="License.rtf"/>
 
-    <!-- WixUI_InstallDir already authors BOTH files-in-use dialogs: the
+    <!-- WixUI_Minimal (no directory page - INSTALLFOLDER is pinned, see the
+         Directory comment above) still authors BOTH files-in-use dialogs: the
          classic FilesInUse and the Restart Manager MsiRMFilesInUse (the
          DialogRef is in the v6.0.2 UI wixlib; the built MSI's Dialog table
          proves it). MSIRESTARTMANAGERCONTROL is deliberately NOT set: its
@@ -350,13 +427,12 @@
          / ForceReboot, no REBOOT=Force) - an install that cannot free a file
          ends with 3010 (reboot required), which is a SUCCESS exit code, and
          the user decides when to reboot. Do not "fix" that by forcing one. -->
-    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER"/>
+    <ui:WixUI Id="WixUI_Minimal"/>
 
     <Feature Id="Complete"
              Title="Avro Keyboard for Windows"
              Description="Avro Keyboard for Windows Bengali phonetic IME (TSF), host, data, n-gram suggestion data and fonts."
              Level="1"
-             ConfigurableDirectory="INSTALLFOLDER"
              Display="expand">
       <ComponentRef Id="HostExe"/>
       <ComponentRef Id="TsfDll"/>

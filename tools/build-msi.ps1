@@ -129,11 +129,13 @@ Get-Process AvroKeyboardHost -ErrorAction SilentlyContinue | ForEach-Object {
     Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
   }
 }
-& $cargo build --release @cargoTarget -p avro-keyboard -p avro-keyboard-host -p parser-capi
+& $cargo build --release @cargoTarget -p avro-keyboard -p avro-keyboard-host -p parser-capi -p avro-keyboard-installer
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 # A wrong-architecture payload fails SILENTLY on ARM64 (the TIP DLL just
 # never loads into native apps) - so read the PE machine field, not the exit code.
-foreach ($pe in 'AvroKeyboard.dll', 'AvroKeyboardHost.exe') {
+# avro_installer_ca.dll is msiexec's CA DLL (VerifyInstallDir): a wrong-arch
+# one fails EVERY install with 1723, so it is asserted like the other PEs.
+foreach ($pe in 'AvroKeyboard.dll', 'AvroKeyboardHost.exe', 'avro_installer_ca.dll') {
   Assert-PeArch (Join-Path $binDir $pe) $machine "cargo output $pe"
 }
 
