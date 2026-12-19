@@ -360,4 +360,29 @@ mod tests {
             "Persist.OptionPairs key names drifted from the table"
         );
     }
+
+    /// Every `KEY_*` constant declared in this file resolves in the table.
+    /// `value_of` PANICS on a miss and is called at runtime inside the TSF
+    /// DLL's registry-read path, so a constant added without its row would
+    /// be a crash, not a compile error - this test makes the "a miss here is
+    /// a typo, never user input" comment mechanically enforced.
+    #[test]
+    fn every_key_constant_resolves_in_the_table() {
+        let src = include_str!("settings_defaults.rs");
+        let re = regex::Regex::new(r#"(?m)^pub const (KEY_\w+): &str = "([^"]+)";"#).unwrap();
+        let keys: Vec<(String, String)> = re
+            .captures_iter(src)
+            .map(|c| (c[1].to_string(), c[2].to_string()))
+            .collect();
+        assert!(
+            keys.len() >= 27,
+            "expected to parse the KEY_* constants, got {}",
+            keys.len()
+        );
+        for (name, value) in keys {
+            let row = row(&value)
+                .unwrap_or_else(|| panic!("{name} = {value:?} has no SETTINGS_DEFAULTS row"));
+            assert_eq!(row.key, value, "{name} resolves to another row");
+        }
+    }
 }
