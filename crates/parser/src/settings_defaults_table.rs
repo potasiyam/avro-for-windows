@@ -37,35 +37,86 @@ pub const KEY_CHECK_UPDATES_ENABLED: &str = "CheckUpdatesEnabled";
 pub const KEY_DEBUG_LOGGING: &str = "DebugLogging";
 
 // ---- typed default constants (text values) -----------------------
+/// Default mode-switch hotkey virtual key (F12 = VK_F12) as REG_SZ hex.
 pub const DEFAULT_MODE_SWITCH_VK: &str = "0x7B";
+/// Default mode-switch hotkey modifier bitmask (TF_MOD_*/MOD_* share bit
+/// values; 2 = Ctrl) as REG_SZ decimal.
 pub const DEFAULT_MODE_SWITCH_MODS: &str = "2";
+/// Default settings-window UI language tag.
 pub const DEFAULT_UI_LANG: &str = "en";
+/// Default Bangla locale tag (the other accepted value is `bn-IN`).
 pub const DEFAULT_LOCALE_TAG: &str = "bn-BD";
 
 pub const SETTINGS_DEFAULTS: &[SettingDefault] = &[
-    SettingDefault::engine(KEY_ENABLE_JO_NUKTA, DefaultValue::Bool(false), "EnableJoNukta"),
+    SettingDefault::engine(
+        KEY_ENABLE_JO_NUKTA,
+        DefaultValue::Bool(false),
+        "EnableJoNukta",
+    ),
     SettingDefault::engine(KEY_PIPE_TO_DOT, DefaultValue::Bool(true), "PipeToDot"),
-    SettingDefault::engine(KEY_PHONETIC_AUTOCORRECT, DefaultValue::Bool(true), "Autocorrect"),
-    SettingDefault::engine(KEY_PHONETIC_MODE, DefaultValue::PhoneticMode(PhoneticMode::Dict), "PhoneticMode"),
+    SettingDefault::engine(
+        KEY_PHONETIC_AUTOCORRECT,
+        DefaultValue::Bool(true),
+        "Autocorrect",
+    ),
+    SettingDefault::engine(
+        KEY_PHONETIC_MODE,
+        DefaultValue::PhoneticMode(PhoneticMode::Dict),
+        "PhoneticMode",
+    ),
     SettingDefault::engine(KEY_OLD_STYLE_REPH, DefaultValue::Bool(true), "OldStyleReph"),
-    SettingDefault::engine(KEY_VOWEL_FORMATING, DefaultValue::Bool(true), "VowelFormating"),
-    SettingDefault::engine(KEY_AUTOMATICALLY_FIX_CHANDRA, DefaultValue::Bool(true), "AutomaticallyFixChandra"),
+    SettingDefault::engine(
+        KEY_VOWEL_FORMATING,
+        DefaultValue::Bool(true),
+        "VowelFormating",
+    ),
+    SettingDefault::engine(
+        KEY_AUTOMATICALLY_FIX_CHANDRA,
+        DefaultValue::Bool(true),
+        "AutomaticallyFixChandra",
+    ),
     SettingDefault::engine(KEY_NUMPAD_BANGLA, DefaultValue::Bool(true), "NumpadBangla"),
-    SettingDefault::engine(KEY_FULL_OLD_STYLE_TYPING, DefaultValue::Bool(false), "FullOldStyleTyping"),
-    SettingDefault::engine(KEY_SHOW_PREV_WINDOW, DefaultValue::Bool(true), "ShowPrevWindow"),
+    SettingDefault::engine(
+        KEY_FULL_OLD_STYLE_TYPING,
+        DefaultValue::Bool(false),
+        "FullOldStyleTyping",
+    ),
+    SettingDefault::engine(
+        KEY_SHOW_PREV_WINDOW,
+        DefaultValue::Bool(true),
+        "ShowPrevWindow",
+    ),
     SettingDefault::engine(KEY_TAB_BROWSING, DefaultValue::Bool(true), "TabBrowsing"),
     SettingDefault::engine(KEY_FOLLOW_CARET, DefaultValue::Bool(true), "FollowCaret"),
-    SettingDefault::engine(KEY_SAVE_CANDIDATE, DefaultValue::Bool(true), "SaveCandidate"),
+    SettingDefault::engine(
+        KEY_SAVE_CANDIDATE,
+        DefaultValue::Bool(true),
+        "SaveCandidate",
+    ),
     SettingDefault::engine(KEY_SMART_RANK, DefaultValue::Bool(false), "SmartRank"),
-    SettingDefault::engine(KEY_RESTORE_SAVED_CANDIDATE, DefaultValue::Bool(true), "RestoreSavedCandidate"),
+    SettingDefault::engine(
+        KEY_RESTORE_SAVED_CANDIDATE,
+        DefaultValue::Bool(true),
+        "RestoreSavedCandidate",
+    ),
     SettingDefault::engine(KEY_PREDICT, DefaultValue::Bool(false), "Predict"),
     SettingDefault::engine(KEY_FUZZY_MATCH, DefaultValue::Bool(false), "FuzzyMatch"),
-    SettingDefault::engine(KEY_WORD_COMPLETION, DefaultValue::Bool(false), "WordCompletion"),
+    SettingDefault::engine(
+        KEY_WORD_COMPLETION,
+        DefaultValue::Bool(false),
+        "WordCompletion",
+    ),
     SettingDefault::other(KEY_LATIN_PREEDIT, DefaultValue::Bool(false)),
     SettingDefault::other(KEY_TOUCH_MODE_PILL, DefaultValue::Bool(true)),
     SettingDefault::other(KEY_TOUCH_KEYBOARD_AWARE, DefaultValue::Bool(false)),
-    SettingDefault::other(KEY_MODE_SWITCH_VK, DefaultValue::Text(DEFAULT_MODE_SWITCH_VK)),
-    SettingDefault::other(KEY_MODE_SWITCH_MODS, DefaultValue::Text(DEFAULT_MODE_SWITCH_MODS)),
+    SettingDefault::other(
+        KEY_MODE_SWITCH_VK,
+        DefaultValue::Text(DEFAULT_MODE_SWITCH_VK),
+    ),
+    SettingDefault::other(
+        KEY_MODE_SWITCH_MODS,
+        DefaultValue::Text(DEFAULT_MODE_SWITCH_MODS),
+    ),
     SettingDefault::other(KEY_UI_LANG, DefaultValue::Text(DEFAULT_UI_LANG)),
     SettingDefault::other(KEY_LOCALE_TAG, DefaultValue::Text(DEFAULT_LOCALE_TAG)),
     SettingDefault::other(KEY_CHECK_UPDATES_ENABLED, DefaultValue::U32(1)),

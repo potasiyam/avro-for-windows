@@ -196,7 +196,10 @@
       "type": "text",
       "value": "0x7B",
       "text_const": "DEFAULT_MODE_SWITCH_VK",
-      "cs_property": null
+      "cs_property": null,
+      "text_const_doc": [
+        "Default mode-switch hotkey virtual key (F12 = VK_F12) as REG_SZ hex."
+      ]
     },
     {
       "rust_const": "KEY_MODE_SWITCH_MODS",
@@ -205,7 +208,11 @@
       "type": "text",
       "value": "2",
       "text_const": "DEFAULT_MODE_SWITCH_MODS",
-      "cs_property": null
+      "cs_property": null,
+      "text_const_doc": [
+        "Default mode-switch hotkey modifier bitmask (TF_MOD_*/MOD_* share bit",
+        "values; 2 = Ctrl) as REG_SZ decimal."
+      ]
     },
     {
       "rust_const": "KEY_UI_LANG",
@@ -214,7 +221,10 @@
       "type": "text",
       "value": "en",
       "text_const": "DEFAULT_UI_LANG",
-      "cs_property": null
+      "cs_property": null,
+      "text_const_doc": [
+        "Default settings-window UI language tag."
+      ]
     },
     {
       "rust_const": "KEY_LOCALE_TAG",
@@ -223,7 +233,10 @@
       "type": "text",
       "value": "bn-BD",
       "text_const": "DEFAULT_LOCALE_TAG",
-      "cs_property": null
+      "cs_property": null,
+      "text_const_doc": [
+        "Default Bangla locale tag (the other accepted value is `bn-IN`)."
+      ]
     },
     {
       "rust_const": "KEY_CHECK_UPDATES_ENABLED",

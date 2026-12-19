@@ -63,6 +63,7 @@ def extract() -> dict:
                 "type": vtype,
                 "value": value,
                 "text_const": raw if kind == "Text" and raw in consts else None,
+                "text_const_doc": docs.get(raw, []) if kind == "Text" and raw in consts else [],
                 "cs_property": cs if ctor == "engine" else None,
             }
         )
@@ -90,6 +91,8 @@ def gen(data: dict) -> str:
     out.append("// ---- typed default constants (text values) -----------------------")
     for r in data["rows"]:
         if r["text_const"]:
+            for d in r.get("text_const_doc", []):
+                out.append(f"/// {d}")
             out.append(
                 f'pub const {r["text_const"]}: &str = "{r["value"]}";'
             )
@@ -124,6 +127,15 @@ def main() -> None:
         print(f"extracted -> {DATA}")
         return
     GEN.write_text(gen(json.loads(DATA.read_text(encoding="utf-8"))), encoding="utf-8")
+    # cargo fmt does not format include!() targets, so format the output here.
+    try:
+        import subprocess
+
+        subprocess.run(
+            ["rustfmt", "--edition", "2024", str(GEN)], check=True, capture_output=True
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        print(f"warning: rustfmt not applied ({exc}); the file is still valid")
     print(f"generated -> {GEN}")
 
 
