@@ -380,12 +380,12 @@ mod tests {
 
         let cs_src = read_repo_file("crates/config-winui/Core/Persist.cs");
         let re_cs = regex::Regex::new(r#"public const string (Key\w+) = "([^"]+)";"#).unwrap();
-        let mut matched = 0;
+        let mut matched: BTreeSet<String> = BTreeSet::new();
         for c in re_cs.captures_iter(&cs_src) {
             let cs_name = &c[1];
             let cs_value = &c[2];
             let mut snake = String::from("KEY_");
-            for (i, ch) in cs_name.trim_start_matches("Key").chars().enumerate() {
+            for (i, ch) in cs_name.strip_prefix("Key").unwrap().chars().enumerate() {
                 if ch.is_uppercase() && i > 0 {
                     snake.push('_');
                 }
@@ -393,19 +393,42 @@ mod tests {
             }
             if let Some(rust_value) = rust.get(&snake) {
                 assert_eq!(rust_value, cs_value, "{cs_name} drifted from {snake}");
-                matched += 1;
+                matched.insert(snake);
             }
         }
+        // The exact SET, not a count: a rename to a non-deriving name plus an
+        // unrelated new constant that happens to derive another key would
+        // keep a count at 8 while silently shifting coverage.
+        let expected: BTreeSet<String> = [
+            "KEY_DEBUG_LOGGING",
+            "KEY_LATIN_PREEDIT",
+            "KEY_LOCALE_TAG",
+            "KEY_MODE_SWITCH_MODS",
+            "KEY_MODE_SWITCH_VK",
+            "KEY_TOUCH_KEYBOARD_AWARE",
+            "KEY_TOUCH_MODE_PILL",
+            "KEY_UI_LANG",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         assert_eq!(
-            matched, 8,
-            "expected all 8 Persist.cs Key* constants to derive an existing KEY_* \
-             constant - a rename broke the derivation"
+            matched, expected,
+            "the Persist.cs Key* constants no longer derive exactly the expected KEY_* set"
         );
 
         // The two Default* consts are default VALUES, not keys: they must
-        // equal the table's defaults for the keys they name.
+        // equal the table's defaults for the keys they name. Collected first
+        // and count-checked - a regex that stops matching must fail, not
+        // pass vacuously.
         let re_def = regex::Regex::new(r#"public const string Default(\w+) = "([^"]+)"#).unwrap();
-        for c in re_def.captures_iter(&cs_src) {
+        let defaults: Vec<_> = re_def.captures_iter(&cs_src).collect();
+        assert_eq!(
+            defaults.len(),
+            2,
+            "expected exactly 2 Default* constants in Persist.cs - did its format drift?"
+        );
+        for c in defaults {
             let mut snake = String::from("KEY_");
             for (i, ch) in c[1].chars().enumerate() {
                 if ch.is_uppercase() && i > 0 {
