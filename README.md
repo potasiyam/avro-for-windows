@@ -15,10 +15,11 @@ engine. A tray icon and a settings app come with it.
   differences (a dictionary-mode default, the language-model features and a few
   others) are listed in [PROJECT-STATUS.md](PROJECT-STATUS.md).
 - **Suggestions while you type.** Candidates appear in a window beside the
-  caret that matches the Windows light, dark or high-contrast theme. They are
-  re-ranked by a language model (SmartRank), with word completion and
-  next-word prediction. All three are off by default and can be turned on in
-  Settings.
+  caret that matches the Windows light, dark or high-contrast theme.
+  SmartRank re-orders them using an on-device n-gram language model
+  (word-frequency and context statistics - no neural network, no network
+  access). The same model powers word completion and next-word prediction.
+  All three are off by default and can be turned on in Settings.
 - **It keeps out of password fields**, where it does not compose.
 - **Settings app** for typing options, presets, theme (the settings window
   only), the user dictionary and the toggle hotkey.
