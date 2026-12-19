@@ -118,6 +118,16 @@
          every other relative source here. -->
     <Icon Id="AvroKeyboard.ico" SourceFile="../../../assets/avro-ink.ico"/>
     <Property Id="ARPPRODUCTICON" Value="AvroKeyboard.ico"/>
+    <!-- Install-scope choice (E8). The FILE payload is always per-machine
+         (#81), so this only selects the hive for the TSF registration: HKLM
+         for every user (default) or the installing user's HKCU. It is
+         deliberately NOT ALLUSERS / MSIINSTALLPERUSER: the package stays
+         per-machine and the built-in InstallScopeDlg is not used. A silent
+         install shows no dialog and gets the default, i.e. exactly the
+         pre-choice behavior. SetRegistrationScope (CA DLL) normalizes the
+         value and derives AVRO_TSF_HIVE for the deferred commands. -->
+    <Property Id="AVRO_TSF_SCOPE" Value="all"/>
+    <Property Id="AVRO_TSF_HIVE" Value="HKLM"/>
     <!-- The shortcuts open the tray app, whose taskbar/tray identity is the
          amber app tile - reference it separately so ARP stays ink. -->
     <Icon Id="AvroKeyboardApp.ico" SourceFile="../../../assets/avro.ico"/>
@@ -328,6 +338,46 @@
                   Impersonate="no"
                   Return="ignore"/>
 
+    <!-- Me-only counterpart of RegisterTsfDll (E8): same DLL and command, but
+         IMPERSONATED as the installing user so the DLL's hive probe selects
+         HKCU instead of SYSTEM's HKLM. TSF's profile/category registration is
+         machine-wide (RegisterProfile writes HKLM and needs elevation), so the
+         DLL logs that part as unavailable in this mode and registers the COM
+         class - the only TSF state a user hive can hold. The scope dialog
+         exists so this is an explicit choice, not a silent fallback. -->
+    <CustomAction Id="RegisterTsfDllUser"
+                  Directory="INSTALLFOLDER"
+                  ExeCommand="[System64Folder]regsvr32.exe /s &quot;[INSTALLFOLDER]AvroKeyboard.dll&quot;"
+                  Execute="deferred"
+                  Impersonate="yes"
+                  Return="check"/>
+
+    <!-- Hive-correct verify for me-only: the COM class the impersonated
+         registration actually writes. It is deliberately NOT the CTF profile
+         key VerifyTsfDll checks - a per-user TIP profile cannot be registered,
+         so requiring it here would fail every me-only install. Impersonated
+         so HKCU is the installing user's hive, not SYSTEM's. -->
+    <CustomAction Id="VerifyTsfDllUser"
+                  Directory="INSTALLFOLDER"
+                  ExeCommand="[System64Folder]reg.exe query &quot;[AVRO_TSF_HIVE]\Software\Classes\CLSID\{48E0917F-240B-4786-B6DF-9C20736E73E8}\InprocServer32&quot;"
+                  Execute="deferred"
+                  Impersonate="yes"
+                  Return="check"/>
+
+    <!-- Me-only counterpart of UnregisterTsfDll, impersonated for the same
+         hive reason. Scheduled on EVERY uninstall, not only when the current
+         choice is me-only: in a major upgrade REMOVE belongs to the OLD
+         product, whose scope is not readable in this session (the property
+         names the NEW choice), and a stale HKCU InprocServer32 would shadow
+         the new HKLM entry and load a deleted DLL. Idempotent and
+         best-effort; it cannot clean another user's hive (see the report). -->
+    <CustomAction Id="UnregisterTsfDllUser"
+                  Directory="INSTALLFOLDER"
+                  ExeCommand="[System64Folder]regsvr32.exe /s /u &quot;[INSTALLFOLDER]AvroKeyboard.dll&quot;"
+                  Execute="deferred"
+                  Impersonate="yes"
+                  Return="ignore"/>
+
     <!-- Runtime guard for the pinned install directory (#36 review, section
          E item 3). The pin above (no ConfigurableDirectory, no InstallDir
          dialog) removes every supported way to choose the folder, but MSI
@@ -371,17 +421,38 @@
                   Execute="immediate"
                   Return="check"/>
 
+    <!-- Normalizes AVRO_TSF_SCOPE (the scope dialog's radio group) and
+         derives AVRO_TSF_HIVE for the deferred registration CAs. IMMEDIATE
+         and before InstallInitialize: properties cannot be read by deferred
+         CAs themselves, but their command lines are resolved when the
+         deferred script is scheduled, so the derived hive must exist by
+         then. It also runs for a silent install, where the property keeps
+         its all-users default. -->
+    <CustomAction Id="SetRegistrationScope"
+                  BinaryRef="InstallerCA"
+                  DllEntry="SetRegistrationScope"
+                  Execute="immediate"
+                  Return="check"/>
+
     <InstallExecuteSequence>
       <Custom Action="SetArpInstallLocation" After="CostFinalize"/>
+      <Custom Action="SetRegistrationScope" Before="InstallInitialize"/>
       <!-- NOT ADMIN: an administrative install (/a) only extracts an image -
            no HKLM registration is possible there, it runs at the caller's
            privilege, and its INSTALLFOLDER resolves under TARGETDIR, so the
            Program Files rule would wrongly break it. -->
       <Custom Action="VerifyInstallDir" After="InstallValidate" Condition="NOT ACTION=&quot;ADMIN&quot;"/>
-      <Custom Action="RegisterTsfDll" After="InstallFiles" Condition="NOT Installed"/>
-    <Custom Action="VerifyTsfDll" After="RegisterTsfDll" Condition="NOT Installed"/>
-    <Custom Action="VerifyTsfDllLegacy" After="VerifyTsfDll" Condition="NOT Installed"/>
-    <Custom Action="EnableTIP" After="VerifyTsfDllLegacy" Condition="NOT Installed"/>
+      <!-- Two registration paths, one per scope. The all-users path is the
+           pre-existing elevated one and is kept byte for byte; me-only runs
+           the same DLL impersonated into the user hive. The conditions are
+           mutually exclusive and read the property SetRegistrationScope has
+           already normalized, so an unset or garbage value stays all-users. -->
+      <Custom Action="RegisterTsfDll" After="InstallFiles" Condition="NOT Installed AND NOT AVRO_TSF_SCOPE=&quot;me&quot;"/>
+      <Custom Action="VerifyTsfDll" After="RegisterTsfDll" Condition="NOT Installed AND NOT AVRO_TSF_SCOPE=&quot;me&quot;"/>
+      <Custom Action="VerifyTsfDllLegacy" After="VerifyTsfDll" Condition="NOT Installed AND NOT AVRO_TSF_SCOPE=&quot;me&quot;"/>
+      <Custom Action="RegisterTsfDllUser" After="VerifyTsfDllLegacy" Condition="NOT Installed AND AVRO_TSF_SCOPE=&quot;me&quot;"/>
+      <Custom Action="VerifyTsfDllUser" After="RegisterTsfDllUser" Condition="NOT Installed AND AVRO_TSF_SCOPE=&quot;me&quot;"/>
+      <Custom Action="EnableTIP" After="VerifyTsfDllUser" Condition="NOT Installed"/>
       <Custom Action="DisableTIP" Before="UnregisterTsfDll" Condition="REMOVE AND NOT UPGRADINGPRODUCTCODE AND NOT AVRO_INSTALLDIR_UNSAFE"/>
       <!-- AVRO_INSTALLDIR_UNSAFE is set by VerifyInstallDir when an uninstall
            runs from a folder that fails the path check: regsvr32 /u loads the
@@ -390,6 +461,7 @@
            skipped for the same reason - the TIP registration is then left
            behind (see the CA's warning). -->
       <Custom Action="UnregisterTsfDll" Before="RemoveFiles" Condition="REMOVE AND NOT AVRO_INSTALLDIR_UNSAFE"/>
+      <Custom Action="UnregisterTsfDllUser" After="UnregisterTsfDll" Condition="REMOVE AND NOT AVRO_INSTALLDIR_UNSAFE"/>
       <Custom Action="override $(var.CloseAppsCA)" Before="DisableTIP"/>
       <RegisterFonts Sequence="5300"/>
       <UnregisterFonts Sequence="3400"/>
@@ -428,6 +500,44 @@
          ends with 3010 (reboot required), which is a SUCCESS exit code, and
          the user decides when to reboot. Do not "fix" that by forcing one. -->
     <ui:WixUI Id="WixUI_Minimal"/>
+
+    <!-- Install-scope dialog (E8): shown before the welcome/EULA dialog, so it
+         is the first page of a fresh install and the user sees the choice
+         before anything is registered. The radio group writes AVRO_TSF_SCOPE
+         directly ("all" is preselected by the Property table default, so a
+         user who just clicks Next gets all-users). Its Next goes to the
+         dialog WixUI_Minimal starts with; the Show entry in InstallUISequence
+         below puts it in front of that entry point without touching the
+         built-in control events. Not shown on maintenance (Installed). -->
+    <UI>
+      <Dialog Id="AvroScopeDlg" Width="370" Height="270" Title="[ProductName] Setup">
+        <Control Id="Bitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="234" Text="WixUI_Bmp_Dialog" Disabled="yes" TabSkip="no"/>
+        <Control Id="Title" Type="Text" X="130" Y="6" Width="225" Height="30" Text="{\WixUI_Font_Title}Choose who gets the keyboard" Transparent="yes" NoPrefix="yes" TabSkip="yes"/>
+        <Control Id="Description" Type="Text" X="130" Y="40" Width="225" Height="45" Text="Avro Keyboard installs its files for this PC. Choose who the keyboard should be registered for." Transparent="yes" NoPrefix="yes" TabSkip="yes"/>
+        <Control Id="ScopeGroup" Type="RadioButtonGroup" X="130" Y="95" Width="225" Height="50" Property="AVRO_TSF_SCOPE" TabSkip="no">
+          <RadioButtonGroup>
+            <RadioButton Value="all" X="0" Y="0" Width="225" Height="17" Text="For all users (recommended)"/>
+            <RadioButton Value="me" X="0" Y="22" Width="225" Height="17" Text="For me only"/>
+          </RadioButtonGroup>
+        </Control>
+        <Control Id="Back" Type="PushButton" X="156" Y="243" Width="56" Height="17" Text="&amp;Back" Disabled="yes" TabSkip="no"/>
+        <Control Id="Next" Type="PushButton" X="212" Y="243" Width="80" Height="17" Text="&amp;Next" Default="yes" TabSkip="no">
+          <Publish Event="NewDialog" Value="WelcomeEulaDlg"/>
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Text="Cancel" Cancel="yes" TabSkip="no">
+          <Publish Event="SpawnDialog" Value="CancelDlg"/>
+        </Control>
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="373" Height="0" Disabled="yes" TabSkip="yes"/>
+      </Dialog>
+    </UI>
+
+    <InstallUISequence>
+      <!-- First page of a fresh install: the scope choice precedes the
+           welcome/EULA page, whose own Next starts the install directly in
+           WixUI_Minimal. Not on maintenance, and not for an administrative
+           install (no registration happens there). -->
+      <Show Dialog="AvroScopeDlg" Before="WelcomeEulaDlg" Condition="NOT Installed AND NOT ACTION=&quot;ADMIN&quot;"/>
+    </InstallUISequence>
 
     <Feature Id="Complete"
              Title="Avro Keyboard for Windows"

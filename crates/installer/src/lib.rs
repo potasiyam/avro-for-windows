@@ -13,6 +13,12 @@
 //!
 //! The path check is plain `std` (no dependencies) and unit-tested on every
 //! platform; the MSI entry point is Windows-only.
+//!
+//! The install-scope dialog selects the hive for that TSF registration: all
+//! users keeps the elevated SYSTEM action on HKLM, me-only runs the same
+//! action impersonated so it lands in the installing user's HKCU.
+//! `SetRegistrationScope` normalizes the choice and derives the hive the
+//! deferred commands use; see [`Scope`].
 
 use std::path::{Component, Path, PathBuf};
 
@@ -100,6 +106,52 @@ fn component_eq(a: Component<'_>, b: Component<'_>) -> bool {
         b.as_os_str().to_string_lossy(),
     );
     a.eq_ignore_ascii_case(b.as_ref())
+}
+
+/// Which hive the TSF registration targets, from the install-scope choice
+/// (`AVRO_TSF_SCOPE`, set by AvroScopeDlg in main.wxs).
+///
+/// The FILE payload is always per-machine (Program Files, #81). Only the TSF
+/// registration follows this choice - and TSF's own profile registration is
+/// machine-wide (`RegisterProfile` writes HKLM and needs elevation), so the
+/// user-hive mode can hold the COM class registration but not a TIP profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// HKLM - every user. The default, and what a silent install (no dialog,
+    /// no property) gets, so the dialog-less behavior is exactly the old one.
+    AllUsers,
+    /// HKCU of the installing user.
+    MeOnly,
+}
+
+impl Scope {
+    /// Parse the public property. Only an explicit "me" selects the user
+    /// hive: empty and every unrecognized value stay all-users, so a typo or
+    /// a command-line value can never produce a half-configured per-user
+    /// registration.
+    pub fn from_property(raw: &str) -> Scope {
+        if raw.trim().eq_ignore_ascii_case("me") {
+            Scope::MeOnly
+        } else {
+            Scope::AllUsers
+        }
+    }
+
+    /// The normalized property value `SetRegistrationScope` writes back.
+    pub fn property(self) -> &'static str {
+        match self {
+            Scope::AllUsers => "all",
+            Scope::MeOnly => "me",
+        }
+    }
+
+    /// The hive the registration CAs and their verify steps address.
+    pub fn hive(self) -> &'static str {
+        match self {
+            Scope::AllUsers => "HKLM",
+            Scope::MeOnly => "HKCU",
+        }
+    }
 }
 
 /// The facts the guard reads out of the MSI session to tell "someone is
@@ -540,6 +592,23 @@ mod ca {
             }
         }
     }
+
+    /// Entry point of the `SetRegistrationScope` custom action in main.wxs
+    /// (`DllEntry="SetRegistrationScope"`): normalizes the public
+    /// `AVRO_TSF_SCOPE` property the scope dialog's radio group writes, and
+    /// derives `AVRO_TSF_HIVE` for the deferred registration commands.
+    ///
+    /// It is IMMEDIATE and sequenced before InstallInitialize, so the deferred
+    /// actions are scheduled with the final values even when the dialog is
+    /// skipped (silent install: the property's default is all-users).
+    #[no_mangle]
+    #[allow(non_snake_case)]
+    pub extern "system" fn SetRegistrationScope(handle: MsiHandle) -> u32 {
+        let scope = super::Scope::from_property(&property(handle, "AVRO_TSF_SCOPE"));
+        set_property(handle, "AVRO_TSF_SCOPE", scope.property());
+        set_property(handle, "AVRO_TSF_HIVE", scope.hive());
+        ERROR_SUCCESS
+    }
 }
 
 #[cfg(test)]
@@ -910,5 +979,61 @@ mod tests {
             ..Session::default()
         };
         assert_eq!(via_property.disposition(), Disposition::ContinueWithoutCode);
+    }
+
+    #[test]
+    fn scope_defaults_to_all_users() {
+        // Empty is the silent install (no dialog): it must behave exactly like
+        // before the choice existed. Unrecognized values stay on the safe,
+        // fully-supported side too.
+        for raw in ["", " ", "all", "ALL", "all users", "1", "user", "machine"] {
+            assert_eq!(
+                super::Scope::from_property(raw),
+                super::Scope::AllUsers,
+                "{raw:?} must not select the user hive"
+            );
+        }
+    }
+
+    #[test]
+    fn only_an_explicit_me_selects_the_user_hive() {
+        for raw in ["me", "ME", " Me ", "Me"] {
+            assert_eq!(super::Scope::from_property(raw), super::Scope::MeOnly);
+        }
+    }
+
+    #[test]
+    fn scope_names_its_hive_and_normalized_property() {
+        assert_eq!(super::Scope::AllUsers.hive(), "HKLM");
+        assert_eq!(super::Scope::MeOnly.hive(), "HKCU");
+        assert_eq!(super::Scope::from_property("all").property(), "all");
+        assert_eq!(super::Scope::from_property("me").property(), "me");
+        // The CA writes the normalized value back, so a garbage input becomes
+        // an explicit all-users property.
+        assert_eq!(super::Scope::from_property("garbage").property(), "all");
+    }
+
+    #[test]
+    fn scope_property_matches_the_wix_source() {
+        // The dialog's radio group and the execute-sequence conditions share
+        // the property name with this parser; drift would silently leave the
+        // choice unread. The default must stay all-users.
+        let wix = include_str!("../wix/main.wxs");
+        assert!(
+            wix.contains("<Property Id=\"AVRO_TSF_SCOPE\" Value=\"all\"/>"),
+            "main.wxs does not default AVRO_TSF_SCOPE to all users"
+        );
+        assert!(
+            wix.contains("Property=\"AVRO_TSF_SCOPE\""),
+            "main.wxs has no radio group bound to AVRO_TSF_SCOPE"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn scope_entry_point_without_a_session_keeps_the_default() {
+        // A null session reads as an empty property, which is all-users; the
+        // entry point must not fail the install over it.
+        assert_eq!(super::ca::SetRegistrationScope(0), 0);
     }
 }
