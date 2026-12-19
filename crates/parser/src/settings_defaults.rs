@@ -273,6 +273,9 @@ mod tests {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
     }
 
+    // Repo-internal only: walks up from CARGO_MANIFEST_DIR to the workspace
+    // root to read the C# twins. A packaged/published build of this crate
+    // would not have those files, so these parity tests are for the repo.
     fn read_repo_file(rel: &str) -> String {
         let path = repo_root().join(rel);
         std::fs::read_to_string(&path)
@@ -374,10 +377,21 @@ mod tests {
             .captures_iter(src)
             .map(|c| (c[1].to_string(), c[2].to_string()))
             .collect();
-        assert!(
-            keys.len() >= 27,
-            "expected to parse the KEY_* constants, got {}",
-            keys.len()
+        // Exact bijection, not a floor: every table row is keyed by a
+        // constant, so a constant added without its row (or a row dropped
+        // while another constant is added) fails here even when the total
+        // stays plausible.
+        assert_eq!(
+            keys.len(),
+            SETTINGS_DEFAULTS.len(),
+            "KEY_* constant count drifted from the table row count"
+        );
+        let distinct: std::collections::BTreeSet<&str> =
+            keys.iter().map(|(_, v)| v.as_str()).collect();
+        assert_eq!(
+            distinct.len(),
+            keys.len(),
+            "two KEY_* constants carry the same registry value"
         );
         for (name, value) in keys {
             let row = row(&value)
