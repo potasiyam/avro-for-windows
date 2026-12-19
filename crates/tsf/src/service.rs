@@ -1578,7 +1578,7 @@ impl TextService_Impl {
                 // arrows move it). Digits TYPE — see the Char arm below.
                 let idx = self.engine.borrow().selected_index().unwrap_or(0);
                 self.request(&ctx, SessionAction::PredictSelect(idx));
-            } else if !swallow_key(vk) {
+            } else if !swallow_key(vk) || vk == avro_keyboard_parser::engine::vk::VK_PACKET {
                 if predicting {
                     // A word-STARTER key dismisses the strip so it opens the
                     // next word's composition instead of leaking through the
@@ -1587,6 +1587,10 @@ impl TextService_Impl {
                     // fresh word).
                     self.dismiss_predictions();
                 }
+                // VK_PACKET is exempted from the swallow guard above: it is
+                // "unmapped" by vk_to_char ('\0') but carries its character
+                // in the LPARAM scan field, so it must route below.
+                //
                 // Claimed-but-unmapped keys (VK_INSERT 0x2D, VK_SEPARATOR
                 // 0x6C) are swallowed by Avro; vk_to_char yields '\0' —
                 // eaten, but no edit session so a literal NUL is never
@@ -1603,8 +1607,8 @@ impl TextService_Impl {
                 } else if vk == avro_keyboard_parser::engine::vk::VK_PACKET {
                     // Software-injected text: the decoded char routes where a
                     // typed key's char would — same composition pipeline
-                    // (#133). vk_to_char(0xE7) is '\0', so this arm is the
-                    // only path that gives the packet its character.
+                    // (#133). A '\0' packet (surrogate half / empty unit)
+                    // requests nothing: never insert a literal NUL.
                     if packet_char != '\0' {
                         self.request(&ctx, SessionAction::Char(packet_char));
                     }
@@ -3592,6 +3596,39 @@ mod tests {
                 svc.engine.borrow().buffer(),
                 "a",
                 "Word 2010's duplicate callback must not process the key twice"
+            );
+            SESSION_GATE_OVERRIDE.with(|c| c.set(None));
+            MODIFIERS_HELD_OVERRIDE.with(|c| c.set(None));
+        }
+
+        // #36 WO-D3: a VK_PACKET keystroke (OSK/TabTip/SendInput unicode)
+        // carrying a printable char is claimed by eat_key (is_key_needed's
+        // VK_PACKET arm) but `swallow_key(0xE7)` is true (vk_to_char yields
+        // '\0'), so the old `else if !swallow_key(vk)` guard skipped the
+        // packet arm: the key was eaten and nothing ever composed.
+        #[test]
+        fn vk_packet_reaches_composition_instead_of_being_swallowed() {
+            let svc = TextService::with_autocorrect(avro_keyboard_parser::Autocorrect::empty())
+                .into_object();
+            SESSION_GATE_OVERRIDE.with(|c| c.set(Some(true)));
+            MODIFIERS_HELD_OVERRIDE.with(|c| c.set(Some(false)));
+            let (ctx, _state) = test_context();
+            let sink: ITfKeyEventSink = svc.to_interface();
+            // 'a' rides in LPARAM bits 16-31 (the scan field), exactly as
+            // OSK/SendInput(KEYEVENTF_UNICODE) set it.
+            let lparam = LPARAM(('a' as isize) << 16);
+            assert!(swallow_key(avro_keyboard_parser::engine::vk::VK_PACKET));
+            unsafe {
+                assert_eq!(
+                    sink.OnTestKeyDown(&ctx, WPARAM(0xE7), lparam).unwrap(),
+                    BOOL(1),
+                    "a printable VK_PACKET is claimed"
+                );
+            }
+            assert_eq!(
+                svc.engine.borrow().buffer(),
+                "a",
+                "the packet char must reach the composition, not be silently eaten"
             );
             SESSION_GATE_OVERRIDE.with(|c| c.set(None));
             MODIFIERS_HELD_OVERRIDE.with(|c| c.set(None));
