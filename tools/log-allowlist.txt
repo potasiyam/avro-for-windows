@@ -53,6 +53,7 @@ deactivate: UnadviseKeyEventSink failed: {err}
 deactivate: UnadviseSink({cookie}) failed: {err}
 DllRegisterServer: begin
 DllRegisterServer: module path resolved: {dll_path}
+DllRegisterServer: per-user registration - TSF profile/category registration unavailable: {e}
 DllRegisterServer: profile bn-BD (0x0845) registered
 DllRegisterServer: profile bn-IN (0x0445) registered
 DllRegisterServer: profile en-US (0x0409) registered

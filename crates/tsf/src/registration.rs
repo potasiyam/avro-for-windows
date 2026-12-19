@@ -1,12 +1,15 @@
 //! COM registration (DllRegisterServer / DllUnregisterServer): CLSID +
 //! `InprocServer32`, the TIP category set, and input profiles. The TSF
 //! profile/category tree lives under `HKLM\SOFTWARE\Microsoft\CTF\TIP\{clsid}`
-//! (HKCU is not honored there) — regsvr32 must be elevated. The COM CLSID entry
-//! may also live under HKCU for a per-user install: COM resolves the merged
-//! HKCR view with HKCU ahead of HKLM, so an elevated `regsvr32` run by the user
-//! clears a stale per-user entry. (The MSI's deferred CA runs as SYSTEM, where
-//! `CURRENT_USER` is SYSTEM's hive - it does not clear the user's entry.) See
-//! [`register`] for the in-process cleanup.
+//! (HKCU is not honored there) - regsvr32 must be elevated. A non-elevated
+//! (per-user) registration therefore writes only the COM class into HKCU and
+//! logs that the profile registration was unavailable: Windows does not
+//! consume a per-user TIP profile, so the keyboard is not usable from HKCU
+//! alone. The COM CLSID entry may also live under HKCU for a per-user install:
+//! COM resolves the merged HKCR view with HKCU ahead of HKLM, so an elevated
+//! `regsvr32` run by the user clears a stale per-user entry. (The MSI's
+//! deferred CA runs as SYSTEM, where `CURRENT_USER` is SYSTEM's hive - it does
+//! not clear the user's entry.) See [`register`] for the in-process cleanup.
 //! Packaged (AppContainer) hosts load the DLL only if its path DACL grants
 //! ALL APPLICATION PACKAGES — otherwise TSF silently falls back to the base layout.
 
@@ -86,7 +89,7 @@ fn module_path() -> Result<String> {
 }
 
 /// Which hive a registration write lands in.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RegRoot {
     /// HKLM — elevated (the MSI's regsvr32 runs that way).
     Machine,
@@ -104,11 +107,18 @@ impl RegRoot {
 }
 
 /// Where registration should write: HKLM when the process is elevated (the
-/// MSI's regsvr32 runs that way), else the current user's hive. Per-user
+/// MSI's normal regsvr32 path), else the current user's hive. Per-user
 /// installs must not require any elevation.
 fn write_root() -> RegRoot {
-    if LOCAL_MACHINE.create(CLSID_REG_PATH).is_ok() {
-        // Could create HKLM -> elevated; the real write follows.
+    write_root_from(LOCAL_MACHINE.create(CLSID_REG_PATH).is_ok())
+}
+
+/// The hive decision, split from the probe so it can be tested: a process
+/// that can create the machine CLSID key registers machine-wide, anything
+/// else (a standard user, or the MSI's impersonated per-user CA) registers
+/// in its own hive.
+fn write_root_from(machine_writable: bool) -> RegRoot {
+    if machine_writable {
         RegRoot::Machine
     } else {
         RegRoot::User
@@ -128,6 +138,53 @@ fn register() -> Result<()> {
     let dll_path = module_path()?;
     crate::alog!("DllRegisterServer: module path resolved: {dll_path}");
 
+    // Which hive this process can write decides how much of a registration it
+    // can make: the TSF profile/category store is machine-wide, the COM class
+    // is not.
+    let root = write_root();
+
+    // The TSF profile/category registration is machine-wide (RegisterProfile
+    // writes HKLM and returns ACCESS_DENIED without elevation). A per-user
+    // registration - the MSI's impersonated CA, or a user-run regsvr32 - must
+    // not abort on that: the COM class registration below is still real and
+    // is all the user hive can hold. Machine-wide registration keeps every
+    // failure fatal, as before.
+    match register_tsf(&dll_path) {
+        Ok(()) => {}
+        Err(e) if root == RegRoot::User => {
+            crate::alog!("DllRegisterServer: per-user registration - TSF profile/category registration unavailable: {e}");
+        }
+        Err(e) => return Err(e),
+    }
+
+    // CLSID + InprocServer32 - COM activation. HKLM when this process is
+    // elevated, HKCU when it is the impersonated installing user.
+    let clsid_key = root.key().create(CLSID_REG_PATH)?;
+    clsid_key.set_string("", "Avro Keyboard TSF Text Service")?;
+    let inproc = clsid_key.create("InprocServer32")?;
+    inproc.set_string("", &dll_path)?;
+    inproc.set_string("ThreadingModel", "Apartment")?;
+
+    // A per-user CLSID entry shadows the machine-wide one at activation
+    // (HKCR merges HKCU before HKLM). After an elevated write, drop a stale
+    // per-user InprocServer32 for OUR CLSID only so it cannot keep loading an
+    // old DLL. Best effort, like the unregister cleanup: a locked key must not
+    // fail an otherwise-complete install.
+    if root == RegRoot::Machine {
+        let hkcu_inproc = format!("{CLSID_REG_PATH}\\InprocServer32");
+        let existing = CURRENT_USER
+            .open(&hkcu_inproc)
+            .ok()
+            .and_then(|k| k.get_string("").ok());
+        if hkcu_is_stale(existing.as_deref(), &dll_path) {
+            crate::alog!("DllRegisterServer: removed stale HKCU InprocServer32");
+            let _ = CURRENT_USER.remove_tree(&hkcu_inproc);
+        }
+    }
+    Ok(())
+}
+
+fn register_tsf(dll_path: &str) -> Result<()> {
     let description = PROFILE_DESC
         .encode_utf16()
         .chain(std::iter::once(0))
@@ -137,10 +194,10 @@ fn register() -> Result<()> {
         .chain(std::iter::once(0))
         .collect::<Vec<u16>>();
 
-    // TSF profile/category registration FIRST — strictly admin-only
-    // (RegisterProfile returns ACCESS_DENIED non-elevated), so a
-    // non-elevated attempt fails cleanly instead of leaving an orphaned
-    // CLSID behind.
+    // TSF profile/category registration FIRST - strictly admin-only
+    // (RegisterProfile returns ACCESS_DENIED non-elevated). The caller decides
+    // whether a failure is fatal: machine-wide it is, while a per-user
+    // registration still writes its COM class below.
     // SAFETY: COM call on an interface obtained/validated above in the same function; out-params are locals; failures are handled, never unwrapped.
     unsafe {
         let profile_mgr: ITfInputProcessorProfileMgr =
@@ -197,32 +254,6 @@ fn register() -> Result<()> {
             CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)?;
         for guid in TIP_CATEGORIES {
             category_mgr.RegisterCategory(&CLSID_AVROKEYBOARD, guid, &CLSID_AVROKEYBOARD)?;
-        }
-    }
-
-    // CLSID + InprocServer32 — COM activation. The profile registration
-    // above already required elevation, so this is HKLM in practice.
-    let root = write_root();
-    let clsid_key = root.key().create(CLSID_REG_PATH)?;
-    clsid_key.set_string("", "Avro Keyboard TSF Text Service")?;
-    let inproc = clsid_key.create("InprocServer32")?;
-    inproc.set_string("", &dll_path)?;
-    inproc.set_string("ThreadingModel", "Apartment")?;
-
-    // A per-user CLSID entry shadows the machine-wide one at activation
-    // (HKCR merges HKCU before HKLM). After an elevated write, drop a stale
-    // per-user InprocServer32 for OUR CLSID only so it cannot keep loading an
-    // old DLL. Best effort, like the unregister cleanup: a locked key must not
-    // fail an otherwise-complete install.
-    if root == RegRoot::Machine {
-        let hkcu_inproc = format!("{CLSID_REG_PATH}\\InprocServer32");
-        let existing = CURRENT_USER
-            .open(&hkcu_inproc)
-            .ok()
-            .and_then(|k| k.get_string("").ok());
-        if hkcu_is_stale(existing.as_deref(), &dll_path) {
-            crate::alog!("DllRegisterServer: removed stale HKCU InprocServer32");
-            let _ = CURRENT_USER.remove_tree(&hkcu_inproc);
         }
     }
     Ok(())
@@ -314,6 +345,15 @@ mod tests {
             Some("C:\\Users\\u\\AppData\\Local\\Avro\\AvroKeyboard.dll"),
             ours
         ));
+    }
+
+    /// The hive follows what the process can write, not a hard-coded HKLM:
+    /// the MSI's per-user registration runs impersonated (no elevation) and
+    /// must land in HKCU, while the normal SYSTEM CA stays on HKLM.
+    #[test]
+    fn hive_follows_writability_of_the_machine_key() {
+        assert_eq!(write_root_from(true), RegRoot::Machine);
+        assert_eq!(write_root_from(false), RegRoot::User);
     }
 
     /// #178: the TIP must not advertise a capability it does not honor.
