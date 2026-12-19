@@ -457,6 +457,9 @@ jobs:
           # as '?' — a display artifact, not corruption (#130).
           $enProfile = Join-Path 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{48E0917F-240B-4786-B6DF-9C20736E73E8}\LanguageProfile\0x00000409' '{5F7B3C1D-9E42-4A81-8C0D-6A2B4E5F7C90}'
           if (-not (Test-Path $enProfile)) { throw 'en-US fallback profile key absent after install (intentional Latin-mode profile, #130)' }
+          # #89: pin the CLSID registration on install so the uninstall absence
+          # check cannot pass vacuously if DllRegisterServer regresses.
+          if (-not (Test-Path 'HKLM:\SOFTWARE\Classes\CLSID\{48E0917F-240B-4786-B6DF-9C20736E73E8}\InprocServer32')) { throw 'CLSID/InprocServer32 registration absent after install (#89)' }
           $desc = (Get-ItemProperty ('HKLM:\SOFTWARE\Microsoft\CTF\TIP\{48E0917F-240B-4786-B6DF-9C20736E73E8}\LanguageProfile\0x00000845\{9A808248-44DC-43D6-B384-0005C5626714}')).Description
           $cp = ($desc.ToCharArray() | ForEach-Object { 'U+{0:X4}' -f [int]$_ }) -join ' '
           if ($cp -notlike '*U+0985*') { throw "profile Description is not Bangla (codepoints: $cp) — value corrupted (#130)" }
@@ -476,6 +479,13 @@ jobs:
           foreach ($tip in $tips) {
             if (Test-Path $tip) { throw "TIP profile key still present after silent uninstall: $tip" }
           }
+          # #89: the machine-wide TIP registration must be gone too.
+          $ctfRoot = 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{48E0917F-240B-4786-B6DF-9C20736E73E8}'
+          $clsidRoot = 'HKLM:\SOFTWARE\Classes\CLSID\{48E0917F-240B-4786-B6DF-9C20736E73E8}'
+          if (Test-Path $ctfRoot) { throw "CTF\TIP registration still present after silent uninstall: $ctfRoot (#89)" }
+          if (Test-Path $clsidRoot) { throw "CLSID registration still present after silent uninstall: $clsidRoot (#89)" }
+          if (-not (Test-Path 'HKLM:\SOFTWARE\Microsoft\CTF\TIP')) { throw 'parent CTF\TIP key missing - removal must not widen beyond the product key (#89)' }
+          if (-not (Test-Path 'HKLM:\SOFTWARE\Classes\CLSID')) { throw 'parent Classes\CLSID key missing - removal must not widen beyond the product key (#89)' }
           foreach ($f in $lmfiles) {
             if (Test-Path (Join-Path $lmdir $f)) { throw "LM pack file still present after silent uninstall: $f" }
           }
@@ -740,6 +750,9 @@ jobs:
           # codepoints (reg.exe OEM rendering is a display artifact).
           $enProfile = Join-Path 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{48E0917F-240B-4786-B6DF-9C20736E73E8}\LanguageProfile\0x00000409' '{5F7B3C1D-9E42-4A81-8C0D-6A2B4E5F7C90}'
           if (-not (Test-Path $enProfile)) { throw 'en-US fallback profile key absent after install (intentional Latin-mode profile, #130)' }
+          # #89: pin the CLSID registration on install so the uninstall absence
+          # check cannot pass vacuously if DllRegisterServer regresses.
+          if (-not (Test-Path 'HKLM:\SOFTWARE\Classes\CLSID\{48E0917F-240B-4786-B6DF-9C20736E73E8}\InprocServer32')) { throw 'CLSID/InprocServer32 registration absent after install (#89)' }
           $desc = (Get-ItemProperty ('HKLM:\SOFTWARE\Microsoft\CTF\TIP\{48E0917F-240B-4786-B6DF-9C20736E73E8}\LanguageProfile\0x00000845\{9A808248-44DC-43D6-B384-0005C5626714}')).Description
           $cp = ($desc.ToCharArray() | ForEach-Object { 'U+{0:X4}' -f [int]$_ }) -join ' '
           if ($cp -notlike '*U+0985*') { throw "profile Description is not Bangla (codepoints: $cp) — value corrupted (#130)" }
@@ -752,6 +765,13 @@ jobs:
           foreach ($tip in $tips) {
             if (Test-Path $tip) { throw "TIP profile key still present after silent uninstall: $tip" }
           }
+          # #89: the machine-wide TIP registration must be gone too.
+          $ctfRoot = 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{48E0917F-240B-4786-B6DF-9C20736E73E8}'
+          $clsidRoot = 'HKLM:\SOFTWARE\Classes\CLSID\{48E0917F-240B-4786-B6DF-9C20736E73E8}'
+          if (Test-Path $ctfRoot) { throw "CTF\TIP registration still present after silent uninstall: $ctfRoot (#89)" }
+          if (Test-Path $clsidRoot) { throw "CLSID registration still present after silent uninstall: $clsidRoot (#89)" }
+          if (-not (Test-Path 'HKLM:\SOFTWARE\Microsoft\CTF\TIP')) { throw 'parent CTF\TIP key missing - removal must not widen beyond the product key (#89)' }
+          if (-not (Test-Path 'HKLM:\SOFTWARE\Classes\CLSID')) { throw 'parent Classes\CLSID key missing - removal must not widen beyond the product key (#89)' }
           foreach ($f in $lmfiles) {
             if (Test-Path (Join-Path $lmdir $f)) { throw "LM pack file still present after silent uninstall: $f" }
           }

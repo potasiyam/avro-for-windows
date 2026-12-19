@@ -88,6 +88,9 @@ Write-Host 'font REGISTRATION asserted (CurrentVersion\Fonts entries)'
 # codepoints (reg.exe OEM codepage renders Bangla as '?' - display artifact).
 $enProfile = Join-Path 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{48E0917F-240B-4786-B6DF-9C20736E73E8}\LanguageProfile\0x00000409' '{5F7B3C1D-9E42-4A81-8C0D-6A2B4E5F7C90}'
 if (-not (Test-Path $enProfile)) { throw 'en-US fallback profile key absent after install (#130)' }
+# #89: pin the other half of the machine-wide registration so the uninstall
+# absence check below cannot pass vacuously if DllRegisterServer regresses.
+if (-not (Test-Path 'HKLM:\SOFTWARE\Classes\CLSID\{48E0917F-240B-4786-B6DF-9C20736E73E8}\InprocServer32')) { throw 'CLSID/InprocServer32 registration absent after install (#89)' }
 $bnProfile = 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{48E0917F-240B-4786-B6DF-9C20736E73E8}\LanguageProfile\0x00000845\{9A808248-44DC-43D6-B384-0005C5626714}'
 $desc = (Get-ItemProperty $bnProfile).Description
 $cp = ($desc.ToCharArray() | ForEach-Object { 'U+{0:X4}' -f [int]$_ }) -join ' '
@@ -132,6 +135,15 @@ if ($ec2 -ne 0 -and $ec2 -ne 3010) { throw "MSI uninstall FAILED with exit $ec2"
 foreach ($tip in $tips) {
   if (Test-Path $tip) { throw "TIP profile key still present after silent uninstall: $tip" }
 }
+# #89: the machine-wide TIP registration (regsvr32-written) must be gone too -
+# declarative RemoveRegistryKey rows in the TsfDll component remove both trees.
+$ctfRoot = 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{48E0917F-240B-4786-B6DF-9C20736E73E8}'
+$clsidRoot = 'HKLM:\SOFTWARE\Classes\CLSID\{48E0917F-240B-4786-B6DF-9C20736E73E8}'
+if (Test-Path $ctfRoot) { throw "CTF\TIP registration still present after silent uninstall: $ctfRoot (#89)" }
+if (Test-Path $clsidRoot) { throw "CLSID registration still present after silent uninstall: $clsidRoot (#89)" }
+if (-not (Test-Path 'HKLM:\SOFTWARE\Microsoft\CTF\TIP')) { throw 'parent CTF\TIP key missing - the removal must not widen beyond the product key (#89)' }
+if (-not (Test-Path 'HKLM:\SOFTWARE\Classes\CLSID')) { throw 'parent Classes\CLSID key missing - the removal must not widen beyond the product key (#89)' }
+Write-Host 'TIP registration removed (CTF\TIP + CLSID trees, parents intact)'
 foreach ($f in $lmfiles) {
   if (Test-Path (Join-Path $lmdir $f)) { throw "LM pack file still present after silent uninstall: $f" }
 }
