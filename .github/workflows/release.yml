@@ -53,8 +53,9 @@ name: release
 # plus a workflow warning, never a silently missing release. The release
 # job reads arm64-install's result through `needs` WITHOUT being gated
 # by it.
-# Both arches still build the bare MSI only (the Burn setup bundle stays a
-# local/script artifact — its acceptance test runs elsewhere).
+# Both arches build the bare MSI. Tag runs additionally build the x64 Burn
+# setup bundle in the release job and attach it to the draft; arm64 has no
+# setup bundle yet - it ships the MSI pair.
 # Code signing is NOT in this workflow: signing is ruled out for now
 # (SignPath was declined and is not re-applied; the decided path is to stay
 # unsigned until a certificate exists - see CODE_SIGNING_POLICY.md), so every

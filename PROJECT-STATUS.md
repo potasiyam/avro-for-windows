@@ -79,9 +79,16 @@ rules for working on the code are in [AGENTS.md](AGENTS.md).
   (TabTip), and the touch-keyboard layout preference is applied when switching
   from English to Bangla.
 - **Update check.** Roughly once a day (24 hours plus up to 2 hours of jitter,
-  with backoff after failures) it looks for a new release and shows a tray
-  notification whose Details action opens the release page. It never downloads
-  or installs an update itself.
+  with backoff after failures) it asks GitHub for the newest stable release and
+  shows a tray notification whose Details action opens the release page. The
+  endpoint never returns a prerelease, so an installed prerelease is first
+  offered the first stable release of its base. When that release carries the
+  setup bundle and its `.sha256` sidecar, the tray also offers **Install
+  update**: the bundle is downloaded, its SHA-256 is verified through the same
+  read-only handle the installer is launched from, its embedded signature is
+  rejected only when verification fails, and the bundle runs elevated. The host
+  exits when the install succeeds; a failed or cancelled install keeps it
+  running and says why.
 - The installer calls the same executable for per-user setup:
   `AvroKeyboardHost.exe --enable-tip` adds the keyboard to the installing
   user's language list, and `--disable-tip` removes it at uninstall.
