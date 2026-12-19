@@ -364,6 +364,67 @@ mod tests {
         );
     }
 
+    #[test]
+    fn csharp_persist_key_constants_match_the_rust_keys() {
+        // Persist.cs cannot import the Rust table, so it declares its own
+        // Key* constants. Tie them by NAME DERIVATION: Key<Camel> must equal
+        // KEY_<SNAKE> with the same value - a rename on either side breaks
+        // the derivation and drops the match count, a changed literal breaks
+        // the value assert. C#-only keys (no Rust constant) are allowed.
+        let rust_src = include_str!("settings_defaults.rs");
+        let re_const = regex::Regex::new(r#"(?m)^pub const (KEY_\w+): &str = "([^"]+)";"#).unwrap();
+        let rust: BTreeMap<String, String> = re_const
+            .captures_iter(rust_src)
+            .map(|c| (c[1].to_string(), c[2].to_string()))
+            .collect();
+
+        let cs_src = read_repo_file("crates/config-winui/Core/Persist.cs");
+        let re_cs = regex::Regex::new(r#"public const string (Key\w+) = "([^"]+)";"#).unwrap();
+        let mut matched = 0;
+        for c in re_cs.captures_iter(&cs_src) {
+            let cs_name = &c[1];
+            let cs_value = &c[2];
+            let mut snake = String::from("KEY_");
+            for (i, ch) in cs_name.trim_start_matches("Key").chars().enumerate() {
+                if ch.is_uppercase() && i > 0 {
+                    snake.push('_');
+                }
+                snake.push(ch.to_ascii_uppercase());
+            }
+            if let Some(rust_value) = rust.get(&snake) {
+                assert_eq!(rust_value, cs_value, "{cs_name} drifted from {snake}");
+                matched += 1;
+            }
+        }
+        assert_eq!(
+            matched, 8,
+            "expected all 8 Persist.cs Key* constants to derive an existing KEY_* \
+             constant - a rename broke the derivation"
+        );
+
+        // The two Default* consts are default VALUES, not keys: they must
+        // equal the table's defaults for the keys they name.
+        let re_def = regex::Regex::new(r#"public const string Default(\w+) = "([^"]+)"#).unwrap();
+        for c in re_def.captures_iter(&cs_src) {
+            let mut snake = String::from("KEY_");
+            for (i, ch) in c[1].chars().enumerate() {
+                if ch.is_uppercase() && i > 0 {
+                    snake.push('_');
+                }
+                snake.push(ch.to_ascii_uppercase());
+            }
+            let key = rust
+                .get(&snake)
+                .unwrap_or_else(|| panic!("Default{} names no KEY_* constant", &c[1]));
+            assert_eq!(
+                text_default(key),
+                &c[2],
+                "Default{} drifted from the table's default for {key}",
+                &c[1]
+            );
+        }
+    }
+
     /// Every `KEY_*` constant declared in this file resolves in the table.
     /// `value_of` PANICS on a miss and is called at runtime inside the TSF
     /// DLL's registry-read path, so a constant added without its row would
