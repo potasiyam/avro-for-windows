@@ -10,19 +10,26 @@ use avro_keyboard_parser::{Engine, EngineOptions, PhoneticMode, WordDb};
 #[macro_use]
 mod common;
 
-fn engine(wc: bool, with_lm: bool) -> Engine {
+fn engine_with(wc: bool, lm: Option<std::sync::Arc<FstLm>>) -> Engine {
     let mut e = Engine::new(EngineOptions {
         phonetic_mode: PhoneticMode::Dict,
         word_completion: wc,
         ..Default::default()
     });
     e.attach_db(WordDb::open(&common::db_path()).expect("real db"));
-    if with_lm {
-        if let Some(lm) = FstLm::open(&common::lm_dir()) {
-            e.attach_lm(std::sync::Arc::new(lm));
-        }
+    if let Some(lm) = lm {
+        e.attach_lm(lm);
     }
     e
+}
+
+fn engine(wc: bool, with_lm: bool) -> Engine {
+    let lm = if with_lm {
+        FstLm::open(&common::lm_dir()).map(std::sync::Arc::new)
+    } else {
+        None
+    };
+    engine_with(wc, lm)
 }
 
 fn typed(e: &mut Engine, word: &str) -> Vec<String> {
@@ -35,8 +42,8 @@ fn typed(e: &mut Engine, word: &str) -> Vec<String> {
 #[test]
 fn mid_word_prefix_gains_full_word_candidates() {
     require_real_db!();
-    require_real_lm!();
-    let mut e = engine(true, true);
+    let lm = std::sync::Arc::new(require_real_lm!());
+    let mut e = engine_with(true, Some(lm));
     let list = typed(&mut e, "bhal");
     // ভালো matches the UNANCHORED prefix pattern ^bhal (its phoneme
     // sequence ভ-া-ল-ো starts with ভ-া-ল) — exact scanning can't reach it.
@@ -61,8 +68,8 @@ fn completion_off_keeps_classic_exact_only() {
 #[test]
 fn exact_rows_stay_before_completions_and_keep_selection() {
     require_real_db!();
-    require_real_lm!();
-    let mut e = engine(true, true);
+    let lm = std::sync::Arc::new(require_real_lm!());
+    let mut e = engine_with(true, Some(lm));
     let list = typed(&mut e, "bhal");
     let exact = e.convert("bhal"); // ভাল — the exact match
     let full = e.convert("bhalO"); // ভালো — a completion
@@ -151,7 +158,7 @@ fn short_prefix_ranks_common_full_words_first() {
 #[test]
 fn smartrank_ranks_bhalo_first_and_the_a_route_row_absent() {
     require_real_db!();
-    require_real_lm!();
+    let lm = std::sync::Arc::new(require_real_lm!());
     // #78: `valo`'s classic bucket carries ভএল — reachable only through the
     // standalone-এ route of the `a` regex class (the `a` class contains এ
     // while the conversion never spells এ from `a`). That route is removed,
@@ -174,9 +181,7 @@ fn smartrank_ranks_bhalo_first_and_the_a_route_row_absent() {
         ..Default::default()
     });
     e.attach_db(WordDb::open(&common::db_path()).expect("real db"));
-    e.attach_lm(std::sync::Arc::new(
-        FstLm::open(&common::lm_dir()).expect("lm pack"),
-    ));
+    e.attach_lm(lm);
     let a_route_row = format!("{}{}{}", B_BH, B_E, B_L); // ভএল
     let bhalo = format!("{}{}{}{}", B_BH, B_AAKAR, B_L, B_OKAR); // ভালো
     let list = typed(&mut e, "valo");
@@ -217,7 +222,7 @@ fn smartrank_ranks_bhalo_first_and_the_a_route_row_absent() {
 #[test]
 fn fiks_commits_the_exact_row_over_higher_scoring_completions() {
     require_real_db!();
-    require_real_lm!();
+    let lm = std::sync::Arc::new(require_real_lm!());
     let mut e = Engine::new(EngineOptions {
         phonetic_mode: PhoneticMode::Dict,
         word_completion: true,
@@ -225,9 +230,7 @@ fn fiks_commits_the_exact_row_over_higher_scoring_completions() {
         ..Default::default()
     });
     e.attach_db(WordDb::open(&common::db_path()).expect("real db"));
-    e.attach_lm(std::sync::Arc::new(
-        FstLm::open(&common::lm_dir()).expect("lm pack"),
-    ));
+    e.attach_lm(lm.clone());
     // The exact transliteration, computed before the buffer is consumed.
     let exact = e.convert("fiks");
     let mut committed = String::new();
@@ -249,8 +252,8 @@ fn fiks_commits_the_exact_row_over_higher_scoring_completions() {
     // `bha` test does) instead of accepting any non-exact row (#59 review) -
     // a second transliteration variant would otherwise satisfy the assert
     // even if completions disappeared entirely.
-    let classic = typed(&mut engine(true, true), "fiks");
-    let exact_only = typed(&mut engine(false, true), "fiks");
+    let classic = typed(&mut engine_with(true, Some(lm.clone())), "fiks");
+    let exact_only = typed(&mut engine_with(false, Some(lm.clone())), "fiks");
     let completions: Vec<String> = classic
         .iter()
         .filter(|c| !exact_only.contains(c))
@@ -272,7 +275,7 @@ fn fiks_commits_the_exact_row_over_higher_scoring_completions() {
 #[test]
 fn smartrank_keeps_the_exact_group_above_the_first_completion() {
     require_real_db!();
-    require_real_lm!();
+    let lm = std::sync::Arc::new(require_real_lm!());
     let mut smart = Engine::new(EngineOptions {
         phonetic_mode: PhoneticMode::Dict,
         word_completion: true,
@@ -280,14 +283,12 @@ fn smartrank_keeps_the_exact_group_above_the_first_completion() {
         ..Default::default()
     });
     smart.attach_db(WordDb::open(&common::db_path()).expect("real db"));
-    smart.attach_lm(std::sync::Arc::new(
-        FstLm::open(&common::lm_dir()).expect("lm pack"),
-    ));
+    smart.attach_lm(lm.clone());
     let smart_list = typed(&mut smart, "bha");
 
     // Classic (SmartRank off) with completions, and the exact-only view.
-    let classic = typed(&mut engine(true, true), "bha");
-    let exact_only = typed(&mut engine(false, true), "bha");
+    let classic = typed(&mut engine_with(true, Some(lm.clone())), "bha");
+    let exact_only = typed(&mut engine_with(false, Some(lm.clone())), "bha");
     let completions: Vec<String> = classic
         .iter()
         .filter(|c| !exact_only.contains(c))

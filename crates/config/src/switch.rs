@@ -1583,9 +1583,46 @@ mod tests {
     }
 
     #[test]
-    fn activation_scope_is_always_session_wide() {
-        // No flag can target another window's thread: FORTHREADONLY does not
-        // exist and a scope-less flag would target the CALLING host thread.
-        assert_eq!(switch_flags(), TF_IPPMF_FORSESSION);
+    fn activation_scope_targets_the_session_only() {
+        use windows::Win32::UI::TextServices::{
+            TF_IPPMF_DISABLEPROFILE, TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_ENABLEPROFILE,
+            TF_IPPMF_FORPROCESS, TF_IPPMF_FORSYSTEMALL,
+        };
+        // #51 item 2: the old test compared the constant with itself. Drive the
+        // PROPERTIES the scope choice exists for instead: activate for the
+        // session - FORPROCESS is narrower (one process), FORSYSTEMALL wider
+        // (every session) - and no enable/disable/dontcare side bits, which
+        // would change what ActivateProfile does rather than where. No
+        // thread-scoped flag exists in the SDK, so there is nothing narrower to
+        // exclude (see `switch_flags`' doc for why a scope-less flag would
+        // target the CALLING host thread).
+        let flags = switch_flags();
+        assert_eq!(
+            flags & TF_IPPMF_FORSESSION,
+            TF_IPPMF_FORSESSION,
+            "session scope must be set"
+        );
+        assert_eq!(
+            flags & TF_IPPMF_FORPROCESS,
+            0,
+            "process scope is narrower than the session"
+        );
+        assert_eq!(
+            flags & TF_IPPMF_FORSYSTEMALL,
+            0,
+            "system-wide is wider than the session"
+        );
+        assert_eq!(
+            flags & (TF_IPPMF_ENABLEPROFILE | TF_IPPMF_DISABLEPROFILE),
+            0,
+            "no profile enable/disable side effect"
+        );
+        assert_eq!(
+            flags & TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE,
+            0,
+            "respect the current language"
+        );
+        // Drift pin: the exact value the switch has always used.
+        assert_eq!(flags, TF_IPPMF_FORSESSION);
     }
 }
