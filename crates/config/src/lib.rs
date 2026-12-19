@@ -35,11 +35,12 @@ pub fn set_debug_logging(on: bool) {
 /// Read the opt-in flag from the shared settings hive — the SAME
 /// `DebugLogging` value the DLL's sink reads (tsf settings.rs). Default NO.
 pub fn debug_logging() -> bool {
+    use avro_keyboard_parser::settings_defaults::KEY_DEBUG_LOGGING;
     use windows_registry::CURRENT_USER;
     let key = CURRENT_USER.open(crate::persist::APP_KEY).ok();
     matches!(
         key.as_ref()
-            .and_then(|k| k.get_string("DebugLogging").ok())
+            .and_then(|k| k.get_string(KEY_DEBUG_LOGGING).ok())
             .map(|v| v.trim().to_ascii_uppercase())
             .as_deref(),
         Some("YES" | "TRUE" | "1")

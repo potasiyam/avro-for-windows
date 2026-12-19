@@ -171,25 +171,36 @@ impl Default for EngineOptions {
 
 impl EngineOptions {
     /// The PRODUCT's fresh-install defaults — what a reset must restore.
-    /// Equals the DLL's absent-key loader defaults (tsf settings.rs) and the
-    /// C# `new EngineOptions()` (config-winui/Core/EngineOptions.cs, the
-    /// live reset path); pinned by the config crate's
-    /// `reset_defaults_match_absent_keys_and_the_csharp_twin` test. NOT the
-    /// same as `default()` above, which stays the classic-faithful test base
-    /// (CHAR mode — the deliberate §product-defaults divergence).
+    /// Folded from [`crate::settings_defaults::SETTINGS_DEFAULTS`] (the single
+    /// source shared with the DLL's absent-key loader, config's writer and the
+    /// C# `new EngineOptions()`); the config crate's whole-struct parity test
+    /// and the parser crate's C# parking test keep them locked together.
+    /// NOT the same as `default()` above, which stays the classic-faithful
+    /// test base (CHAR mode — the deliberate §product-defaults divergence).
     pub fn product_defaults() -> Self {
+        use crate::settings_defaults as sd;
         Self {
-            phonetic_mode: PhoneticMode::Dict,
-            old_style_reph: true,
-            numpad_bangla: true,
-            restore_saved_candidate: true,
-            // Smart trio OFF by default (issue #6) — same as the classic
-            // `default()` base; spelled out so a future flip of either is a
-            // deliberate edit, not an inherited one.
-            smart_rank: false,
-            predict: false,
-            word_completion: false,
-            ..Self::default()
+            enable_jo_nukta: sd::bool_default(sd::KEY_ENABLE_JO_NUKTA),
+            pipe_to_dot: sd::bool_default(sd::KEY_PIPE_TO_DOT),
+            autocorrect: sd::bool_default(sd::KEY_PHONETIC_AUTOCORRECT),
+            phonetic_mode: sd::phonetic_mode_default(sd::KEY_PHONETIC_MODE),
+            old_style_reph: sd::bool_default(sd::KEY_OLD_STYLE_REPH),
+            vowel_formating: sd::bool_default(sd::KEY_VOWEL_FORMATING),
+            automatically_fix_chandra: sd::bool_default(sd::KEY_AUTOMATICALLY_FIX_CHANDRA),
+            numpad_bangla: sd::bool_default(sd::KEY_NUMPAD_BANGLA),
+            full_old_style_typing: sd::bool_default(sd::KEY_FULL_OLD_STYLE_TYPING),
+            show_prev_window: sd::bool_default(sd::KEY_SHOW_PREV_WINDOW),
+            tab_browsing: sd::bool_default(sd::KEY_TAB_BROWSING),
+            follow_caret: sd::bool_default(sd::KEY_FOLLOW_CARET),
+            save_candidate: sd::bool_default(sd::KEY_SAVE_CANDIDATE),
+            // SmartRank / next-word / word completion stay OFF (issue #6);
+            // the parked fuzzy-on-miss stays NO too.
+            smart_rank: sd::bool_default(sd::KEY_SMART_RANK),
+            restore_saved_candidate: sd::bool_default(sd::KEY_RESTORE_SAVED_CANDIDATE),
+            predict: sd::bool_default(sd::KEY_PREDICT),
+            fuzzy_match: sd::bool_default(sd::KEY_FUZZY_MATCH),
+            word_completion: sd::bool_default(sd::KEY_WORD_COMPLETION),
+            lm_bigram_weight: 1.0, // SmartRank β — not registry-exposed
         }
     }
 }
@@ -1308,6 +1319,22 @@ mod tests {
         // Avro's registry default is 'CHAR' (uRegistrySettings.pas:164/:323).
         assert_eq!(o.phonetic_mode, PhoneticMode::Char);
         assert!(o.autocorrect);
+    }
+
+    #[test]
+    fn product_defaults_are_the_classic_base_plus_the_documented_overrides() {
+        // §product-defaults: a fresh install/reset differs from the
+        // classic-faithful test base in exactly these four values (the
+        // SmartRank/next-word/word-completion trio stays OFF, issue #6).
+        // Whole-struct compare: any new field that changes one side fails.
+        let expected = EngineOptions {
+            phonetic_mode: PhoneticMode::Dict,
+            old_style_reph: true,
+            numpad_bangla: true,
+            restore_saved_candidate: true,
+            ..EngineOptions::default()
+        };
+        assert_eq!(EngineOptions::product_defaults(), expected);
     }
 
     /// The canonical `PhoneticMode` string parser (issue #104): trims, then

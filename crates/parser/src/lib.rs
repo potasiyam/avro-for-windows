@@ -15,6 +15,7 @@ pub mod parser;
 pub mod phonetic_search;
 pub mod regexbuilder;
 mod rvals_generated;
+pub mod settings_defaults;
 
 pub use autocorrect::Autocorrect;
 pub use database::WordDb;

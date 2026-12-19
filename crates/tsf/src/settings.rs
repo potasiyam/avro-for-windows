@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+use avro_keyboard_parser::settings_defaults as sd;
 use avro_keyboard_parser::{Autocorrect, EngineOptions, PhoneticMode};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, WAIT_ABANDONED, WAIT_OBJECT_0};
@@ -23,7 +24,7 @@ use windows_registry::CURRENT_USER;
 pub const APP_KEY: &str = "Software\\OmicronLab\\AvroKeyboard";
 /// Global preedit presentation. Absent/NO keeps shaped Bengali inline; YES
 /// shows the raw phonetic Latin buffer everywhere and commits Bangla on word end.
-pub const KEY_LATIN_PREEDIT: &str = "LatinPreedit";
+pub const KEY_LATIN_PREEDIT: &str = sd::KEY_LATIN_PREEDIT;
 
 /// Decide whether per-user data sources (`%APPDATA%\AvroKeyboard\...`) may
 /// feed this process. The TSF DLL is loaded into whatever app activates the
@@ -94,7 +95,7 @@ pub fn debug_logging() -> bool {
 
 fn debug_logging_from_getter(get: impl Fn(&str) -> Option<String>) -> bool {
     matches!(
-        get("DebugLogging")
+        get(sd::KEY_DEBUG_LOGGING)
             .map(|v| v.trim().to_ascii_uppercase())
             .as_deref(),
         Some("YES" | "TRUE" | "1")
@@ -159,8 +160,8 @@ pub fn load_touch_pill_enabled() -> bool {
 }
 
 fn touch_pill_from_getter(get: impl Fn(&str) -> Option<String>) -> bool {
-    match get("TouchModePill").map(|v| v.trim().to_ascii_uppercase()) {
-        None => true,
+    match get(sd::KEY_TOUCH_MODE_PILL).map(|v| v.trim().to_ascii_uppercase()) {
+        None => sd::bool_default(sd::KEY_TOUCH_MODE_PILL),
         Some(v) => !matches!(v.as_str(), "NO" | "FALSE" | "0"),
     }
 }
@@ -233,70 +234,71 @@ pub fn set_touch_pill_hidden_app(app: &str, hidden: bool) -> bool {
 /// Avro's `ValidateSettings` resets an invalid YES/NO to its default, so a
 /// malformed value here also falls back to the default rather than `false`.
 fn options_from_getter(get: impl Fn(&str) -> Option<String>) -> EngineOptions {
-    let yes = |name: &str, def: bool| -> bool {
-        match get(name).map(|v| v.trim().to_ascii_uppercase()) {
-            None => def,
+    // Defaults come from the shared table; this closure only applies the
+    // registry dialect (YES/NO, malformed -> Avro's reset-to-default).
+    let yes = |key: &str| -> bool {
+        match get(key).map(|v| v.trim().to_ascii_uppercase()) {
+            None => sd::bool_default(key),
             Some(v) => match v.as_str() {
                 "YES" | "TRUE" | "1" => true,
                 "NO" | "FALSE" | "0" => false,
-                _ => def, // malformed -> Avro resets to default
+                _ => sd::bool_default(key), // malformed -> Avro resets to default
             },
         }
     };
-    let mode = |name: &str, def: PhoneticMode| -> PhoneticMode {
-        match get(name) {
-            None => def,
-            Some(v) => v.parse().unwrap_or(def), // malformed -> Avro resets to default
+    let mode = |key: &str| -> PhoneticMode {
+        match get(key) {
+            None => sd::phonetic_mode_default(key),
+            Some(v) => v.parse().unwrap_or_else(|_| sd::phonetic_mode_default(key)), // malformed -> Avro resets to default
         }
     };
 
     EngineOptions {
-        // Avro Phonetic (uRegistrySettings.pas):
-        enable_jo_nukta: yes("EnableJoNukta", false), // reg default 'NO'
-        pipe_to_dot: yes("PipeToDot", true),          // reg 'YES'
-        autocorrect: yes("PhoneticAutoCorrect", true), // reg 'Yes'
-        phonetic_mode: mode("PhoneticMode", PhoneticMode::Dict), // OUR default 'DICT' (deliberate divergence: classic default is 'CHAR')
+        enable_jo_nukta: yes(sd::KEY_ENABLE_JO_NUKTA),
+        pipe_to_dot: yes(sd::KEY_PIPE_TO_DOT),
+        autocorrect: yes(sd::KEY_PHONETIC_AUTOCORRECT),
+        phonetic_mode: mode(sd::KEY_PHONETIC_MODE),
         // Tools — gate Avro's fixed-layout engines (not ported); mirrored so
         // the state is faithful and ready once they exist.
-        old_style_reph: yes("OldStyleReph", true), // reg 'Yes'
-        vowel_formating: yes("VowelFormating", true), // reg 'Yes'
-        automatically_fix_chandra: yes("AutomaticallyFixChandra", true), // reg 'Yes'
-        numpad_bangla: yes("NumPadBangla", true),  // reg 'Yes'
-        full_old_style_typing: yes("FullOldStyleTyping", false), // reg 'No'
+        old_style_reph: yes(sd::KEY_OLD_STYLE_REPH),
+        vowel_formating: yes(sd::KEY_VOWEL_FORMATING),
+        automatically_fix_chandra: yes(sd::KEY_AUTOMATICALLY_FIX_CHANDRA),
+        numpad_bangla: yes(sd::KEY_NUMPAD_BANGLA),
+        full_old_style_typing: yes(sd::KEY_FULL_OLD_STYLE_TYPING),
         // Preview-window options (uRegistrySettings.pas:162-167).
-        show_prev_window: yes("ShowPrevWindow", true), // reg 'Yes'
-        tab_browsing: yes("TabBrowsing", true),        // reg 'YES'
-        follow_caret: yes("FollowCaretByDefault", true), // reg 'Yes'
-        save_candidate: yes("SaveCandidate", true),    // reg 'YES'
+        show_prev_window: yes(sd::KEY_SHOW_PREV_WINDOW),
+        tab_browsing: yes(sd::KEY_TAB_BROWSING),
+        follow_caret: yes(sd::KEY_FOLLOW_CARET),
+        save_candidate: yes(sd::KEY_SAVE_CANDIDATE),
         // OUR option (classic has no such key): OFF by default (issue #6);
         // an explicit YES enables LM re-ranking (the LM pack still bundles
         // in the MSI). An explicit NO keeps classic exact-only ordering.
-        smart_rank: yes("SmartRank", false),
+        smart_rank: yes(sd::KEY_SMART_RANK),
         // OUR extension: inject a remembered CandidateDict pick when the
         // search can't produce it (classic's override is contains()-gated,
         // so such memories were stored but never shown). MERGED TOGGLE: one
         // GUI switch drives SaveCandidate + this key, so an ABSENT value
         // inherits SaveCandidate; an explicit NO (classic memory, no
         // injection) wins.
-        restore_saved_candidate: match get("RestoreSavedCandidate")
+        restore_saved_candidate: match get(sd::KEY_RESTORE_SAVED_CANDIDATE)
             .map(|v| v.trim().to_ascii_uppercase())
             .as_deref()
         {
             Some("YES" | "TRUE" | "1") => true,
             Some("NO" | "FALSE" | "0") => false,
-            _ => yes("SaveCandidate", true), // absent/malformed → merged default
+            _ => yes(sd::KEY_SAVE_CANDIDATE), // absent/malformed → merged default
         },
         // Next-word prediction: after each commit, offer the LM's top
         // successors. Inert until an LM pack passes the DLL's probe; OFF by
         // default (issue #6) — opt in via the registry/GUI.
-        predict: yes("Predict", false),
+        predict: yes(sd::KEY_PREDICT),
         // Fuzzy-on-miss: zero exact match → bounded-distance dictionary
         // rows. PARKED (reach below the bar) — key exists so resumption is
         // a registry flip.
-        fuzzy_match: yes("FuzzyMatch", false),
+        fuzzy_match: yes(sd::KEY_FUZZY_MATCH),
         // Word completion: mid-word, offer full words that extend the
         // prefix. OFF by default (issue #6) — opt in via the registry/GUI.
-        word_completion: yes("WordCompletion", false),
+        word_completion: yes(sd::KEY_WORD_COMPLETION),
         // SmartRank context weight β (measured baseline 1.0). Deliberately
         // NOT registry-exposed: the config GUI has no knob for it.
         lm_bigram_weight: 1.0,

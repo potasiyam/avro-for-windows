@@ -3,6 +3,7 @@
 //! (REG_SZ "YES"/"NO"), and Avro `uRegistrySettings.pas` defaults must match
 //! exactly. Hive: `HKCU\Software\OmicronLab\AvroKeyboard` (per-user).
 
+use avro_keyboard_parser::settings_defaults as sd;
 use avro_keyboard_parser::{EngineOptions, PhoneticMode};
 use windows_registry::{Key, CURRENT_USER};
 
@@ -64,36 +65,36 @@ fn record_write(result: Result<(), windows::core::Error>, first: &mut Option<Sto
 pub const APP_KEY: &str = "Software\\OmicronLab\\AvroKeyboard";
 /// Global preedit presentation. NO (default) keeps shaped Bengali inline;
 /// YES shows raw phonetic Latin in every host until commit.
-pub const KEY_LATIN_PREEDIT: &str = "LatinPreedit";
+pub const KEY_LATIN_PREEDIT: &str = sd::KEY_LATIN_PREEDIT;
 
 /// Mode-switch hotkey virtual key (REG_SZ hex, e.g. "0x7B"), registered by
 /// the config exe as a system-wide `RegisterHotKey` (§system-hotkey).
 /// Falls back to `DEFAULT_MODE_SWITCH_VK`/`DEFAULT_MODE_SWITCH_MODS`.
-pub const KEY_MODE_SWITCH_VK: &str = "ModeSwitchVk";
+pub const KEY_MODE_SWITCH_VK: &str = sd::KEY_MODE_SWITCH_VK;
 /// Mode-switch hotkey modifier bitmask (REG_SZ decimal, TF_MOD_*). "0" = none.
-pub const KEY_MODE_SWITCH_MODS: &str = "ModeSwitchMods";
+pub const KEY_MODE_SWITCH_MODS: &str = sd::KEY_MODE_SWITCH_MODS;
 /// Default mode-switch hotkey virtual key (F12 = VK_F12).
-pub const DEFAULT_MODE_SWITCH_VK: &str = "0x7B";
+pub const DEFAULT_MODE_SWITCH_VK: &str = sd::DEFAULT_MODE_SWITCH_VK;
 /// Default mode-switch hotkey modifier bitmask (TF_MOD_*/MOD_* share bit
 /// values; 2 = Ctrl). Default Ctrl+F12 — bare F12 is externally owned on
 /// real machines, and Alt-family VKs never arrive as a usable trigger.
-pub const DEFAULT_MODE_SWITCH_MODS: &str = "2";
+pub const DEFAULT_MODE_SWITCH_MODS: &str = sd::DEFAULT_MODE_SWITCH_MODS;
 
 /// Settings-window UI language (REG_SZ "en"/"bn"; `lang.rs`). English when
 /// absent — the default UI.
-pub const KEY_UI_LANG: &str = "UiLang";
+pub const KEY_UI_LANG: &str = sd::KEY_UI_LANG;
 
 /// "Show touch-keyboard state in the tray" (REG_SZ YES/NO; issue #188).
 /// Default NO; the host re-reads it every time the tray menu opens, so a
 /// flip applies live without a `SettingsVersion` bump.
-pub const KEY_TOUCH_KEYBOARD_AWARE: &str = "TouchKeyboardAware";
+pub const KEY_TOUCH_KEYBOARD_AWARE: &str = sd::KEY_TOUCH_KEYBOARD_AWARE;
 
 /// Update-checker state (issue #135), REG_DWORD under APP_KEY.
 /// `CheckUpdatesEnabled` defaults to 1 when absent; `LastUpdateCheck` is a
 /// Unix-seconds timestamp; `UpdateFailures` is the consecutive-failure count
 /// that drives the 1 h -> 6 h -> 24 h backoff. A `reset_all()` wipes these
 /// with the rest of the subtree, which restores the defaults honestly.
-pub const KEY_CHECK_UPDATES_ENABLED: &str = "CheckUpdatesEnabled";
+pub const KEY_CHECK_UPDATES_ENABLED: &str = sd::KEY_CHECK_UPDATES_ENABLED;
 pub const KEY_LAST_UPDATE_CHECK: &str = "LastUpdateCheck";
 pub const KEY_UPDATE_FAILURES: &str = "UpdateFailures";
 
@@ -101,7 +102,9 @@ pub const KEY_UPDATE_FAILURES: &str = "UpdateFailures";
 /// automatic checks; any other value, including absent, means enabled. The
 /// WinUI Core `UpdateState.EnabledFromValue` is the C# twin of this rule.
 pub fn update_check_enabled(dword: Option<u32>) -> bool {
-    dword.map(|v| v != 0).unwrap_or(true)
+    dword
+        .map(|v| v != 0)
+        .unwrap_or(sd::u32_default(sd::KEY_CHECK_UPDATES_ENABLED) != 0)
 }
 
 /// Are automatic update checks enabled? Absent = enabled (default 1).
@@ -179,7 +182,7 @@ pub fn load_ui_lang() -> crate::lang::Lang {
     key.as_ref()
         .and_then(|k| k.get_string(KEY_UI_LANG).ok())
         .map(|v| crate::lang::Lang::from_tag(&v))
-        .unwrap_or_default()
+        .unwrap_or_else(|| crate::lang::Lang::from_tag(sd::text_default(sd::KEY_UI_LANG)))
 }
 
 /// Persist the settings-window UI language. `Ok(())` on success.
@@ -208,51 +211,49 @@ fn yes_parse(get: &impl Fn(&str) -> Option<String>, name: &str, def: bool) -> bo
     }
 }
 
-fn mode(get: &impl Fn(&str) -> Option<String>, def: PhoneticMode) -> PhoneticMode {
-    match get("PhoneticMode") {
-        None => def,
-        Some(v) => v.parse().unwrap_or(def), // malformed -> Avro resets to default
+fn mode(get: &impl Fn(&str) -> Option<String>, key: &str) -> PhoneticMode {
+    match get(key) {
+        None => sd::phonetic_mode_default(key),
+        Some(v) => v.parse().unwrap_or_else(|_| sd::phonetic_mode_default(key)), // malformed -> Avro resets to default
     }
 }
 
 /// Pure mapping from a `(name -> REG_SZ string)` getter to `EngineOptions`,
-/// with Avro's `uRegistrySettings.pas` defaults baked in — same names,
-/// encoding, and defaults as `crates/tsf/src/settings.rs`. Malformed values
-/// fall back to the default (Avro resets invalid YES/NO).
+/// with the product defaults coming from the shared
+/// [`avro_keyboard_parser::settings_defaults::SETTINGS_DEFAULTS`] table (the
+/// single source every runtime folds) and the registry dialect (YES/NO,
+/// malformed -> default) applied here.
+/// Same names, encoding and defaults as `crates/tsf/src/settings.rs`.
 fn options_from_getter(get: &impl Fn(&str) -> Option<String>) -> EngineOptions {
+    let yes = |key: &str| yes_parse(get, key, sd::bool_default(key));
     EngineOptions {
-        enable_jo_nukta: yes_parse(get, "EnableJoNukta", false), // reg 'NO'
-        pipe_to_dot: yes_parse(get, "PipeToDot", true),          // reg 'YES'
-        autocorrect: yes_parse(get, "PhoneticAutoCorrect", true), // reg 'Yes'
-        phonetic_mode: mode(get, PhoneticMode::Dict), // OUR default 'DICT' (deliberate divergence; classic registry default is 'CHAR')
-        old_style_reph: yes_parse(get, "OldStyleReph", true), // reg 'Yes'
-        vowel_formating: yes_parse(get, "VowelFormating", true), // reg 'Yes'
-        automatically_fix_chandra: yes_parse(get, "AutomaticallyFixChandra", true), // reg 'Yes'
-        numpad_bangla: yes_parse(get, "NumPadBangla", true), // reg 'Yes'
-        full_old_style_typing: yes_parse(get, "FullOldStyleTyping", false), // reg 'No'
-        show_prev_window: yes_parse(get, "ShowPrevWindow", true), // reg 'Yes'
-        tab_browsing: yes_parse(get, "TabBrowsing", true), // reg 'YES'
-        follow_caret: yes_parse(get, "FollowCaretByDefault", true), // reg 'Yes'
-        save_candidate: yes_parse(get, "SaveCandidate", true), // reg 'YES'
-        smart_rank: yes_parse(get, "SmartRank", false), // OUR option (next-word re-ranking, P0 plan); OFF by default (issue #6) — the LM pack still bundles, the user opts in
+        enable_jo_nukta: yes(sd::KEY_ENABLE_JO_NUKTA),
+        pipe_to_dot: yes(sd::KEY_PIPE_TO_DOT),
+        autocorrect: yes(sd::KEY_PHONETIC_AUTOCORRECT),
+        phonetic_mode: mode(get, sd::KEY_PHONETIC_MODE),
+        old_style_reph: yes(sd::KEY_OLD_STYLE_REPH),
+        vowel_formating: yes(sd::KEY_VOWEL_FORMATING),
+        automatically_fix_chandra: yes(sd::KEY_AUTOMATICALLY_FIX_CHANDRA),
+        numpad_bangla: yes(sd::KEY_NUMPAD_BANGLA),
+        full_old_style_typing: yes(sd::KEY_FULL_OLD_STYLE_TYPING),
+        show_prev_window: yes(sd::KEY_SHOW_PREV_WINDOW),
+        tab_browsing: yes(sd::KEY_TAB_BROWSING),
+        follow_caret: yes(sd::KEY_FOLLOW_CARET),
+        save_candidate: yes(sd::KEY_SAVE_CANDIDATE),
+        smart_rank: yes(sd::KEY_SMART_RANK),
         // OUR extension; one GUI switch drives SaveCandidate + this key, so
         // an ABSENT value inherits SaveCandidate (twin of the DLL reader).
-        restore_saved_candidate: match get("RestoreSavedCandidate")
+        restore_saved_candidate: match get(sd::KEY_RESTORE_SAVED_CANDIDATE)
             .map(|v| v.trim().to_ascii_uppercase())
             .as_deref()
         {
             Some("YES" | "TRUE" | "1") => true,
             Some("NO" | "FALSE" | "0") => false,
-            _ => yes_parse(get, "SaveCandidate", true), // absent/malformed → merged default
+            _ => yes(sd::KEY_SAVE_CANDIDATE), // absent/malformed → merged default
         },
-        // Next-word prediction (OUR extension, P0 plan); OFF by default
-        // (issue #6) — opt in via the registry/GUI.
-        predict: yes_parse(get, "Predict", false),
-        // Fuzzy-on-miss — PARKED (G2 43.5% < 50% bar); default NO.
-        fuzzy_match: yes_parse(get, "FuzzyMatch", false),
-        // Word completion; OFF by default (issue #6) — opt in via the
-        // registry/GUI.
-        word_completion: yes_parse(get, "WordCompletion", false),
+        predict: yes(sd::KEY_PREDICT),
+        fuzzy_match: yes(sd::KEY_FUZZY_MATCH),
+        word_completion: yes(sd::KEY_WORD_COMPLETION),
         lm_bigram_weight: 1.0, // SmartRank β — not registry-exposed (see tsf settings.rs)
     }
 }
@@ -385,78 +386,84 @@ pub fn save(options: &EngineOptions) -> Result<(), StorageError> {
     let key = CURRENT_USER.create(APP_KEY)?;
     let mut first = None;
     record_write(
-        key.set_string("EnableJoNukta", yes(options.enable_jo_nukta)),
+        key.set_string(sd::KEY_ENABLE_JO_NUKTA, yes(options.enable_jo_nukta)),
         &mut first,
     );
     record_write(
-        key.set_string("PipeToDot", yes(options.pipe_to_dot)),
+        key.set_string(sd::KEY_PIPE_TO_DOT, yes(options.pipe_to_dot)),
         &mut first,
     );
     record_write(
-        key.set_string("PhoneticAutoCorrect", yes(options.autocorrect)),
+        key.set_string(sd::KEY_PHONETIC_AUTOCORRECT, yes(options.autocorrect)),
         &mut first,
     );
     record_write(
-        key.set_string("OldStyleReph", yes(options.old_style_reph)),
+        key.set_string(sd::KEY_OLD_STYLE_REPH, yes(options.old_style_reph)),
         &mut first,
     );
     record_write(
-        key.set_string("VowelFormating", yes(options.vowel_formating)),
+        key.set_string(sd::KEY_VOWEL_FORMATING, yes(options.vowel_formating)),
         &mut first,
     );
     record_write(
         key.set_string(
-            "AutomaticallyFixChandra",
+            sd::KEY_AUTOMATICALLY_FIX_CHANDRA,
             yes(options.automatically_fix_chandra),
         ),
         &mut first,
     );
     record_write(
-        key.set_string("NumPadBangla", yes(options.numpad_bangla)),
+        key.set_string(sd::KEY_NUMPAD_BANGLA, yes(options.numpad_bangla)),
         &mut first,
     );
     record_write(
-        key.set_string("FullOldStyleTyping", yes(options.full_old_style_typing)),
+        key.set_string(
+            sd::KEY_FULL_OLD_STYLE_TYPING,
+            yes(options.full_old_style_typing),
+        ),
         &mut first,
     );
     record_write(
-        key.set_string("ShowPrevWindow", yes(options.show_prev_window)),
+        key.set_string(sd::KEY_SHOW_PREV_WINDOW, yes(options.show_prev_window)),
         &mut first,
     );
     record_write(
-        key.set_string("TabBrowsing", yes(options.tab_browsing)),
+        key.set_string(sd::KEY_TAB_BROWSING, yes(options.tab_browsing)),
         &mut first,
     );
     record_write(
-        key.set_string("FollowCaretByDefault", yes(options.follow_caret)),
+        key.set_string(sd::KEY_FOLLOW_CARET, yes(options.follow_caret)),
         &mut first,
     );
     record_write(
-        key.set_string("SaveCandidate", yes(options.save_candidate)),
+        key.set_string(sd::KEY_SAVE_CANDIDATE, yes(options.save_candidate)),
         &mut first,
     );
     record_write(
-        key.set_string("SmartRank", yes(options.smart_rank)),
+        key.set_string(sd::KEY_SMART_RANK, yes(options.smart_rank)),
         &mut first,
     );
     // One GUI switch (save_candidate) writes BOTH keys in sync for the DLL
     // readers; the two registry names stay for classic compatibility.
     record_write(
-        key.set_string("RestoreSavedCandidate", yes(options.save_candidate)),
-        &mut first,
-    );
-    record_write(key.set_string("Predict", yes(options.predict)), &mut first);
-    record_write(
-        key.set_string("FuzzyMatch", yes(options.fuzzy_match)),
+        key.set_string(sd::KEY_RESTORE_SAVED_CANDIDATE, yes(options.save_candidate)),
         &mut first,
     );
     record_write(
-        key.set_string("WordCompletion", yes(options.word_completion)),
+        key.set_string(sd::KEY_PREDICT, yes(options.predict)),
+        &mut first,
+    );
+    record_write(
+        key.set_string(sd::KEY_FUZZY_MATCH, yes(options.fuzzy_match)),
+        &mut first,
+    );
+    record_write(
+        key.set_string(sd::KEY_WORD_COMPLETION, yes(options.word_completion)),
         &mut first,
     );
     record_write(
         key.set_string(
-            "PhoneticMode",
+            sd::KEY_PHONETIC_MODE,
             match options.phonetic_mode {
                 PhoneticMode::Dict => "DICT",
                 PhoneticMode::Char => "CHAR",
@@ -473,7 +480,7 @@ pub fn save(options: &EngineOptions) -> Result<(), StorageError> {
 
 /// The user-chosen locale tag for the Bangla profile: `bn-BD` (default) or
 /// `bn-IN`. Stored as REG_SZ `LocaleTag`; anything else falls back to bn-BD.
-pub const KEY_LOCALE_TAG: &str = "LocaleTag";
+pub const KEY_LOCALE_TAG: &str = sd::KEY_LOCALE_TAG;
 
 pub fn load_locale_tag() -> String {
     let key = CURRENT_USER.open(APP_KEY).ok();
@@ -481,10 +488,11 @@ pub fn load_locale_tag() -> String {
         .as_ref()
         .and_then(|k| k.get_string(KEY_LOCALE_TAG).ok())
         .unwrap_or_default();
+    let default = sd::text_default(sd::KEY_LOCALE_TAG);
     if tag.trim().eq_ignore_ascii_case("bn-IN") {
         "bn-IN".to_string()
     } else {
-        "bn-BD".to_string()
+        default.to_string()
     }
 }
 
@@ -509,7 +517,7 @@ pub fn load_latin_preedit() -> bool {
     yes_parse(
         &|name| key.as_ref().and_then(|k| k.get_string(name).ok()),
         KEY_LATIN_PREEDIT,
-        false,
+        sd::bool_default(sd::KEY_LATIN_PREEDIT),
     )
 }
 
@@ -559,10 +567,10 @@ pub fn load_mode_switch_key() -> (String, String) {
 fn load_mode_switch_key_from_getter(get: &impl Fn(&str) -> Option<String>) -> (String, String) {
     let vk = get(KEY_MODE_SWITCH_VK)
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_MODE_SWITCH_VK.to_string());
+        .unwrap_or_else(|| sd::text_default(sd::KEY_MODE_SWITCH_VK).to_string());
     let mods = get(KEY_MODE_SWITCH_MODS)
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_MODE_SWITCH_MODS.to_string());
+        .unwrap_or_else(|| sd::text_default(sd::KEY_MODE_SWITCH_MODS).to_string());
     (vk, mods)
 }
 
@@ -905,72 +913,22 @@ mod tests {
             ("SmartRank", "NO"), // saved NO must survive (explicit NO ≠ absent key: absent now defaults NO)
         ];
         let got = options_from_getter(&getter_of(&encoded));
-        // Compare field-by-field (EngineOptions is not PartialEq).
-        assert_eq!(got.enable_jo_nukta, want.enable_jo_nukta);
-        assert_eq!(got.pipe_to_dot, want.pipe_to_dot);
-        assert_eq!(got.autocorrect, want.autocorrect);
-        assert_eq!(got.phonetic_mode, want.phonetic_mode);
-        assert_eq!(got.old_style_reph, want.old_style_reph);
-        assert_eq!(got.vowel_formating, want.vowel_formating);
-        assert_eq!(
-            got.automatically_fix_chandra,
-            want.automatically_fix_chandra
-        );
-        assert_eq!(got.numpad_bangla, want.numpad_bangla);
-        assert_eq!(got.full_old_style_typing, want.full_old_style_typing);
-        assert_eq!(got.show_prev_window, want.show_prev_window);
-        assert_eq!(got.tab_browsing, want.tab_browsing);
-        assert_eq!(got.follow_caret, want.follow_caret);
-        assert_eq!(got.save_candidate, want.save_candidate);
-        assert_eq!(got.smart_rank, want.smart_rank);
-        // RestoreSavedCandidate is absent in the encoded list and must
-        // inherit SaveCandidate 'YES' (twin of the DLL).
-        assert_eq!(got.restore_saved_candidate, want.restore_saved_candidate);
-        // WordCompletion is absent in the encoded list and must fall back to
-        // the OFF default rather than the old `true` fixture value.
-        assert_eq!(got.word_completion, want.word_completion);
+        // Whole-struct compare (EngineOptions is PartialEq), so a new field
+        // cannot go silently untested. RestoreSavedCandidate is absent from
+        // the encoded list and must inherit SaveCandidate 'YES' (twin of the
+        // DLL); WordCompletion is absent too and must fall back to OFF.
+        assert_eq!(got, want);
     }
 
     #[test]
-    fn reset_defaults_match_absent_keys_and_the_csharp_twin() {
+    fn reset_defaults_match_absent_keys() {
         // reset_all must rewrite PRODUCT defaults: the same state a fresh
-        // install has (all keys absent → loader defaults) and the same bytes
-        // the C# settings app writes (Persist.ResetAll → Save(new
-        // EngineOptions())). Absent-keys read vs product_defaults(),
-        // field by field.
+        // install has (all keys absent -> loader defaults). Whole-struct
+        // compare (EngineOptions is PartialEq), so a new field cannot go
+        // silently untested. The C# `new EngineOptions()` twin is parked for
+        // real by the parser crate's table test, which reads the C# source.
         let absent = options_from_getter(&getter_of(&[]));
-        let pd = EngineOptions::product_defaults();
-        assert_eq!(pd.enable_jo_nukta, absent.enable_jo_nukta);
-        assert_eq!(pd.pipe_to_dot, absent.pipe_to_dot);
-        assert_eq!(pd.autocorrect, absent.autocorrect);
-        assert_eq!(pd.phonetic_mode, absent.phonetic_mode);
-        assert_eq!(pd.old_style_reph, absent.old_style_reph);
-        assert_eq!(pd.vowel_formating, absent.vowel_formating);
-        assert_eq!(
-            pd.automatically_fix_chandra,
-            absent.automatically_fix_chandra
-        );
-        assert_eq!(pd.numpad_bangla, absent.numpad_bangla);
-        assert_eq!(pd.full_old_style_typing, absent.full_old_style_typing);
-        assert_eq!(pd.show_prev_window, absent.show_prev_window);
-        assert_eq!(pd.tab_browsing, absent.tab_browsing);
-        assert_eq!(pd.follow_caret, absent.follow_caret);
-        assert_eq!(pd.save_candidate, absent.save_candidate);
-        assert_eq!(pd.smart_rank, absent.smart_rank);
-        assert_eq!(pd.restore_saved_candidate, absent.restore_saved_candidate);
-        assert_eq!(pd.predict, absent.predict);
-        assert_eq!(pd.fuzzy_match, absent.fuzzy_match);
-        assert_eq!(pd.word_completion, absent.word_completion);
-        // Hand-mirrored from Core/EngineOptions.cs (the live C# reset path) —
-        // a difference here is the M3 drift class (reset ≠ fresh install).
-        assert!(matches!(pd.phonetic_mode, PhoneticMode::Dict));
-        assert!(pd.numpad_bangla); // C# NumpadBangla = true; classic reg 'Yes'
-        assert!(pd.old_style_reph); // C# OldStyleReph = true; reg 'Yes'
-        assert!(pd.save_candidate); // merged toggle writes YES on both sides
-                                    // Smart trio OFF by default (issue #6); the parked
-                                    // fuzzy-on-miss stays NO too.
-        assert!(!pd.predict && !pd.word_completion && !pd.smart_rank);
-        assert!(!pd.fuzzy_match);
+        assert_eq!(EngineOptions::product_defaults(), absent);
     }
 
     #[test]
