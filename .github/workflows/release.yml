@@ -142,6 +142,17 @@ jobs:
           $p = $v -split '\.'
           if ($p | Where-Object { $_ -match '^0\d' }) { throw "no leading zeros allowed (got $v)" }
           if ([int]$p[0] -gt 255 -or [int]$p[1] -gt 255 -or [int]$p[2] -gt 65535) { throw "version components exceed MSI limits 255.255.65535 (got $v)" }
+      # The tag names the release, but the binaries embed the workspace version
+      # from Cargo.toml (About box, FileVersion, QA bundle names). It silently
+      # drifted 5 releases behind (alpha.4 shipped as alpha.7/alpha.8), so fail
+      # the tag run when the two disagree instead of shipping a mislabelled build.
+      - name: Workspace version matches the tag
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $t = $env:GITHUB_REF_NAME -replace '^v', ''
+          $c = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          if ($c -ne $t) { throw "Cargo.toml workspace version '$c' != tag '$t' - bump Cargo.toml before tagging" }
       - run: cargo test --workspace
 
   msi:
