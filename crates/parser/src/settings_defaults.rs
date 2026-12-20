@@ -18,49 +18,7 @@
 
 use crate::engine::PhoneticMode;
 
-// ---- registry value names ------------------------------------------------
-//
-// One spelling per value for every reader and writer. `APP_KEY` (the hive
-// path) stays in each crate: it is not a setting.
-
-pub const KEY_ENABLE_JO_NUKTA: &str = "EnableJoNukta";
-pub const KEY_PIPE_TO_DOT: &str = "PipeToDot";
-pub const KEY_PHONETIC_AUTOCORRECT: &str = "PhoneticAutoCorrect";
-pub const KEY_PHONETIC_MODE: &str = "PhoneticMode";
-pub const KEY_OLD_STYLE_REPH: &str = "OldStyleReph";
-pub const KEY_VOWEL_FORMATING: &str = "VowelFormating";
-pub const KEY_AUTOMATICALLY_FIX_CHANDRA: &str = "AutomaticallyFixChandra";
-pub const KEY_NUMPAD_BANGLA: &str = "NumPadBangla";
-pub const KEY_FULL_OLD_STYLE_TYPING: &str = "FullOldStyleTyping";
-pub const KEY_SHOW_PREV_WINDOW: &str = "ShowPrevWindow";
-pub const KEY_TAB_BROWSING: &str = "TabBrowsing";
-pub const KEY_FOLLOW_CARET: &str = "FollowCaretByDefault";
-pub const KEY_SAVE_CANDIDATE: &str = "SaveCandidate";
-pub const KEY_SMART_RANK: &str = "SmartRank";
-pub const KEY_RESTORE_SAVED_CANDIDATE: &str = "RestoreSavedCandidate";
-pub const KEY_PREDICT: &str = "Predict";
-pub const KEY_FUZZY_MATCH: &str = "FuzzyMatch";
-pub const KEY_WORD_COMPLETION: &str = "WordCompletion";
-
-pub const KEY_LATIN_PREEDIT: &str = "LatinPreedit";
-pub const KEY_TOUCH_MODE_PILL: &str = "TouchModePill";
-pub const KEY_TOUCH_KEYBOARD_AWARE: &str = "TouchKeyboardAware";
-pub const KEY_MODE_SWITCH_VK: &str = "ModeSwitchVk";
-pub const KEY_MODE_SWITCH_MODS: &str = "ModeSwitchMods";
-pub const KEY_UI_LANG: &str = "UiLang";
-pub const KEY_LOCALE_TAG: &str = "LocaleTag";
-pub const KEY_CHECK_UPDATES_ENABLED: &str = "CheckUpdatesEnabled";
-pub const KEY_DEBUG_LOGGING: &str = "DebugLogging";
-
-/// Default mode-switch hotkey virtual key (F12 = VK_F12) as REG_SZ hex.
-pub const DEFAULT_MODE_SWITCH_VK: &str = "0x7B";
-/// Default mode-switch hotkey modifier bitmask (TF_MOD_*/MOD_* share bit
-/// values; 2 = Ctrl) as REG_SZ decimal.
-pub const DEFAULT_MODE_SWITCH_MODS: &str = "2";
-/// Default settings-window UI language tag.
-pub const DEFAULT_UI_LANG: &str = "en";
-/// Default Bangla locale tag (the other accepted value is `bn-IN`).
-pub const DEFAULT_LOCALE_TAG: &str = "bn-BD";
+include!("settings_defaults_table.rs");
 
 /// A default value tagged with the registry type it is stored as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,88 +92,6 @@ impl SettingDefault {
         }
     }
 }
-
-/// The single source of truth. The `EngineOptions` rows come first (they are
-/// mirrored by the C# app), then the other settings persist.rs and
-/// tsf/settings.rs read.
-pub const SETTINGS_DEFAULTS: &[SettingDefault] = &[
-    // EngineOptions (registry-exposed; lm_bigram_weight is not persisted).
-    SettingDefault::engine(
-        KEY_ENABLE_JO_NUKTA,
-        DefaultValue::Bool(false),
-        "EnableJoNukta",
-    ),
-    SettingDefault::engine(KEY_PIPE_TO_DOT, DefaultValue::Bool(true), "PipeToDot"),
-    SettingDefault::engine(
-        KEY_PHONETIC_AUTOCORRECT,
-        DefaultValue::Bool(true),
-        "Autocorrect",
-    ),
-    SettingDefault::engine(
-        KEY_PHONETIC_MODE,
-        DefaultValue::PhoneticMode(PhoneticMode::Dict),
-        "PhoneticMode",
-    ),
-    SettingDefault::engine(KEY_OLD_STYLE_REPH, DefaultValue::Bool(true), "OldStyleReph"),
-    SettingDefault::engine(
-        KEY_VOWEL_FORMATING,
-        DefaultValue::Bool(true),
-        "VowelFormating",
-    ),
-    SettingDefault::engine(
-        KEY_AUTOMATICALLY_FIX_CHANDRA,
-        DefaultValue::Bool(true),
-        "AutomaticallyFixChandra",
-    ),
-    SettingDefault::engine(KEY_NUMPAD_BANGLA, DefaultValue::Bool(true), "NumpadBangla"),
-    SettingDefault::engine(
-        KEY_FULL_OLD_STYLE_TYPING,
-        DefaultValue::Bool(false),
-        "FullOldStyleTyping",
-    ),
-    SettingDefault::engine(
-        KEY_SHOW_PREV_WINDOW,
-        DefaultValue::Bool(true),
-        "ShowPrevWindow",
-    ),
-    SettingDefault::engine(KEY_TAB_BROWSING, DefaultValue::Bool(true), "TabBrowsing"),
-    SettingDefault::engine(KEY_FOLLOW_CARET, DefaultValue::Bool(true), "FollowCaret"),
-    SettingDefault::engine(
-        KEY_SAVE_CANDIDATE,
-        DefaultValue::Bool(true),
-        "SaveCandidate",
-    ),
-    // SmartRank + the next-word/word-completion trio stay OFF (issue #6).
-    SettingDefault::engine(KEY_SMART_RANK, DefaultValue::Bool(false), "SmartRank"),
-    SettingDefault::engine(
-        KEY_RESTORE_SAVED_CANDIDATE,
-        DefaultValue::Bool(true),
-        "RestoreSavedCandidate",
-    ),
-    SettingDefault::engine(KEY_PREDICT, DefaultValue::Bool(false), "Predict"),
-    SettingDefault::engine(KEY_FUZZY_MATCH, DefaultValue::Bool(false), "FuzzyMatch"),
-    SettingDefault::engine(
-        KEY_WORD_COMPLETION,
-        DefaultValue::Bool(false),
-        "WordCompletion",
-    ),
-    // Other settings duplicated across persist.rs / tsf settings.rs / C#.
-    SettingDefault::other(KEY_LATIN_PREEDIT, DefaultValue::Bool(false)),
-    SettingDefault::other(KEY_TOUCH_MODE_PILL, DefaultValue::Bool(true)),
-    SettingDefault::other(KEY_TOUCH_KEYBOARD_AWARE, DefaultValue::Bool(false)),
-    SettingDefault::other(
-        KEY_MODE_SWITCH_VK,
-        DefaultValue::Text(DEFAULT_MODE_SWITCH_VK),
-    ),
-    SettingDefault::other(
-        KEY_MODE_SWITCH_MODS,
-        DefaultValue::Text(DEFAULT_MODE_SWITCH_MODS),
-    ),
-    SettingDefault::other(KEY_UI_LANG, DefaultValue::Text(DEFAULT_UI_LANG)),
-    SettingDefault::other(KEY_LOCALE_TAG, DefaultValue::Text(DEFAULT_LOCALE_TAG)),
-    SettingDefault::other(KEY_CHECK_UPDATES_ENABLED, DefaultValue::U32(1)),
-    SettingDefault::other(KEY_DEBUG_LOGGING, DefaultValue::Bool(false)),
-];
 
 /// The table row for `key`.
 pub fn row(key: &str) -> Option<&'static SettingDefault> {
@@ -371,7 +247,7 @@ mod tests {
         // KEY_<SNAKE> with the same value - a rename on either side breaks
         // the derivation and drops the match count, a changed literal breaks
         // the value assert. C#-only keys (no Rust constant) are allowed.
-        let rust_src = include_str!("settings_defaults.rs");
+        let rust_src = include_str!("settings_defaults_table.rs");
         let re_const = regex::Regex::new(r#"(?m)^pub const (KEY_\w+): &str = "([^"]+)";"#).unwrap();
         let rust: BTreeMap<String, String> = re_const
             .captures_iter(rust_src)
@@ -455,7 +331,7 @@ mod tests {
     /// a typo, never user input" comment mechanically enforced.
     #[test]
     fn every_key_constant_resolves_in_the_table() {
-        let src = include_str!("settings_defaults.rs");
+        let src = include_str!("settings_defaults_table.rs");
         let re = regex::Regex::new(r#"(?m)^pub const (KEY_\w+): &str = "([^"]+)";"#).unwrap();
         let keys: Vec<(String, String)> = re
             .captures_iter(src)
@@ -481,6 +357,68 @@ mod tests {
             let row = row(&value)
                 .unwrap_or_else(|| panic!("{name} = {value:?} has no SETTINGS_DEFAULTS row"));
             assert_eq!(row.key, value, "{name} resolves to another row");
+        }
+    }
+
+    #[test]
+    fn generated_table_matches_the_json() {
+        // The JSON is the source of truth; settings_defaults_table.rs is
+        // generated from it by tools/gen-settings-defaults.py. A hand edit of
+        // the generated file, or a JSON edit without regeneration, fails
+        // here row by row (the generator emits rows in JSON order).
+        let src = read_repo_file("crates/parser/data/settings-defaults.json");
+        let doc: serde_json::Value =
+            serde_json::from_str(&src).expect("settings-defaults.json is valid JSON");
+        let rows = doc["rows"].as_array().expect("rows array");
+        assert_eq!(rows.len(), SETTINGS_DEFAULTS.len(), "row count drifted");
+        for (json, rust) in rows.iter().zip(SETTINGS_DEFAULTS) {
+            let key = json["key"].as_str().unwrap();
+            assert_eq!(key, rust.key, "key order or value drifted");
+            match json["type"].as_str().unwrap() {
+                "bool" => assert_eq!(
+                    Some(json["value"].as_bool().unwrap()),
+                    rust.value.as_bool(),
+                    "{key}: bool default drifted"
+                ),
+                "u32" => assert_eq!(
+                    Some(json["value"].as_u64().unwrap() as u32),
+                    rust.value.as_u32(),
+                    "{key}: u32 default drifted"
+                ),
+                "text" => assert_eq!(
+                    Some(json["value"].as_str().unwrap()),
+                    rust.value.as_text(),
+                    "{key}: text default drifted"
+                ),
+                "phonetic_mode" => assert_eq!(
+                    json["value"]
+                        .as_str()
+                        .unwrap()
+                        .parse::<PhoneticMode>()
+                        .unwrap(),
+                    phonetic_mode_default(key),
+                    "{key}: PhoneticMode default drifted"
+                ),
+                other => panic!("{key}: unknown type {other}"),
+            }
+            assert_eq!(
+                json["cs_property"].as_str(),
+                rust.cs_property,
+                "{key}: cs_property drifted"
+            );
+            if let Some(name) = json["text_const"].as_str() {
+                // The parsed value alone cannot tell a named constant from an
+                // inline literal - check the generated source uses the name.
+                let const_name = json["rust_const"].as_str().unwrap();
+                let table_src: String = include_str!("settings_defaults_table.rs")
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect();
+                assert!(
+                    table_src.contains(&format!("({const_name},DefaultValue::Text({name})")),
+                    "{key}: the row does not use the {name} constant"
+                );
+            }
         }
     }
 }
