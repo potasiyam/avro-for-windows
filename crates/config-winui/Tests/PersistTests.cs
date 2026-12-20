@@ -241,6 +241,21 @@ public class PersistRoundTripTests
         Assert.Equal(unchecked(v1 + 1), v2);
     }
 
+    /// #96 regression: the host re-registers the hotkey only on a
+    /// SettingsVersion bump, so saving the combo must announce the change.
+    /// Re-saves the CURRENT pair (values unchanged) and restores the counter.
+    [Fact]
+    public void Mode_switch_key_save_bumps_settings_version()
+    {
+        var (vk, mods) = Persist.LoadModeSwitchKey();
+        uint before = Reload.SettingsVersion();
+        Assert.True(Persist.SaveModeSwitchKey(vk, mods));
+        Assert.Equal(unchecked(before + 1), Reload.SettingsVersion());
+        using var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(Persist.AppKey);
+        key?.SetValue(Reload.SettingsVersionValue, unchecked((int)before),
+                     Microsoft.Win32.RegistryValueKind.DWord);
+    }
+
     [Fact]
     public void Locale_tag_reads_canonically()
     {

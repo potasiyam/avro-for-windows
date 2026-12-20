@@ -304,8 +304,8 @@ public static class Persist
             _ => false,
         };
 
-    /// NO version bump, NO host signal — the host re-reads on every menu
-    /// open (SaveModeSwitchKey precedent).
+    /// No version bump, no host signal: the host re-reads this value on
+    /// every tray menu open, so nothing else needs to be told.
     public static bool SaveTouchKeyboardAware(bool on) => WriteString(KeyTouchKeyboardAware, Yes(on));
 
     /// (vk_hex, mods_decimal); falls back to Ctrl+F12 when absent/empty.
@@ -323,10 +323,17 @@ public static class Persist
             string.IsNullOrEmpty(m) ? DefaultModeSwitchMods : m!);
     }
 
-    /// Persist the hotkey. NO version bump, NO host signal — mirrors
-    /// persist.rs::save_mode_switch_key exactly (the host re-reads on its own).
-    public static bool SaveModeSwitchKey(string vk, string mods) =>
-        WriteString(KeyModeSwitchVk, vk) && WriteString(KeyModeSwitchMods, mods);
+    /// Persist the hotkey. A successful save bumps SettingsVersion and wakes
+    /// the host (mirrors persist.rs::save_mode_switch_key): the host registers
+    /// the global hotkey once at startup and re-reads this pair only on that
+    /// signal, so without the bump the OLD combo keeps toggling.
+    public static bool SaveModeSwitchKey(string vk, string mods)
+    {
+        if (!WriteString(KeyModeSwitchVk, vk) || !WriteString(KeyModeSwitchMods, mods))
+            return false;
+        Reload.BumpSettingsVersion();
+        return true;
+    }
 
     // ---- reset --------------------------------------------------------------
 

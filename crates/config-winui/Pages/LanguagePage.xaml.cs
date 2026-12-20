@@ -176,6 +176,8 @@ public sealed partial class LanguagePage : SettingsPage
             App.Main?.Toast.ShowError(Strings.S("msg_hotkey_needs_modifier"));
             return;
         }
+        // The saver bumps SettingsVersion itself: the host re-registers the
+        // global hotkey on that signal (issue #96).
         if (Persist.SaveModeSwitchKey($"0x{vk.Value:X}", mods.ToString()))
         {
             RefreshHotkeyChips();
@@ -255,8 +257,8 @@ public sealed partial class LanguagePage : SettingsPage
     void TkbAwareToggle_Toggled(object sender, RoutedEventArgs e)
     {
         if (IsLoading) return;
-        // The host re-reads the value every time the tray menu opens — no
-        // SettingsVersion bump (SaveModeSwitchKey precedent).
+        // The host re-reads the value every time the tray menu opens, so no
+        // SettingsVersion bump is needed here.
         if (Persist.SaveTouchKeyboardAware(TkbAwareToggle.IsOn))
             App.Main?.Toast.ShowOk(Strings.S("saved_generic"));
         else

@@ -575,11 +575,17 @@ fn load_mode_switch_key_from_getter(get: &impl Fn(&str) -> Option<String>) -> (S
 }
 
 /// Persist the mode-switch hotkey `(vk, mods)` as REG_SZ. `Ok(())` on success.
+///
+/// A successful save bumps `SettingsVersion` and wakes the host: the host
+/// registers the global hotkey once at startup and re-reads this pair only
+/// on that signal (`host::load_combo`), so without the bump the OLD combo
+/// would keep toggling. The C# twin is `Core/Persist.cs::SaveModeSwitchKey`.
 pub fn save_mode_switch_key(vk: &str, mods: &str) -> Result<(), StorageError> {
     let key = CURRENT_USER.create(APP_KEY)?;
     // Preserve the old `&&` short-circuit: a failed VK write skips the mods.
     key.set_string(KEY_MODE_SWITCH_VK, vk)?;
     key.set_string(KEY_MODE_SWITCH_MODS, mods)?;
+    crate::reload::bump_settings_version();
     Ok(())
 }
 
