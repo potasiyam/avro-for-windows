@@ -95,16 +95,33 @@ public sealed partial class MainWindow : Window
 
         // Minimal mode: the built-in pane-toggle button overlays the content's
         // top-left — inset the frame below it. The two-line footer fits only
-        // the expanded pane.
-        Nav.DisplayModeChanged += (_, args) =>
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                bool minimal = args.DisplayMode == NavigationViewDisplayMode.Minimal;
-                ContentFrame.Margin = minimal ? new Thickness(0, 44, 0, 0) : new Thickness(0);
-                PaneFooterHost.Visibility = args.DisplayMode == NavigationViewDisplayMode.Expanded
-                    ? Visibility.Visible
-                    : Visibility.Collapsed;
-            });
+        // the expanded pane, and only while it is OPEN: at wide widths the
+        // hamburger collapses to the icon rail with DisplayMode still
+        // Expanded and just IsPaneOpen flipping, so DisplayModeChanged alone
+        // misses it (issue #97). All decisions live in NavPaneLayout.
+        Nav.DisplayModeChanged += (_, _) => DispatcherQueue.TryEnqueue(ApplyPaneLayout);
+        Nav.PaneOpening += (_, _) => DispatcherQueue.TryEnqueue(ApplyPaneLayout);
+        Nav.PaneOpened += (_, _) => DispatcherQueue.TryEnqueue(ApplyPaneLayout);
+        Nav.PaneClosing += (_, _) => DispatcherQueue.TryEnqueue(ApplyPaneLayout);
+        Nav.PaneClosed += (_, _) => DispatcherQueue.TryEnqueue(ApplyPaneLayout);
+        ApplyPaneLayout();
+    }
+
+    void ApplyPaneLayout()
+    {
+        var mode = Nav.DisplayMode switch
+        {
+            NavigationViewDisplayMode.Minimal => NavPaneMode.Minimal,
+            NavigationViewDisplayMode.Compact => NavPaneMode.Compact,
+            _ => NavPaneMode.Expanded,
+        };
+        var layout = NavPaneLayout.For(mode, Nav.IsPaneOpen);
+        ContentFrame.Margin = layout.ContentTopInset > 0
+            ? new Thickness(0, layout.ContentTopInset, 0, 0)
+            : new Thickness(0);
+        PaneFooterHost.Visibility = layout.FooterVisible
+            ? Visibility.Visible
+            : Visibility.Collapsed;
     }
 
     /// Re-apply every shell-level string (live en↔bn swap on the nav,
