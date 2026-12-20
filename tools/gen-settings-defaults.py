@@ -18,6 +18,14 @@ ROOT = Path(__file__).resolve().parent.parent
 GEN = ROOT / "crates/parser/src/settings_defaults_table.rs"
 DATA = ROOT / "crates/parser/data/settings-defaults.json"
 
+# JSON registry value -> Rust variant. Must cover exactly the variants of the
+# parser's PhoneticMode enum (crates/parser/src/engine.rs): Dict, Char, OnlyChar.
+PHONETIC_MODES = {
+    "DICT": "Dict",
+    "CHAR": "Char",
+    "ONLYCHAR": "OnlyChar",
+}
+
 
 def gen(data: dict) -> str:
     out = [
@@ -56,7 +64,13 @@ def gen(data: dict) -> str:
         elif t == "u32":
             val = f'DefaultValue::U32({r["value"]})'
         elif t == "phonetic_mode":
-            mode = r["value"].capitalize() if r["value"] != "ONLYCHAR" else "OnlyChar"
+            try:
+                mode = PHONETIC_MODES[r["value"]]
+            except KeyError:
+                raise ValueError(
+                    f'{r["key"]}: unknown PhoneticMode value {r["value"]!r}; '
+                    f"expected one of {sorted(PHONETIC_MODES)}"
+                ) from None
             val = f"DefaultValue::PhoneticMode(PhoneticMode::{mode})"
         else:
             inner = r["text_const"] or f'"{r["value"]}"'

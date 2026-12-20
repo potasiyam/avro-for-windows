@@ -380,11 +380,15 @@ mod tests {
                     rust.value.as_bool(),
                     "{key}: bool default drifted"
                 ),
-                "u32" => assert_eq!(
-                    Some(json["value"].as_u64().unwrap() as u32),
-                    rust.value.as_u32(),
-                    "{key}: u32 default drifted"
-                ),
+                "u32" => {
+                    let v = json["value"].as_u64().unwrap();
+                    assert!(v <= u32::MAX as u64, "{key}: u32 default out of range");
+                    assert_eq!(
+                        Some(v as u32),
+                        rust.value.as_u32(),
+                        "{key}: u32 default drifted"
+                    );
+                }
                 "text" => assert_eq!(
                     Some(json["value"].as_str().unwrap()),
                     rust.value.as_text(),
