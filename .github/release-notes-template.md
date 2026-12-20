@@ -10,8 +10,7 @@ Avro/keyboard-translator app first.
 **Contents:** TSF text service (AvroKeyboard.dll), always-on tray host,
 Bangla word database + autocorrect dictionary, the LM pack (word completion,
 next-word prediction and SmartRank are OFF by default; enable them in
-Settings), and Kalpurush (OFL)
-+ Siyam Rupali (GPL-3.0) fonts.
+Settings), and Kalpurush (OFL) + Siyam Rupali (GPL-3.0) fonts.
 
 **Known limitations in this build:**
 - The binaries are NOT yet code-signed - SmartScreen shows "Windows protected
