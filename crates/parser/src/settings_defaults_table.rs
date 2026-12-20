@@ -48,6 +48,7 @@ pub const DEFAULT_UI_LANG: &str = "en";
 pub const DEFAULT_LOCALE_TAG: &str = "bn-BD";
 
 pub const SETTINGS_DEFAULTS: &[SettingDefault] = &[
+    // EngineOptions (registry-exposed; lm_bigram_weight is not persisted).
     SettingDefault::engine(
         KEY_ENABLE_JO_NUKTA,
         DefaultValue::Bool(false),
@@ -93,6 +94,7 @@ pub const SETTINGS_DEFAULTS: &[SettingDefault] = &[
         DefaultValue::Bool(true),
         "SaveCandidate",
     ),
+    // SmartRank + the next-word/word-completion trio stay OFF (issue #6).
     SettingDefault::engine(KEY_SMART_RANK, DefaultValue::Bool(false), "SmartRank"),
     SettingDefault::engine(
         KEY_RESTORE_SAVED_CANDIDATE,
@@ -106,6 +108,7 @@ pub const SETTINGS_DEFAULTS: &[SettingDefault] = &[
         DefaultValue::Bool(false),
         "WordCompletion",
     ),
+    // Other settings duplicated across persist.rs / tsf settings.rs / C#.
     SettingDefault::other(KEY_LATIN_PREEDIT, DefaultValue::Bool(false)),
     SettingDefault::other(KEY_TOUCH_MODE_PILL, DefaultValue::Bool(true)),
     SettingDefault::other(KEY_TOUCH_KEYBOARD_AWARE, DefaultValue::Bool(false)),

@@ -6,68 +6,17 @@ Generated:      crates/parser/src/settings_defaults_table.rs
 
 Usage:
   python tools/gen-settings-defaults.py            # JSON -> generated Rust
-  python tools/gen-settings-defaults.py --extract  # one-time: current Rust -> JSON
 
---extract parses the hand-written table (consts + SETTINGS_DEFAULTS) and
-writes the JSON. The normal mode regenerates the Rust file from the JSON;
-the parser-side test `generated_table_matches_the_json` then keeps the two
-honest even if someone edits the generated file by hand.
+The generator regenerates the Rust file from the JSON; the parser-side test
+`generated_table_matches_the_json` then keeps the two honest even if someone
+edits the generated file by hand.
 """
 import json
-import re
-import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SRC = ROOT / "crates/parser/src/settings_defaults.rs"
 GEN = ROOT / "crates/parser/src/settings_defaults_table.rs"
 DATA = ROOT / "crates/parser/data/settings-defaults.json"
-
-
-def extract() -> dict:
-    src = SRC.read_text(encoding="utf-8")
-    consts = dict(re.findall(r'pub const (KEY_\w+|DEFAULT_\w+): &str = "([^"]+)";', src))
-    docs = {}
-    for m in re.finditer(r'((?:///[^\n]*\n)+)pub const (KEY_\w+|DEFAULT_\w+):', src):
-        docs[m.group(2)] = [l[3:].strip() for l in m.group(1).strip().splitlines()]
-
-    block = src[src.index("pub const SETTINGS_DEFAULTS"):]
-    block = block[: block.index("];")]
-    rows = []
-    for chunk in re.split(r"SettingDefault::(?=\w+\()", block)[1:]:
-        flat = " ".join(chunk.split())
-        m = re.match(
-            r'(engine|other)\(\s*(\w+), DefaultValue::(\w+)\(([^)]*(?:\)[^)]*)?)\),?(?: "(\w+)")?,?\s*\)',
-            flat,
-        )
-        assert m, f"unparsed row: {flat[:120]}"
-        ctor, key_const, kind, raw, cs = m.groups()
-        if kind == "Bool":
-            vtype, value = "bool", raw == "true"
-        elif kind == "U32":
-            vtype, value = "u32", int(raw)
-        elif kind == "PhoneticMode":
-            vtype, value = "phonetic_mode", raw.split("::")[-1].upper()
-        elif kind == "Text":
-            vtype = "text"
-            value = consts[raw] if raw in consts else raw.strip('"')
-            raw = raw if raw in consts else None
-        else:
-            raise AssertionError(kind)
-        assert key_const in consts, key_const
-        rows.append(
-            {
-                "rust_const": key_const,
-                "key": consts[key_const],
-                "doc": docs.get(key_const, []),
-                "type": vtype,
-                "value": value,
-                "text_const": raw if kind == "Text" and raw in consts else None,
-                "text_const_doc": docs.get(raw, []) if kind == "Text" and raw in consts else [],
-                "cs_property": cs if ctor == "engine" else None,
-            }
-        )
-    return {"rows": rows}
 
 
 def gen(data: dict) -> str:
@@ -99,6 +48,8 @@ def gen(data: dict) -> str:
     out.append("")
     out.append("pub const SETTINGS_DEFAULTS: &[SettingDefault] = &[")
     for r in data["rows"]:
+        for d in r.get("row_doc", []):
+            out.append(f"    // {d}")
         t = r["type"]
         if t == "bool":
             val = f'DefaultValue::Bool({str(r["value"]).lower()})'
@@ -121,11 +72,6 @@ def gen(data: dict) -> str:
 
 
 def main() -> None:
-    if "--extract" in sys.argv:
-        DATA.parent.mkdir(parents=True, exist_ok=True)
-        DATA.write_text(json.dumps(extract(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        print(f"extracted -> {DATA}")
-        return
     GEN.write_text(gen(json.loads(DATA.read_text(encoding="utf-8"))), encoding="utf-8")
     # cargo fmt does not format include!() targets, so format the output here.
     try:

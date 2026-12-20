@@ -406,6 +406,19 @@ mod tests {
                 rust.cs_property,
                 "{key}: cs_property drifted"
             );
+            if let Some(name) = json["text_const"].as_str() {
+                // The parsed value alone cannot tell a named constant from an
+                // inline literal - check the generated source uses the name.
+                let const_name = json["rust_const"].as_str().unwrap();
+                let table_src: String = include_str!("settings_defaults_table.rs")
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect();
+                assert!(
+                    table_src.contains(&format!("({const_name},DefaultValue::Text({name})")),
+                    "{key}: the row does not use the {name} constant"
+                );
+            }
         }
     }
 }
