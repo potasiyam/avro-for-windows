@@ -191,11 +191,32 @@ public class PersistDialectTests
     }
 }
 
+/// The live HKCU `SettingsVersion` counter is shared state: xunit runs test
+/// classes in parallel, so any class whose tests read or mutate it must join
+/// this collection (the Rust twin serializes the same hazard with `HIVE_LOCK`
+/// in crates/config/src/reload.rs).
+[CollectionDefinition("Settings hive")]
+public class SettingsHiveCollection { }
+
 /// Round-trips against the REAL HKCU app key: values saved back identical;
 /// only the SettingsVersion counter moves (every DLL re-reads identical
 /// options — the same mutation class --selftest performs).
+[Collection("Settings hive")]
 public class PersistRoundTripTests
 {
+    /// Puts the live counter back on dispose, so a failing assert cannot leave
+    /// the shared hive dirty for whatever runs next (mirror of the Rust
+    /// `VersionRestore` drop guard).
+    sealed class SettingsVersionRestore(uint value) : IDisposable
+    {
+        public void Dispose()
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(Persist.AppKey);
+            key?.SetValue(Reload.SettingsVersionValue, unchecked((int)value),
+                          Microsoft.Win32.RegistryValueKind.DWord);
+        }
+    }
+
     [Fact]
     public void Save_then_load_preserves_every_field()
     {
@@ -237,8 +258,22 @@ public class PersistRoundTripTests
     public void Settings_version_bumps_by_exactly_one()
     {
         uint v1 = Reload.SettingsVersion();
+        using var restore = new SettingsVersionRestore(v1);
         uint v2 = Reload.BumpSettingsVersion();
         Assert.Equal(unchecked(v1 + 1), v2);
+    }
+
+    /// #96 regression: the host re-registers the hotkey only on a
+    /// SettingsVersion bump, so saving the combo must announce the change.
+    /// Re-saves the CURRENT pair (values unchanged) and restores the counter.
+    [Fact]
+    public void Mode_switch_key_save_bumps_settings_version()
+    {
+        var (vk, mods) = Persist.LoadModeSwitchKey();
+        uint before = Reload.SettingsVersion();
+        using var restore = new SettingsVersionRestore(before);
+        Assert.True(Persist.SaveModeSwitchKey(vk, mods));
+        Assert.Equal(unchecked(before + 1), Reload.SettingsVersion());
     }
 
     [Fact]

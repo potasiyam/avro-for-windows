@@ -92,18 +92,52 @@ fn version_readable() -> bool {
 mod tests {
     use super::*;
 
+    /// Both tests below mutate the same live `SettingsVersion` counter and
+    /// restore it; cargo runs tests in parallel threads, so they must not
+    /// interleave their read-bump-assert-restore sequences.
+    static HIVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn hive_guard() -> std::sync::MutexGuard<'static, ()> {
+        HIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Restores the live counter on drop, so a failing assert cannot leave
+    /// the shared hive dirty for whatever test runs next.
+    struct VersionRestore(u32);
+
+    impl Drop for VersionRestore {
+        fn drop(&mut self) {
+            if let Ok(key) = CURRENT_USER.create(APP_KEY) {
+                let _ = key.set_u32(SETTINGS_VERSION_VALUE, self.0);
+            }
+        }
+    }
+
     #[test]
     fn bump_increments_and_is_readable() {
-        // Touches the real hive (the same value production reads); restores
-        // the original value afterwards. Restoring to a 0 that was
+        let _guard = hive_guard();
+        // Touches the real hive (the same value production reads); the guard
+        // restores the original value afterwards. Restoring to a 0 that was
         // previously absent is equivalent: the DLL compares last-seen vs
         // current, and 0 == absent.
         let before = settings_version();
+        let _restore = VersionRestore(before);
         let bumped = bump_settings_version();
         assert_eq!(bumped, before.wrapping_add(1));
         assert_eq!(settings_version(), bumped);
         assert!(version_readable());
-        let key = CURRENT_USER.create(APP_KEY).unwrap();
-        let _ = key.set_u32(SETTINGS_VERSION_VALUE, before);
+    }
+
+    /// #96 regression: the host re-registers the hotkey only on this signal,
+    /// so saving the combo must bump the version. Re-saves the CURRENT pair
+    /// (values unchanged) and the guard restores the counter.
+    #[test]
+    fn mode_switch_save_bumps_version() {
+        let _guard = hive_guard();
+        let (vk, mods) = crate::persist::load_mode_switch_key();
+        let before = settings_version();
+        let _restore = VersionRestore(before);
+        assert!(crate::persist::save_mode_switch_key(&vk, &mods).is_ok());
+        assert_eq!(settings_version(), before.wrapping_add(1));
     }
 }
