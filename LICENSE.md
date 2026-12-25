@@ -91,7 +91,7 @@ third-party art and nothing to clear (authorship confirmed by the maintainer,
 2026-11-06, issue #64):
 
 - `assets/*.svg`, `avro.ico`, `avro-ink.ico`, `avro-amber-512.png`,
-  `avro-ink-512.png`, `avro-tray-*.rgba`, `avro-512.png`,
+  `avro-ink-512.png`, `avro-tray-*.rgba`,
   `assets/avro-titlebar-48.png`
 
 The icons ship in the MSI (the `avro-ink.ico` product icon, `avro.ico`

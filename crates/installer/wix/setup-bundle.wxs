@@ -55,8 +55,20 @@
          BootstrapperApplicationRef with that child, is WIX0005; a missing
          Theme is WIX0010 - the bundle never compiled either way.) -->
     <BootstrapperApplication>
-      <bal:WixStandardBootstrapperApplication Theme="rtfLicense" LicenseFile="License.rtf"/>
+      <bal:WixStandardBootstrapperApplication
+          Theme="hyperlinkSidebarLicense"
+          LicenseUrl="https://github.com/potasiyam/avro-for-windows/blob/main/LICENSE.md"
+          LogoFile="../../../assets/bundle-logo-64.png"
+          LogoSideFile="../../../assets/bundle-side-165x400.png"
+          ShowVersion="yes"/>
     </BootstrapperApplication>
+
+    <!-- The Options page's install-location field: WSBA edits this variable,
+         and the MsiProperty below passes it through as the MSI's
+         INSTALLFOLDER. The MSI's VerifyInstallDir CA still re-checks the
+         resolved path before any file is copied, so a hostile path is
+         rejected even though the folder is now user-selectable. -->
+    <Variable Name="InstallFolder" Type="formatted" Value="[ProgramFiles64Folder]Avro Keyboard" bal:Overridable="yes"/>
 
     <Chain DisableRollback="no">
       <!-- Windows App SDK runtime 1.8: shared, machine-wide, idempotent.
@@ -83,7 +95,9 @@
       </ExePackage>
       <MsiPackage
           Id="AvroKeyboardMsi"
-          SourceFile="$(var.MsiPath)"/>
+          SourceFile="$(var.MsiPath)">
+        <MsiProperty Name="INSTALLFOLDER" Value="[InstallFolder]"/>
+      </MsiPackage>
     </Chain>
   </Bundle>
 </Wix>
