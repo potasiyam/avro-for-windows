@@ -63,17 +63,6 @@
           ShowVersion="yes"/>
     </BootstrapperApplication>
 
-    <!-- The Options page's install-location field: WSBA edits this variable,
-         and the MsiProperty below passes it through as the MSI's
-         INSTALLFOLDER. The MSI's VerifyInstallDir CA still re-checks the
-         resolved path before any file is copied, so a hostile path is
-         rejected even though the folder is now user-selectable. -->
-    <Variable Name="InstallFolder" Type="formatted" Value="[ProgramFiles64Folder]Avro Keyboard" bal:Overridable="yes"/>
-    <!-- On upgrade, preload the folder the previous install actually used
-         (written by the MSI's InstallLocationReg component). When the key is
-         absent the search must leave the default above untouched. -->
-    <util:RegistrySearch Id="PreviousInstallLocation" Root="HKLM" Key="SOFTWARE\OmicronLab\Avro Keyboard" Value="InstallLocation" Variable="InstallFolder" Result="value" Bitness="always64"/>
-
     <Chain DisableRollback="no">
       <!-- Windows App SDK runtime 1.8: shared, machine-wide, idempotent.
            Remote: downloaded on demand from the official aka.ms link.
@@ -99,9 +88,7 @@
       </ExePackage>
       <MsiPackage
           Id="AvroKeyboardMsi"
-          SourceFile="$(var.MsiPath)">
-        <MsiProperty Name="INSTALLFOLDER" Value="[InstallFolder]"/>
-      </MsiPackage>
+          SourceFile="$(var.MsiPath)"/>
     </Chain>
   </Bundle>
 </Wix>

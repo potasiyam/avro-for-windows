@@ -122,16 +122,18 @@
          amber app tile - reference it separately so ARP stays ink. -->
     <Icon Id="AvroKeyboardApp.ico" SourceFile="../../../assets/avro.ico"/>
 
-    <!-- INSTALLFOLDER has no MSI dialog and no ConfigurableDirectory (#36
-         review, section E item 3), but the bundle's Options page can set it:
-         WSBA edits the InstallFolder variable and setup-bundle.wxs passes it
-         through as INSTALLFOLDER. That is safe because the elevated
-         RegisterTsfDll / UnregisterTsfDll CAs run regsvr32 as SYSTEM on
-         [INSTALLFOLDER]AvroKeyboard.dll, and regsvr32 loads that DLL *and its
-         dependencies* out of the same folder - so the VerifyInstallDir CA
-         re-checks the RESOLVED path at run time before any file is copied,
-         no matter where the value came from (Options page or msiexec command
-         line). The default stays [ProgramFiles64Folder]Avro Keyboard. -->
+    <!-- INSTALLFOLDER is FIXED, not user-selectable (#36 review, section E
+         item 3). The elevated RegisterTsfDll / UnregisterTsfDll CAs below run
+         regsvr32 as SYSTEM on [INSTALLFOLDER]AvroKeyboard.dll, and regsvr32
+         loads that DLL *and its dependencies* out of the same folder: a
+         folder a standard user can write must never reach those CAs. So the
+         Feature has no ConfigurableDirectory and no dialog offers the path
+         (WixUI_Minimal, not WixUI_InstallDir); the name under Program Files
+         stays "Avro Keyboard" for the normal case, and every location-pin in
+         tools\ and .github\ still matches. A public directory property can
+         still be set on the msiexec command line (INSTALLFOLDER=...), which
+         no .wxs pin can stop - the VerifyInstallDir CA re-checks the
+         RESOLVED path at run time before any file is copied. -->
     <StandardDirectory Id="$(var.ProgramFilesDir)">
       <Directory Id="INSTALLFOLDER" Name="Avro Keyboard">
         <Directory Id="DATAFOLDER" Name="data">
@@ -169,14 +171,6 @@
         <Shortcut Id="StartMenuShortcut" Name="Avro Keyboard for Windows" Description="Avro Keyboard for Windows (system tray)" Directory="ProgramMenuFolder" Advertise="yes" Icon="AvroKeyboardApp.ico" WorkingDirectory="INSTALLFOLDER"/>
         <Shortcut Id="DesktopShortcut" Name="Avro Keyboard for Windows" Description="Avro Keyboard for Windows (system tray)" Directory="DesktopFolder" Advertise="yes" Icon="AvroKeyboardApp.ico" WorkingDirectory="INSTALLFOLDER"/>
       </File>
-    </Component>
-
-    <!-- The resolved install folder, remembered for the bundle: the Options
-         page preloads it on upgrade (util:RegistrySearch in
-         setup-bundle.wxs), so a user who picked a non-default folder does
-         not silently get moved back to the default by the next setup run. -->
-    <Component Id="InstallLocationReg" Directory="INSTALLFOLDER" Guid="*">
-      <RegistryValue Root="HKLM" Key="SOFTWARE\OmicronLab\Avro Keyboard" Name="InstallLocation" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes"/>
     </Component>
 
     <Component Id="TsfDll" Directory="INSTALLFOLDER" Guid="*">
@@ -441,7 +435,6 @@
              Level="1"
              Display="expand">
       <ComponentRef Id="HostExe"/>
-      <ComponentRef Id="InstallLocationReg"/>
       <ComponentRef Id="TsfDll"/>
       <ComponentRef Id="LicenseFile"/>
       <ComponentRef Id="NoticesFile"/>
