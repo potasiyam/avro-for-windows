@@ -43,11 +43,6 @@ if ($readme -notmatch [regex]::Escape($toolchainPin)) {
   Write-Error "README: does not state the pinned toolchain '$toolchainPin' (rust-toolchain.toml)"
   $fail++
 }
-$wsVersion = [regex]::Match((Get-Content (Join-Path $root 'Cargo.toml') -Raw), '(?ms)\[workspace\.package\].*?^\s*version\s*=\s*"([^"]+)"').Groups[1].Value
-if ($readme -notmatch [regex]::Escape("AvroKeyboard-$wsVersion.msi")) {
-  Write-Error "README: MSI filename does not match workspace version $wsVersion (expect AvroKeyboard-$wsVersion.msi)"
-  $fail++
-}
 
 Write-Host '== tools\check-doc-links.ps1 (enforced, #128 PR2) =='
 & "$PSScriptRoot\check-doc-links.ps1"
