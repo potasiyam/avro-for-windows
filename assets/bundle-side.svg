@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="165" height="400" viewBox="0 0 165 400" role="img" aria-label="Avro Keyboard for Windows">
+  <title>Avro Keyboard for Windows</title>
+  <!-- Source of ../bundle-side-165x400.png (the file the bundle ships):
+       msedge --headless=new --screenshot=bundle-side-165x400.png --window-size=165,400 file:///.../bundle-side.svg -->
+  <desc>Installer sidebar: deep ink surface, amber bloom, the Avro ligature mark, wordmark and a keyboard keycap motif.</desc>
+  <defs>
+    <linearGradient id="sBase" x1="0.1" y1="0" x2="0.85" y2="1">
+      <stop offset="0" stop-color="#2E3342"/>
+      <stop offset="1" stop-color="#0E1016"/>
+    </linearGradient>
+    <radialGradient id="sBloom" gradientUnits="userSpaceOnUse" cx="82.5" cy="150" r="130">
+      <stop offset="0" stop-color="#FF9E37" stop-opacity="0.26"/>
+      <stop offset="0.55" stop-color="#FF9E37" stop-opacity="0.10"/>
+      <stop offset="1" stop-color="#FF9E37" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sWarm" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#FFF6E8"/>
+      <stop offset="0.62" stop-color="#FFD79A"/>
+      <stop offset="1" stop-color="#F7AE63"/>
+    </linearGradient>
+    <linearGradient id="sShade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0.55" stop-color="#000000" stop-opacity="0"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0.32"/>
+    </linearGradient>
+    <linearGradient id="sRim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.14"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="sEdge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FF9E37" stop-opacity="0"/>
+      <stop offset="0.25" stop-color="#FF9E37" stop-opacity="0.55"/>
+      <stop offset="0.75" stop-color="#FF9E37" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#FF9E37" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="sKey" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFD37A"/>
+      <stop offset="0.55" stop-color="#F79534"/>
+      <stop offset="1" stop-color="#E2631F"/>
+    </linearGradient>
+    <filter id="sLift" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="3.2"/>
+    </filter>
+    <filter id="sGlow" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="4.5"/>
+    </filter>
+    <clipPath id="sClip"><rect width="165" height="400"/></clipPath>
+    <path id="sMark" d="M420.19,464.02c1.98,0.44,1.32-115.33,1.4-122.42c0.22-18.53,0.4-37.07,0.64-55.61 c0.25-18.93-0.17-61.18,18.55-72.84c16.64,21.67,15.26,65.56,16.97,91.05c3.39,50.42,3.43,101.01,3.24,151.53 c-0.14,37.1,12,70.34,8.73,108.32c-0.8,9.24-0.78,39-9.22,45.17c-11.72,8.6-27.52-39.22-28.15-47.09 c-0.59-22.16-11.11-48.2-24.15-61.49c-8.45-8.6-18.43-12.86-30.15-12.19c-8.66,0.5-9.82,6.73-15.5,13.08 c-31.8,35.58-87.6,31.29-126.25,14.84c-36.34-15.47-71.05-32.53-96.58-64.62c-9.77-12.28-27.99-47.31-16.43-49.51 c11.36-2.16,23.65,14.39,30.84,21.95c27.31,28.71,59.15,45.67,101.31,54.73c45.56,9.79,87.93-11.43,87.73-66.41 c-0.05-14.26,0.91-28.31-1.85-42.38c-4.46-22.77-18-61.02-43.9-64.99c-8.58-1.32-18.63-0.62-25.2,6 c-5.73,5.78-6.88,15.63,1.38,21.06c9.19,6.04,28.04-0.13,21.25,28.38c-4.6,19.32-27,36.83-49.98,33.81 c-26.15-3.44-33.41-28.25-33.5-52.31c-0.13-36.96,35.27-77.58,70.75-79.52c25.43-1.39,46.54,7.93,65.43,25.31 c8.71,8.01,17.91,20.17,26.41,40.47c10.03,22.09,13.71,45.39,16.07,69.61c1.17,16.34-0.4,26.03-3.04,52.08 c-0.06,0.56,1.82,1.01,1.58,1.52C399.89,455.7,408.89,459.86,420.19,464.02"/>
+  </defs>
+  <rect width="165" height="400" fill="url(#sBase)"/>
+  <g clip-path="url(#sClip)">
+    <rect width="165" height="400" fill="url(#sBloom)"/>
+    <rect width="165" height="400" fill="url(#sShade)"/>
+    <rect width="165" height="120" fill="url(#sRim)"/>
+
+    <g fill="#FFFFFF" fill-opacity="0.05" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="1">
+      <rect x="5.5" y="316" width="26" height="24" rx="6"/>
+      <rect x="37.5" y="316" width="26" height="24" rx="6"/>
+      <rect x="69.5" y="316" width="26" height="24" rx="6"/>
+      <rect x="101.5" y="316" width="26" height="24" rx="6"/>
+      <rect x="133.5" y="316" width="26" height="24" rx="6"/>
+      <rect x="-10.5" y="348" width="26" height="24" rx="6"/>
+      <rect x="21.5" y="348" width="26" height="24" rx="6"/>
+      <rect x="53.5" y="348" width="26" height="24" rx="6"/>
+      <rect x="85.5" y="348" width="26" height="24" rx="6"/>
+      <rect x="117.5" y="348" width="26" height="24" rx="6"/>
+      <rect x="149.5" y="348" width="26" height="24" rx="6"/>
+      <rect x="5.5" y="380" width="26" height="24" rx="6"/>
+      <rect x="37.5" y="380" width="26" height="24" rx="6"/>
+      <rect x="69.5" y="380" width="26" height="24" rx="6"/>
+      <rect x="101.5" y="380" width="26" height="24" rx="6"/>
+      <rect x="133.5" y="380" width="26" height="24" rx="6"/>
+    </g>
+    <rect x="64.5" y="312" width="36" height="32" rx="9" fill="#F79534" opacity="0.32" filter="url(#sGlow)"/>
+    <rect x="69.5" y="316" width="26" height="24" rx="6" fill="url(#sKey)" stroke="#FFE3B0" stroke-opacity="0.4" stroke-width="0.8"/>
+    <rect x="73" y="318.5" width="19" height="6" rx="3" fill="#FFFFFF" opacity="0.16"/>
+
+    <g transform="translate(82.5 148) scale(0.28) translate(-294.5 -411.5)">
+      <use xlink:href="#sMark" fill="#000000" fill-opacity="0.55" filter="url(#sLift)" transform="translate(0 12)"/>
+      <use xlink:href="#sMark" fill="url(#sWarm)"/>
+    </g>
+
+    <g text-anchor="middle" font-family="Segoe UI, Noto Sans, Arial, sans-serif">
+      <text x="82.5" y="252" font-size="31" font-weight="600" letter-spacing="0.5" fill="#FFF3E2">Avro</text>
+      <text x="84" y="272" font-size="11" font-weight="600" letter-spacing="3.2" fill="#F7AE63">KEYBOARD</text>
+      <text x="82.5" y="290" font-size="10" letter-spacing="0.8" fill="#9BA1B4">for Windows</text>
+    </g>
+  </g>
+</svg>

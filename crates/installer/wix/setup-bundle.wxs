@@ -55,7 +55,12 @@
          BootstrapperApplicationRef with that child, is WIX0005; a missing
          Theme is WIX0010 - the bundle never compiled either way.) -->
     <BootstrapperApplication>
-      <bal:WixStandardBootstrapperApplication Theme="rtfLicense" LicenseFile="License.rtf"/>
+      <bal:WixStandardBootstrapperApplication
+          Theme="hyperlinkSidebarLicense"
+          LicenseUrl="https://github.com/potasiyam/avro-for-windows/blob/main/LICENSE.md"
+          LogoFile="../../../assets/bundle-logo-64.png"
+          LogoSideFile="../../../assets/bundle-side-165x400.png"
+          ShowVersion="yes"/>
     </BootstrapperApplication>
 
     <Chain DisableRollback="no">
