@@ -97,9 +97,8 @@ foreach ($e in $expected) {
   }
 }
 
-# license RTF for the standard bootstrapper UI (same generator as the MSI)
-& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'gen-license-rtf.ps1')
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+# license RTF: the MSI's WixUI_Minimal dialogs still use it (build-msi.ps1
+# generates it); the bundle switched to LicenseUrl, so nothing here needs it.
 
 # WiX is PINNED to 6.0.2 - the tool AND both extensions this source needs
 # (same assert as build-msi.ps1; a standalone v7 earlier on PATH cannot load

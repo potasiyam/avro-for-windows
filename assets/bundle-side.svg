@@ -1,5 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="165" height="400" viewBox="0 0 165 400" role="img" aria-label="Avro Keyboard for Windows">
   <title>Avro Keyboard for Windows</title>
+  <!-- Source of ../bundle-side-165x400.png (the file the bundle ships):
+       msedge --headless=new --screenshot=bundle-side-165x400.png --window-size=165,400 file:///.../bundle-side.svg -->
   <desc>Installer sidebar: deep ink surface, amber bloom, the Avro ligature mark, wordmark and a keyboard keycap motif.</desc>
   <defs>
     <linearGradient id="sBase" x1="0.1" y1="0" x2="0.85" y2="1">

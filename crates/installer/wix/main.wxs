@@ -171,6 +171,14 @@
       </File>
     </Component>
 
+    <!-- The resolved install folder, remembered for the bundle: the Options
+         page preloads it on upgrade (util:RegistrySearch in
+         setup-bundle.wxs), so a user who picked a non-default folder does
+         not silently get moved back to the default by the next setup run. -->
+    <Component Id="InstallLocationReg" Directory="INSTALLFOLDER" Guid="*">
+      <RegistryValue Root="HKLM" Key="SOFTWARE\OmicronLab\Avro Keyboard" Name="InstallLocation" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes"/>
+    </Component>
+
     <Component Id="TsfDll" Directory="INSTALLFOLDER" Guid="*">
       <File Id="TsfDllFile" Source="$(var.BinDir)/AvroKeyboard.dll" KeyPath="yes"/>
       <!-- #89: regsvr32 writes the machine-wide TIP registration; the
@@ -433,6 +441,7 @@
              Level="1"
              Display="expand">
       <ComponentRef Id="HostExe"/>
+      <ComponentRef Id="InstallLocationReg"/>
       <ComponentRef Id="TsfDll"/>
       <ComponentRef Id="LicenseFile"/>
       <ComponentRef Id="NoticesFile"/>

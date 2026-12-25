@@ -69,6 +69,10 @@
          resolved path before any file is copied, so a hostile path is
          rejected even though the folder is now user-selectable. -->
     <Variable Name="InstallFolder" Type="formatted" Value="[ProgramFiles64Folder]Avro Keyboard" bal:Overridable="yes"/>
+    <!-- On upgrade, preload the folder the previous install actually used
+         (written by the MSI's InstallLocationReg component). When the key is
+         absent the search must leave the default above untouched. -->
+    <util:RegistrySearch Id="PreviousInstallLocation" Root="HKLM" Key="SOFTWARE\OmicronLab\Avro Keyboard" Value="InstallLocation" Variable="InstallFolder" Result="value" Bitness="always64"/>
 
     <Chain DisableRollback="no">
       <!-- Windows App SDK runtime 1.8: shared, machine-wide, idempotent.
