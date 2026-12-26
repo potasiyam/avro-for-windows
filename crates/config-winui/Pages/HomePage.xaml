@@ -10,7 +10,31 @@
     mc:Ignorable="d"
     NavigationCacheMode="Required">
 
-    <ScrollViewer x:Name="PageScroll">
+    <!-- "More below" fade brushes (#110): WinUI's GradientStop has no
+         Opacity, so each stop carries its own alpha. The colors derive from
+         SolidBackgroundFillColorBase (Light #F3F3F3, Dark #202020) — the
+         brush the content Frame paints beneath this page. -->
+    <Page.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Light">
+                    <LinearGradientBrush x:Key="MoreBelowFade" StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#00F3F3F3" Offset="0.0" />
+                        <GradientStop Color="#FFF3F3F3" Offset="1.0" />
+                    </LinearGradientBrush>
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Dark">
+                    <LinearGradientBrush x:Key="MoreBelowFade" StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#00202020" Offset="0.0" />
+                        <GradientStop Color="#FF202020" Offset="1.0" />
+                    </LinearGradientBrush>
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+        </ResourceDictionary>
+    </Page.Resources>
+
+    <Grid>
+        <ScrollViewer x:Name="PageScroll" ViewChanged="PageScroll_ViewChanged">
         <StackPanel x:Name="PageColumn" Padding="44,32,44,48" Spacing="4">
 
             <TextBlock x:Name="PageTitle" Style="{StaticResource TitleTextBlockStyle}" />
@@ -204,5 +228,18 @@
                 <Button x:Name="ResetBtn" Click="Reset_Click" />
             </settings:SettingsCard>
         </StackPanel>
-    </ScrollViewer>
+        </ScrollViewer>
+        <!-- "More below" cue (#110): shown only while content extends past the
+             fold. A sibling of the ScrollViewer (not inside PageColumn) so the
+             entrance stagger never animates it; purely decorative, never
+             hit-testable (no automation peer by design). -->
+        <Border
+            x:Name="MoreBelow"
+            Height="48"
+            VerticalAlignment="Bottom"
+            IsHitTestVisible="False"
+            Visibility="Collapsed"
+            Background="{ThemeResource MoreBelowFade}">
+        </Border>
+    </Grid>
 </Page>
