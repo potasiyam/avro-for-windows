@@ -56,6 +56,12 @@
                 </Border>
             </Grid>
 
+            <!-- All four sections start expanded: collapsed expanders never
+                 realize their ItemsHeader content here (verified via UIA probe
+                 on Win10 1809 - no cards in the tree, no ExpandCollapse
+                 pattern, header clicks inert), so a collapsed-by-default
+                 section is unreachable on the floor OS. Expanded content
+                 arranges once scrolled into view. -->
             <settings:SettingsExpander x:Name="PhoneticExpander" IsExpanded="True">
                 <settings:SettingsExpander.HeaderIcon>
                     <SymbolIcon Symbol="Keyboard" />
@@ -101,7 +107,7 @@
                 </settings:SettingsExpander.ItemsHeader>
             </settings:SettingsExpander>
 
-            <settings:SettingsExpander x:Name="ExperimentalExpander">
+            <settings:SettingsExpander x:Name="ExperimentalExpander" IsExpanded="True">
                 <settings:SettingsExpander.HeaderIcon>
                     <SymbolIcon Symbol="Play" />
                 </settings:SettingsExpander.HeaderIcon>
@@ -120,7 +126,7 @@
                 </settings:SettingsExpander.ItemsHeader>
             </settings:SettingsExpander>
 
-            <settings:SettingsExpander x:Name="CompatExpander">
+            <settings:SettingsExpander x:Name="CompatExpander" IsExpanded="True">
                 <settings:SettingsExpander.HeaderIcon>
                     <SymbolIcon Symbol="World" />
                 </settings:SettingsExpander.HeaderIcon>

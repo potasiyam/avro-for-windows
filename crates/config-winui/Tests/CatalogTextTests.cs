@@ -127,6 +127,28 @@ public class CatalogTests
             Strings.SetLang(original); // persist back whatever the machine had
         }
     }
+
+    [Fact]
+    public void Typing_toggle_helpers_state_their_defaults_and_custom_chip_explains_itself()
+    {
+        (string Key, string EnSuffix, string BnSuffix)[] defaults =
+        {
+            ("auto_sub", "Default: on.", "ডিফল্ট চালু।"),
+            ("pipe_sub", "Default: on.", "ডিফল্ট চালু।"),
+            ("preview_sub", "Default: on.", "ডিফল্ট চালু।"),
+            ("tab_sub", "Default: on.", "ডিফল্ট চালু।"),
+            ("smart_sub", "Default: off.", "ডিফল্ট বন্ধ।"),
+            ("predict_sub", "Default: off.", "ডিফল্ট বন্ধ।"),
+            ("complete_sub", "Default: off.", "ডিফল্ট বন্ধ।"),
+        };
+        Assert.All(defaults, d =>
+        {
+            Assert.True(Strings.En[d.Key].EndsWith(d.EnSuffix, StringComparison.Ordinal), d.Key);
+            Assert.True(Strings.Bn[d.Key].EndsWith(d.BnSuffix, StringComparison.Ordinal), d.Key);
+        });
+        Assert.Equal("Custom layout", Strings.En["chip_custom"]);
+        Assert.Equal("কাস্টম লেআউট", Strings.Bn["chip_custom"]);
+    }
 }
 
 /// Presentation helpers + the Lang mirror of crates/config/src/lang.rs.
