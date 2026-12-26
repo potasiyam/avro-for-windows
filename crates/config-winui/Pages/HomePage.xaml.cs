@@ -55,6 +55,9 @@ public sealed partial class HomePage : Page
             WideHero.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
             NarrowHero.Visibility = narrow ? Visibility.Visible : Visibility.Collapsed;
         });
+        // "More below" cue (#110): extent changes on resize, on language flip
+        // (re-wrap) and on Reprobe (status rows rebuilt) — cover all three.
+        PageScroll.SizeChanged += (_, _) => UpdateScrollAffordance();
         Strings.LangChanged += () => DispatcherQueue.TryEnqueue(ApplyStrings);
         App.Main?.SetFooterState(_active);
     }
@@ -113,6 +116,22 @@ public sealed partial class HomePage : Page
         // flip the cached health hero and row action labels must re-render
         // too, not only the input card.
         Reprobe();
+        UpdateScrollAffordance();
+    }
+
+    // ---- scroll affordance ---------------------------------------------------
+
+    void PageScroll_ViewChanged(object sender, ScrollViewerViewChangedEventArgs e)
+        => UpdateScrollAffordance();
+
+    /// The fold cue is visible exactly while more content lies below: the
+    /// page scrolls AND we are not at its end (>1 px epsilons guard the
+    /// borderline no-scroll case).
+    void UpdateScrollAffordance()
+    {
+        var show = PageScroll.ScrollableHeight > 1
+            && PageScroll.VerticalOffset < PageScroll.ScrollableHeight - 1;
+        MoreBelow.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
     }
 
     // ---- input hero --------------------------------------------------------
@@ -170,6 +189,7 @@ public sealed partial class HomePage : Page
                 ActionLabelFor(p)))
             .ToList();
         UpdateHealthHero(probes);
+        UpdateScrollAffordance();
     }
 
     void UpdateHealthHero(List<Health.Probe> probes)
