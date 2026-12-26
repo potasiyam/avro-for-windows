@@ -967,6 +967,7 @@ struct Host {
     /// Threads (tid → pid) where the DLL announced our TIP active — the
     /// badge's truth for TSF-aware apps, where the HKL never moves
     /// (no public API reports another thread's active TIP — the DLL announces).
+    /// Per-thread; sibling threads of the same process are never consulted (#114).
     active_tids: std::collections::HashMap<u32, u32>,
     /// The last NON-shell text window (the fg WinEvent hook fills it): the
     /// tray click leaves the shell foreground, so this is the window a
@@ -1010,18 +1011,33 @@ struct Host {
 }
 
 /// The badge truth for one foreground reading — pure, unit-testable. The
-/// HKL langid leg serves classic thread-per-window apps; the tid/pid legs
-/// serve TSF-aware apps, where the TIP activates on a worker thread and
-/// the foreground HKL never moves (packaged apps especially).
+/// HKL langid leg serves classic thread-per-window apps; the tid leg serves
+/// TSF-aware apps, where typing activates the TIP on the focused thread.
+/// #114: per-THREAD truth only — a TIP active on a sibling thread of the
+/// same process says nothing about this window, and a stale announce for
+/// this thread is pruned when the switch leaves it (`Host::toggle`).
 fn badge_truth(
     active_tids: &std::collections::HashMap<u32, u32>,
     fg_tid: u32,
     langid: u16,
-    fg_pid: u32,
 ) -> bool {
-    (langid & 0xFF) == 0x45
-        || active_tids.contains_key(&fg_tid)
-        || active_tids.values().any(|&p| p == fg_pid)
+    (langid & 0xFF) == 0x45 || active_tids.contains_key(&fg_tid)
+}
+
+/// #114: a switch leaving the Avro TIP invalidates announce truth for the
+/// targeted thread — the HKL post moves the thread off the TIP while its
+/// Deactivate announce can lag the whole retry window; the HKL leg still
+/// guards a genuinely failed switch (post not accepted → Bengali HKL).
+/// Returns true when an entry was dropped (probe-log evidence).
+fn prune_switched_away_tid(
+    active_tids: &mut std::collections::HashMap<u32, u32>,
+    target_tid: Option<u32>,
+    away_from_avro: bool,
+) -> bool {
+    away_from_avro
+        && target_tid
+            .map(|tid| active_tids.remove(&tid).is_some())
+            .unwrap_or(false)
 }
 
 /// Which WTS session events mean the badge hwnd publish should be refreshed:
@@ -1296,12 +1312,7 @@ impl Host {
     /// HKL leg + TIP announce are combined by `badge_truth`.
     fn observed_bangla(&self) -> Option<bool> {
         let state = switch::input_state(self.last_text_target.as_ref())?;
-        Some(badge_truth(
-            &self.active_tids,
-            state.tid,
-            state.langid,
-            state.pid,
-        ))
+        Some(badge_truth(&self.active_tids, state.tid, state.langid))
     }
 
     /// The ONE reconciliation shared by the badge and the toggle
@@ -1416,6 +1427,13 @@ impl Host {
         // and the same closure re-reads it for the retry/status judgement.
         let current = self.observed_bangla();
         let target = self.last_text_target.clone();
+        if prune_switched_away_tid(
+            &mut self.active_tids,
+            target.as_ref().map(|t| t.tid),
+            current == Some(true),
+        ) {
+            probe("host toggle: pruned active_tids for the thread the switch leaves");
+        }
         let tids = self.active_tids.clone();
         let hwnd = self.hwnd.0 as usize;
         self.switching += 1;
@@ -1423,7 +1441,7 @@ impl Host {
             move || {
                 let observe = || {
                     let st = switch::input_state(target.as_ref())?;
-                    Some(badge_truth(&tids, st.tid, st.langid, st.pid))
+                    Some(badge_truth(&tids, st.tid, st.langid))
                 };
                 switch::toggle(target.as_ref(), current, observe)
             },
@@ -2692,23 +2710,46 @@ mod wait_branch_tests {
         );
     }
 
-    /// §badge-announce: every badge-flipping path must use the SAME three-leg truth —
+    /// §badge-announce: every badge-flipping path must use the SAME truth —
     /// the HKL leg alone misreads packaged apps (TIP on a TSF worker thread,
-    /// HKL never moves) as EN.
+    /// HKL never moves) as EN; #114 drops the pid leg (sibling-thread truth).
     #[test]
-    fn badge_truth_covers_hkl_tid_and_pid_legs() {
+    fn badge_truth_covers_hkl_and_window_tid_legs() {
         let mut tids = std::collections::HashMap::new();
         // HKL leg: a Bengali langid (…45 — 0x0445 bn-IN, 0x0845 bn-BD) alone.
-        assert!(badge_truth(&tids, 999, 0x0445, 42));
-        assert!(badge_truth(&tids, 999, 0x0845, 42));
-        assert!(!badge_truth(&tids, 999, 0x0409, 42));
+        assert!(badge_truth(&tids, 999, 0x0445));
+        assert!(badge_truth(&tids, 999, 0x0845));
+        assert!(!badge_truth(&tids, 999, 0x0409));
         // tid leg: classic thread-per-window app announcing activation.
         tids.insert(7, 42);
-        assert!(badge_truth(&tids, 7, 0x0409, 42));
-        // pid leg: packaged app — activation tid ≠ window tid, HKL English.
-        assert!(badge_truth(&tids, 999, 0x0409, 42));
-        // No leg matches a different process/thread.
-        assert!(!badge_truth(&tids, 8, 0x0409, 43));
+        assert!(badge_truth(&tids, 7, 0x0409));
+        // #114 FLIP: the old pid leg made a sibling thread (999 ≠ 7) of the
+        // same process read Bangla; per-THREAD truth says that is false.
+        assert!(!badge_truth(&tids, 999, 0x0409));
+    }
+
+    /// #114: a switch away from Bangla prunes announce truth for the targeted
+    /// thread only — sibling same-pid and other-pid entries survive, and an
+    /// English start, an absent target or an already-pruned entry is a no-op.
+    #[test]
+    fn switch_away_prunes_only_the_target_thread() {
+        let mut t = std::collections::HashMap::new();
+        t.insert(7, 42);
+        t.insert(8, 42);
+        t.insert(9, 43);
+        assert!(prune_switched_away_tid(&mut t, Some(7), true));
+        assert!(!t.contains_key(&7));
+        assert_eq!(t.get(&8), Some(&42));
+        assert_eq!(t.get(&9), Some(&43));
+        // An absent tid prunes nothing and reports false.
+        assert!(!prune_switched_away_tid(&mut t, Some(99), true));
+        // A switch toward Bangla (away_from_avro = false) leaves the map alone.
+        assert!(!prune_switched_away_tid(&mut t, Some(8), false));
+        assert_eq!(t.get(&8), Some(&42));
+        // No target window: nothing to prune.
+        assert!(!prune_switched_away_tid(&mut t, None, true));
+        // Double prune: the entry is already gone.
+        assert!(!prune_switched_away_tid(&mut t, Some(7), true));
     }
 
     /// A modal loop inside a `&mut Host` borrow pumps messages back into the
