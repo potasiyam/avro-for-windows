@@ -137,29 +137,42 @@ public sealed partial class MainWindow : Window
         NavLanguageText.Text = Strings.S("nav_language");
         NavPlaygroundText.Text = Strings.S("nav_playground");
         NavAboutText.Text = Strings.S("nav_about");
-        // Footer: state text follows the last known input; the hint stays the
-        // current hotkey (updated by LanguagePage via SetFooterHint).
-        FooterHint.Text = _footerHint;
+        // Footer: state text follows the last known input; the hint re-formats
+        // for the current language (LanguagePage refreshes via RefreshFooterHint).
+        RefreshFooterHint();
+        SetFooterState(_banglaActive);
     }
 
     // The hint must reflect the PERSISTED hotkey: a machine with a captured
     // custom combo otherwise shows the Ctrl+F12 default until the Language
     // page is opened (2026-11-30 clean-machine click-through finding — the
     // registry carried Shift+K while the footer advertised Ctrl+F12).
-    string _footerHint = BuildFooterHint();
+    bool? _banglaActive = Persist.ModeOpen();
+    // Field initializers cannot reference _banglaActive (CS0236), so the
+    // first format re-reads ModeOpen — the same value until SetFooterState.
+    string _footerHint = global::AvroKeyboardConfig.Core.FooterHint.For(CurrentCombo(), Persist.ModeOpen());
 
-    static string BuildFooterHint()
+    static string CurrentCombo()
     {
         var (vkHex, modsDec) = Persist.LoadModeSwitchKey();
         var (vk, mods) = HotkeyFormat.Parse(vkHex, modsDec);
-        return string.Format(Strings.S("footer_switches_fmt"),
-            string.Join("+", HotkeyFormat.ComboParts(vk, mods)));
+        return string.Join("+", HotkeyFormat.ComboParts(vk, mods));
+    }
+
+    /// Re-read the persisted combo and re-format the hint from the last known
+    /// input mode (LanguagePage calls after a capture; SetFooterState after a
+    /// mode change). Does not touch FooterState.
+    public void RefreshFooterHint()
+    {
+        _footerHint = global::AvroKeyboardConfig.Core.FooterHint.For(CurrentCombo(), _banglaActive);
+        FooterHint.Text = _footerHint;
     }
 
     /// Pane-footer state: green dot + input name (Home hero and the mode
     /// probes keep this current; null = unknown → neutral dot).
     public void SetFooterState(bool? banglaActive)
     {
+        _banglaActive = banglaActive;
         if (banglaActive is true)
         {
             FooterDot.Fill = new SolidColorBrush(Colors.ForestGreen);
@@ -175,13 +188,7 @@ public sealed partial class MainWindow : Window
             FooterDot.Fill = new SolidColorBrush(Colors.Gray);
             FooterState.Text = "—";
         }
-    }
-
-    /// Update the footer hotkey hint (LanguagePage calls after a capture).
-    public void SetFooterHint(string hint)
-    {
-        _footerHint = hint;
-        FooterHint.Text = hint;
+        RefreshFooterHint();
     }
 
     public void ApplyTheme(ThemeMode mode)
