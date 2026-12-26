@@ -1,3 +1,4 @@
+using AvroKeyboardConfig.Controls;
 using AvroKeyboardConfig.Core;
 using AvroKeyboardConfig.Services;
 using Microsoft.UI.Xaml;
@@ -16,8 +17,16 @@ public sealed partial class LanguagePage : SettingsPage
         LoadState();
         ApplyStrings();
         WireShell(PageScroll, PageColumn);
+        // Fold cue (#111): the scroll extent changes on resize, on language
+        // flip (re-wrap) and on the hidden-apps list rebuild.
+        PageScroll.SizeChanged += (_, _) => UpdateFoldCue();
+        UpdateFoldCue();
         IsLoading = false;
     }
+
+    void PageScroll_ViewChanged(object sender, ScrollViewerViewChangedEventArgs e) => UpdateFoldCue();
+
+    void UpdateFoldCue() => FoldCue.Update(PageScroll, MoreBelow);
 
     protected override void ApplyStrings()
     {
@@ -55,6 +64,7 @@ public sealed partial class LanguagePage : SettingsPage
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(TkbAwareToggle, Strings.S("tkb_title"));
         StartupCard.Header = Strings.S("startup_title");
         StartupCard.Description = Strings.S("startup_sub");
+        UpdateFoldCue();
     }
 
     void LoadState()
@@ -248,6 +258,7 @@ public sealed partial class LanguagePage : SettingsPage
             return;
         }
         RefreshPillApps();
+        UpdateFoldCue();
         Reload.BumpSettingsVersion();
         App.Main?.Toast.ShowOk(Strings.S("msg_saved"));
     }

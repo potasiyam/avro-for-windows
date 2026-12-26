@@ -9,7 +9,8 @@
     mc:Ignorable="d"
     NavigationCacheMode="Required">
 
-    <ScrollViewer x:Name="PageScroll">
+    <Grid>
+        <ScrollViewer x:Name="PageScroll" ViewChanged="PageScroll_ViewChanged">
         <StackPanel x:Name="PageColumn" Padding="44,32,44,48" Spacing="4">
 
             <TextBlock x:Name="PageTitle" Text="Language &amp; Keys" Style="{StaticResource TitleTextBlockStyle}" />
@@ -124,5 +125,18 @@
                 CloseButtonContent="Got it"
                 IsOpen="False" />
         </StackPanel>
-    </ScrollViewer>
+        </ScrollViewer>
+        <!-- "More below" cue (#111): shown only while content extends past
+             the fold, so a row cut at the viewport edge reads as scrollable
+             instead of as a 1 px sliver. A sibling of the ScrollViewer (not
+             inside PageColumn) so the entrance stagger never animates it;
+             purely decorative, never hit-testable. -->
+        <Border
+            x:Name="MoreBelow"
+            Height="48"
+            VerticalAlignment="Bottom"
+            IsHitTestVisible="False"
+            Visibility="Collapsed"
+            Background="{ThemeResource MoreBelowFade}" />
+    </Grid>
 </local:SettingsPage>
