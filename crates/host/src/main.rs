@@ -150,9 +150,8 @@ const UPDATE_PROGRESS_BALLOON_TEXT: &str = "Downloading update...";
 
 /// Tray Exit confirmation. User-initiated Exit only: the post-install exit and
 /// the WM_CLOSE teardown keep their silent, deterministic path.
-const EXIT_CONFIRM_TITLE: &str = "Avro Keyboard";
-const EXIT_CONFIRM_TEXT: &str =
-    "Exit Avro Keyboard? The keyboard will stop and the tray icon will disappear.";
+const EXIT_CONFIRM_TITLE: &str = "Exit Avro Keyboard?";
+const EXIT_CONFIRM_TEXT: &str = "The keyboard will stop and the tray icon will disappear.";
 
 /// Failure codes a finished install worker reports back (wparam of
 /// `WM_APP_UPDATE_INSTALL_FAILED`); the UI thread maps them to text.
@@ -312,7 +311,7 @@ fn file_version(path: &std::path::Path) -> Option<String> {
 /// details) — rather than a raw three-line dump.
 fn about_text(host: &str, dll: Option<&str>) -> String {
     format!(
-        "Avro Keyboard - phonetic Bangla IME (Rust port)\n\nHost: {host}\nTIP text service: {}\n\nFull details: Settings > About",
+        "Avro Keyboard · Phonetic Bangla IME (Rust port)\n\nHost: {host}\nTIP text service: {}\n\nFull details: Settings > About",
         dll.unwrap_or("not installed")
     )
 }
@@ -325,11 +324,11 @@ mod about_tests {
     fn about_text_shows_both_versions_and_degrades_without_a_dll() {
         assert_eq!(
             about_text("1.2.3", Some("1.2.3")),
-            "Avro Keyboard - phonetic Bangla IME (Rust port)\n\nHost: 1.2.3\nTIP text service: 1.2.3\n\nFull details: Settings > About"
+            "Avro Keyboard · Phonetic Bangla IME (Rust port)\n\nHost: 1.2.3\nTIP text service: 1.2.3\n\nFull details: Settings > About"
         );
         assert_eq!(
             about_text("1.2.3", None),
-            "Avro Keyboard - phonetic Bangla IME (Rust port)\n\nHost: 1.2.3\nTIP text service: not installed\n\nFull details: Settings > About"
+            "Avro Keyboard · Phonetic Bangla IME (Rust port)\n\nHost: 1.2.3\nTIP text service: not installed\n\nFull details: Settings > About"
         );
     }
 }
@@ -1073,9 +1072,9 @@ fn balloon_latch_action(event: u32, first_run_armed: bool) -> LatchAction {
 /// both modes (and the 127-UTF-16-unit szTip budget) are unit-tested.
 fn tray_tooltip(is_bangla: bool) -> String {
     if is_bangla {
-        "BN - Avro Keyboard, click to switch to English".to_string()
+        "Avro Keyboard · BN · Click to switch to English".to_string()
     } else {
-        "EN - Avro Keyboard, click to switch to Bangla".to_string()
+        "Avro Keyboard · EN · Click to switch to Bangla".to_string()
     }
 }
 
@@ -1176,11 +1175,11 @@ mod tray_feedback_tests {
     fn tooltip_names_the_mode_and_the_next_action() {
         assert_eq!(
             tray_tooltip(true),
-            "BN - Avro Keyboard, click to switch to English"
+            "Avro Keyboard · BN · Click to switch to English"
         );
         assert_eq!(
             tray_tooltip(false),
-            "EN - Avro Keyboard, click to switch to Bangla"
+            "Avro Keyboard · EN · Click to switch to Bangla"
         );
         // szTip budget: <= 127 UTF-16 units INCLUDING the NUL terminator,
         // so the text itself stays under 127.
@@ -1465,8 +1464,13 @@ impl Host {
             badge_after_switch(status.ok, status.target_bangla, after.or(outcome.observed));
         self.reconcile_badge(Some(status.target_bangla), observed);
         // A swallowed switch used to die in the log; tell the user ONCE per
-        // failure episode, naming their own shortcut.
-        if should_balloon_switch_failure(&mut self.switch_failure_ballooned, status.ok) {
+        // failure episode, naming their own shortcut. An announce lag (the
+        // HKL already reads the target) is not a failure episode: suppress
+        // the balloon and re-arm the latch as a success would.
+        if should_balloon_switch_failure(
+            &mut self.switch_failure_ballooned,
+            status.ok || outcome.announce_lag,
+        ) {
             let (vk, mods) = persist::load_mode_switch_key();
             let message = switch_failure_message(&shortcut_label(&vk, &mods));
             probe("host toggle: switch failed - showing balloon");
@@ -1563,7 +1567,7 @@ impl Host {
                 let _ = persist::set_update_failures(failures);
                 let _ = persist::set_last_update_check(now);
                 probe(&format!("host update: check failed (failures={failures})"));
-                manual.then_some("Update check failed. It will retry with backoff.")
+                manual.then_some("Update check failed. It will retry automatically.")
             }
         }
     }
@@ -3176,14 +3180,15 @@ mod toggle_menu_tests {
 mod tray_extras_tests {
     use super::*;
 
-    /// The Exit prompt is user copy: sentence case, no en/em dash, and it
-    /// names both consequences so "Yes" is never a surprise.
+    /// The Exit prompt is user copy: sentence case, no en/em dash, the
+    /// TITLE carries the question and the body names both consequences so
+    /// "Yes" is never a surprise.
     #[test]
     fn exit_confirmation_copy_is_plain_and_complete() {
-        assert_eq!(EXIT_CONFIRM_TITLE, "Avro Keyboard");
-        assert!(EXIT_CONFIRM_TEXT.starts_with("Exit Avro Keyboard?"));
+        assert_eq!(EXIT_CONFIRM_TITLE, "Exit Avro Keyboard?");
         assert!(EXIT_CONFIRM_TEXT.contains("keyboard will stop"));
         assert!(EXIT_CONFIRM_TEXT.contains("tray icon will disappear"));
+        assert!(!EXIT_CONFIRM_TITLE.contains('—'));
         assert!(!EXIT_CONFIRM_TEXT.contains('—'));
         assert!(!EXIT_CONFIRM_TEXT.contains('–'));
     }

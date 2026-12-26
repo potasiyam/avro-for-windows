@@ -230,6 +230,7 @@ tkb: InputPane advised (cookie={cookie})
 tkb: InputPane unadvised
 tkb: Showing -> {:?}
 toggle: NOT achieved - wanted {} combined-observed {} last_achieved={:?}
+toggle: NOT achieved - wanted {} combined-observed {} last_achieved={:?} (HKL already at target - announce lagging, balloon suppressed)
 toggle: retry {attempt} - wanted {} combined-observed {}; re-posting
 toggle: switching_to_bangla={switching_to_bangla} current={current:?} last_achieved={:?} per_window={per_window} target={:?} tid={:?}
 UILess element begun (host-drawn), id={id}

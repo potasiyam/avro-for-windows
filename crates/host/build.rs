@@ -36,10 +36,7 @@ fn main() {
         .join("avro.ico");
     res.set_icon(icon.to_str().expect("repo path is utf-8"));
     res.set("ProductName", "Avro Keyboard");
-    res.set(
-        "FileDescription",
-        "Avro Keyboard host — tray, mode-switch hotkey, badge",
-    );
+    res.set("FileDescription", "Avro Keyboard tray host");
     res.compile()
         .expect("compile VERSIONINFO resource (rc.exe from the Windows SDK)");
 }

@@ -209,6 +209,9 @@ pub struct Strs {
     pub msg_hotkey_key_invalid: &'static str,
     pub msg_hotkey_needs_modifier: &'static str,
     pub msg_hotkey_saved: &'static str,
+    pub hotkey_bare_title: &'static str,
+    pub hotkey_bare_body: &'static str,
+    pub hotkey_bare_use: &'static str,
     pub msg_locale_entry_fmt: &'static str,
     pub msg_dict_key_value_required: &'static str,
     pub msg_dict_saved: &'static str,
@@ -257,7 +260,7 @@ pub struct Strs {
 }
 
 pub static EN: Strs = Strs {
-    window_title: "Avro Keyboard for Windows - Settings",
+    window_title: "Avro Keyboard for Windows · Settings",
     nav_home: "Home",
     nav_typing: "Typing",
     nav_dictionary: "Dictionary",
@@ -436,8 +439,11 @@ pub static EN: Strs = Strs {
     msg_perapp_failed: "Could not change the Windows setting.",
     msg_startup_failed: "Could not change the start-with-Windows setting.",
     msg_hotkey_key_invalid: "Only letters, digits and F1–F24 can be the hotkey key.",
-    msg_hotkey_needs_modifier: "Use a Ctrl / Alt / Shift combination.",
+    msg_hotkey_needs_modifier: "Add Ctrl, Alt or Shift. A bare letter or digit cannot be typed anywhere.",
     msg_hotkey_saved: "Hotkey saved. It takes effect now.",
+    hotkey_bare_title: "Use {0} on its own?",
+    hotkey_bare_body: "{0} alone (no Ctrl, Alt or Shift) takes the key in every app while Avro runs. Browser shortcuts, editors and games stop seeing it. If another app already uses it, it will not work either. Use it anyway?",
+    hotkey_bare_use: "Use it",
     msg_locale_entry_fmt: "Language entry: {0}.",
     msg_dict_key_value_required: "Both the English key and the বাংলা value are required.",
     msg_dict_saved: "Dictionary saved.",
@@ -484,7 +490,7 @@ pub static EN: Strs = Strs {
 };
 
 pub static BN: Strs = Strs {
-    window_title: "Avro Keyboard for Windows - সেটিংস",
+    window_title: "Avro Keyboard for Windows · সেটিংস",
     nav_home: "হোম",
     nav_typing: "টাইপিং",
     nav_dictionary: "অভিধান",
@@ -663,8 +669,11 @@ pub static BN: Strs = Strs {
     msg_perapp_failed: "Windows-এর সেটিং বদলানো যায়নি।",
     msg_startup_failed: "Windows শুরুর সেটিং বদলানো যায়নি।",
     msg_hotkey_key_invalid: "হটকির কী হিসেবে শুধু অক্ষর, সংখ্যা ও F1–F24 ব্যবহার করা যায়।",
-    msg_hotkey_needs_modifier: "Ctrl / Alt / Shift-এর সাথে মিলিয়ে ব্যবহার করুন।",
+    msg_hotkey_needs_modifier: "Ctrl, Alt বা Shift যোগ করুন। মডিফায়ার ছাড়া অক্ষর বা সংখ্যা টাইপ করা যাবে না।",
     msg_hotkey_saved: "হটকি সেভ হয়েছে। এখনই কার্যকর হবে।",
+    hotkey_bare_title: "শুধু {0} ব্যবহার করবেন?",
+    hotkey_bare_body: "Avro চলার সময় Ctrl, Alt বা Shift ছাড়া শুধু {0} চাপলে Avro সব জায়গায় এই কী-টি ধরে নেবে। ব্রাউজারের শর্টকাট, এডিটর ও গেম এই কীটি আর পাবে না। অন্য কোনো অ্যাপ আগে থেকে এটি ব্যবহার করে থাকলে এটি কাজও করবে না। তবুও কি ব্যবহার করবেন?",
+    hotkey_bare_use: "ব্যবহার করুন",
     msg_locale_entry_fmt: "ভাষা এন্ট্রি: {0}।",
     msg_dict_key_value_required: "ইংরেজি কী ও বাংলা মান দুটোই লাগবে।",
     msg_dict_saved: "অভিধান সেভ হয়েছে।",
