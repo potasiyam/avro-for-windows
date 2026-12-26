@@ -874,6 +874,12 @@ pub struct ToggleOutcome {
     pub observed: Option<bool>,
     /// The window the switch targeted (last text window), if any.
     pub target: Option<isize>,
+    /// The combined truth disagreed but the HKL leg already reads the target:
+    /// the window switched and only the TIP announce lags. The tray uses this
+    /// to suppress the failure balloon; the verdict and the badge keep the
+    /// combined truth (a TSF window can keep the TIP active under an English
+    /// HKL, so HKL alone must never decide the mode).
+    pub announce_lag: bool,
     /// Honest polarity + status text (the tray's balloon/report source).
     pub status: SwitchStatus,
 }
@@ -907,6 +913,14 @@ fn target_observed(target: Option<&TextTarget>) -> Option<bool> {
         _ if foreground_is_shell() => None,
         _ => foreground_hkl().map(|(_, langid, _)| langid_is_bangla(langid)),
     }
+}
+
+/// Announce-lag detection for the failure balloon: the combined truth says
+/// the switch did not take, but the HKL leg already reads the target - the
+/// window switched and only the TIP announce lags. The balloon is suppressed
+/// on this; the verdict (and the badge) keep the combined truth.
+fn announce_lagged(observed: Option<bool>, want: bool, hkl_leg: Option<bool>) -> bool {
+    matches!(observed, Some(got) if got != want) && hkl_leg == Some(want)
 }
 
 /// Toggle the *system* input between AvroKeyboard Bangla and the last
@@ -984,13 +998,21 @@ pub fn toggle(
     }
     // Honest status: a TSF-managed window can swallow the switch. The
     // direction is NOT flipped on failure (that would display an
-    // unachieved state); the failure is reported instead.
+    // unachieved state); the failure is reported instead. The HKL leg only
+    // gates the BALLOON (announce_lag): the verdict and the badge keep the
+    // combined truth, because for a TSF window the HKL is the leg that lies.
+    let announce_lag = announce_lagged(observed, want, target_observed(target));
     if matches!(observed, Some(got) if got != want) {
         crate::probe(&format!(
-            "toggle: NOT achieved - wanted {} combined-observed {} last_achieved={:?}",
+            "toggle: NOT achieved - wanted {} combined-observed {} last_achieved={:?}{}",
             if want { "BN" } else { "EN" },
             observed.map(|g| if g { "BN" } else { "EN" }).unwrap_or("?"),
-            last_achieved()
+            last_achieved(),
+            if announce_lag {
+                " (HKL already at target - announce lagging, balloon suppressed)"
+            } else {
+                ""
+            }
         ));
     }
     let status = toggle_verdict(observed, want, status);
@@ -998,6 +1020,7 @@ pub fn toggle(
         requested_bangla: switching_to_bangla,
         observed,
         target: target_hwnd.map(|h| h.0 as isize),
+        announce_lag,
         status,
     }
 }
@@ -1383,6 +1406,19 @@ mod tests {
         assert_eq!(v.failure, Some(SwitchFailure::Foreground));
         assert!(!v.target_bangla);
         assert_eq!(v.text, "Switch sent, but this window ignored it");
+    }
+
+    #[test]
+    fn announce_lag_needs_disagreement_and_a_matching_hkl() {
+        // Wanted EN; combined truth says BN; HKL says EN -> announce lags,
+        // suppress the balloon (but never the verdict).
+        assert!(announce_lagged(Some(true), false, Some(false)));
+        // HKL ALSO says BN -> a genuine swallowed switch, no suppression.
+        assert!(!announce_lagged(Some(true), false, Some(true)));
+        // No disagreement, or no HKL truth: unchanged.
+        assert!(!announce_lagged(Some(false), false, Some(false)));
+        assert!(!announce_lagged(Some(true), false, None));
+        assert!(!announce_lagged(None, false, Some(false)));
     }
 
     #[test]

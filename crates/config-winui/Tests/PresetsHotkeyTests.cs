@@ -127,4 +127,17 @@ public class HotkeyFormatTests
     {
         Assert.Equal(accepted, HotkeyFormat.AcceptedVk(vk) is not null);
     }
+
+    [Theory]
+    [InlineData(0x70, true)]   // F1
+    [InlineData(0x7B, true)]   // F12 - the classic Avro default
+    [InlineData(0x87, true)]   // F24
+    [InlineData(0x6F, false)]  // one below F1
+    [InlineData(0x88, false)]  // one above F24
+    [InlineData(0x41, false)]  // A - a bare letter would be untypeable
+    [InlineData(0x30, false)]  // 0
+    public void Bare_allowed_only_for_fkeys(uint vk, bool allowed)
+    {
+        Assert.Equal(allowed, HotkeyFormat.BareAllowed(vk));
+    }
 }
