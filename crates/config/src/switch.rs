@@ -1003,17 +1003,24 @@ pub fn toggle(
     // combined truth, because for a TSF window the HKL is the leg that lies.
     let announce_lag = announce_lagged(observed, want, target_observed(target));
     if matches!(observed, Some(got) if got != want) {
-        crate::probe(&format!(
-            "toggle: NOT achieved - wanted {} combined-observed {} last_achieved={:?}{}",
-            if want { "BN" } else { "EN" },
-            observed.map(|g| if g { "BN" } else { "EN" }).unwrap_or("?"),
-            last_achieved(),
-            if announce_lag {
-                " (HKL already at target - announce lagging, balloon suppressed)"
-            } else {
-                ""
-            }
-        ));
+        // Two literal calls (not one runtime-composed string): the log gate
+        // audits every literal in a log call, so a composed format hides the
+        // branch strings from the allowlist review.
+        if announce_lag {
+            crate::probe(&format!(
+                "toggle: NOT achieved - wanted {} combined-observed {} last_achieved={:?} (HKL already at target - announce lagging, balloon suppressed)",
+                if want { "BN" } else { "EN" },
+                observed.map(|g| if g { "BN" } else { "EN" }).unwrap_or("?"),
+                last_achieved(),
+            ));
+        } else {
+            crate::probe(&format!(
+                "toggle: NOT achieved - wanted {} combined-observed {} last_achieved={:?}",
+                if want { "BN" } else { "EN" },
+                observed.map(|g| if g { "BN" } else { "EN" }).unwrap_or("?"),
+                last_achieved(),
+            ));
+        }
     }
     let status = toggle_verdict(observed, want, status);
     ToggleOutcome {
