@@ -86,8 +86,10 @@ public sealed partial class LanguagePage : SettingsPage
     void LangGroup_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (IsLoading) return;
+        var lang = LangGroup.SelectedIndex == 1 ? Lang.Bn : Lang.En;
+        if (lang == Strings.Current) return;
         // SetLang persists UiLang and raises LangChanged — the shell swaps live.
-        Strings.SetLang(LangGroup.SelectedIndex == 1 ? Lang.Bn : Lang.En);
+        Strings.SetLang(lang);
     }
 
     // ---- locale entry -------------------------------------------------------------
@@ -96,6 +98,7 @@ public sealed partial class LanguagePage : SettingsPage
     {
         if (IsLoading) return;
         var tag = LocaleGroup.SelectedIndex == 1 ? "bn-IN" : "bn-BD";
+        if (tag == Persist.LoadLocaleTag()) return;
         if (Persist.SaveLocaleTag(tag))
             App.Main?.Toast.ShowOk(string.Format(Strings.S("msg_locale_entry_fmt"), tag));
     }
