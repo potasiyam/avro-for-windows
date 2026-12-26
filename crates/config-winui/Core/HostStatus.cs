@@ -8,7 +8,8 @@ namespace AvroKeyboardConfig.Core;
 /// The running host's full build version, read from the shared registry key
 /// the tray host publishes status into (Rust twin:
 /// crates/config/src/host_status.rs). The About page otherwise shows the
-/// host PE's X.Y.Z base, which deliberately omits the pre-release label.
+/// host PE FileVersion string (full SemVer; suffix only for legacy
+/// base-only PE).
 public static class HostStatus
 {
     /// REG_SZ under Persist.AppKey; the host writes its full version
@@ -30,8 +31,9 @@ public static class HostStatus
     static extern bool CloseHandle(IntPtr handle);
 
     /// Pure display rule: the published full version while the host runs,
-    /// else the PE base. The " (base)" suffix is only honest when the base
-    /// actually parses as a version - a missing install reads "not
+    /// otherwise shows host PE FileVersion string (full SemVer; suffix only
+    /// for legacy base-only PE). The " (base)" suffix is only honest when
+    /// the base actually parses as a version - a missing install reads "not
     /// installed", never "not installed (base)". Unit-tested.
     public static string HostVersionText(
         string? published, string baseVersion, bool hostRunning, string baseSuffix) =>

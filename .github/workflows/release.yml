@@ -11,10 +11,11 @@ name: release
 #                             --prerelease: never marked releases/latest even
 #                             after publishing (hydra's discipline — nothing
 #                             polling releases/latest ever sees an RC). The
-#                             MSI ProductVersion / PE resources carry the
-#                             BASE X.Y.Z (ProductVersion cannot hold a
-#                             suffix); the ASSET is named after the full tag
-#                             (AvroKeyboard-X.Y.Z-rc.N.msi).
+#                             MSI ProductVersion carries the BASE X.Y.Z
+#                             (ProductVersion cannot hold a suffix); PE
+#                             string tables carry FULL (numeric fixed
+#                             base-derived); the ASSET is named after the
+#                             full tag (AvroKeyboard-X.Y.Z-rc.N.msi).
 #   push tag vX.Y.Z-label.N -> same prerelease path. #212 scheme: the LABEL
 #                             counts within one base (v0.0.1-alpha.1 ->
 #                             v0.0.1-beta.1 -> v0.0.1). Every pre-release of
@@ -182,10 +183,10 @@ jobs:
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/fetch-lm-pack.ps1
 
       # One resolver for both modes. Tag mode: version = the BASE X.Y.Z
-      # (MSI ProductVersion + PE stamp — a suffix cannot live in
-      # ProductVersion), asset_version = the full X.Y.Z(-label.N) (asset
-      # filename + release title). Dispatch mode: everything comes from
-      # [workspace.package].version; no tag, no prerelease.
+      # for MSI ProductVersion (a suffix cannot live in ProductVersion);
+      # asset_version = the full X.Y.Z(-label.N) for asset filename +
+      # release title AND all three PE strings. Dispatch mode: everything
+      # comes from [workspace.package].version; no tag, no prerelease.
       - name: Resolve version
         id: ver
         shell: pwsh
@@ -214,9 +215,9 @@ jobs:
           "prerelease=$prerelease" >> $env:GITHUB_OUTPUT
           "tag=$tag" >> $env:GITHUB_OUTPUT
 
-      # PE stamping (tag builds only): the PEs carry no resource by default;
-      # build.rs embeds one from the workspace version, so rewriting that one
-      # line makes both PEs report the tag's BASE version (File/Product).
+      # PE stamping (tag builds only): the rewrite sets CARGO_PKG_VERSION
+      # to the BASE (numeric fixed + MSI-facing); PE strings are overridden
+      # from AVRO_FULL_VERSION in the build step below (#105).
       # .NET IO keeps the file UTF-8 without BOM (PS text pipelines
       # double-encode — AGENTS.md). Fails closed when the regex matches
       # nothing. Dispatch rehearsals build with the workspace version as-is.
@@ -241,15 +242,15 @@ jobs:
           # AVRO_FULL_VERSION). The step above just rewrote the workspace
           # Cargo.toml to the BASE, so without it a shipped alpha host would
           # believe it is 0.0.1 and never be offered 0.0.1-alpha.5 or 0.0.1.
-          # The PE FileVersion/ProductVersion still come from
-          # CARGO_PKG_VERSION (base) - this env is not a resource input.
+          # This env is now also a resource input: host+tsf build.rs stamp
+          # it into the PE string tables (was updater-only).
           AVRO_FULL_VERSION: ${{ steps.ver.outputs.asset_version }}
         run: cargo build --release ${{ matrix.arch == 'arm64' && '--target aarch64-pc-windows-msvc' || '' }} -p avro-keyboard -p avro-keyboard-host -p parser-capi -p avro-keyboard-installer
 
-      # Assert the full version really landed in the host binary: the
-      # round-trip checks the PE (base) only, so a lost AVRO_FULL_VERSION
-      # would silently ship the updater bug it exists to fix (only a
-      # prerelease install distinguishes the two strings).
+      # Assert the full version really landed in the host binary: keep as
+      # belt-and-suspenders - a lost AVRO_FULL_VERSION would silently ship
+      # the updater bug it exists to fix (only a prerelease install
+      # distinguishes the two strings).
       - name: Assert full version embedded in the host
         if: contains(github.ref, '-')
         shell: pwsh
@@ -420,22 +421,21 @@ jobs:
           # registering them with the system — the font assert pins that
           # contract).
           $pf = Join-Path ${env:ProgramFiles} 'Avro Keyboard'
-          # #134: version transparency round-trip. The two Rust PEs report the
-          # base version; the config app reports the FULL asset version (the
-          # About screen shows it). The string table, not FileVersionRaw,
-          # carries the full SemVer - same source VersionInfo.FileVersion reads.
-          $expected = '${{ steps.ver.outputs.version }}'
-          $expectedCfg = '${{ steps.ver.outputs.asset_version }}'
+          # #134/#105: version transparency round-trip. All three PEs
+          # report FULL; only MSI ProductVersion is base. The string
+          # table, not FileVersionRaw, carries the full SemVer - same
+          # source VersionInfo.FileVersion reads.
+          $expected = '${{ steps.ver.outputs.asset_version }}'
           $pes = @(
             @((Join-Path $pf 'AvroKeyboard.dll'), $expected),
             @((Join-Path $pf 'AvroKeyboardHost.exe'), $expected),
-            @((Join-Path $pf 'config\AvroKeyboardConfig.exe'), $expectedCfg)
+            @((Join-Path $pf 'config\AvroKeyboardConfig.exe'), $expected)
           )
           foreach ($pe in $pes) {
             $got = (Get-Item $pe[0]).VersionInfo.FileVersion
             if ($got -ne $pe[1]) { throw "PE FileVersion mismatch: $($pe[0]) reports '$got' (expected '$($pe[1])')" }
           }
-          Write-Host "PE FileVersion round-trip OK (base $expected, config app $expectedCfg)"
+          Write-Host "PE FileVersion round-trip OK (full $expected)"
           $docs = 'LICENSE.md','THIRD-PARTY-NOTICES.md'
           foreach ($f in $docs) {
             if (-not (Test-Path (Join-Path $pf $f))) { throw "license file absent after silent install: $f" }
@@ -740,7 +740,7 @@ jobs:
           Write-Host 'arm64 pair verified against its sidecar'
 
       # The x64 leg's round-trip, adapted: the artifact file carries the
-      # FULL version in its name; the installed PEs report the BASE via
+      # FULL version in its name; all three installed PEs report FULL via
       # VersionInfo and must read machine 0xAA64 after install — the
       # payload INSIDE the MSI is what this whole gate exists for (#205).
       - name: Silent install round-trip (ARM64)
@@ -748,7 +748,6 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $av = '${{ steps.ver.outputs.asset_version }}'
-          $v = '${{ steps.ver.outputs.version }}'
           $msi = "target\release\AvroKeyboard-$av-arm64.msi"
           # Both language registrations the DLL writes (mirrors the
           # VerifyTsfDll CAs in main.wxs): bn-IN legacy + bn-BD default.
@@ -788,20 +787,19 @@ jobs:
             if ($got -ne 0xAA64) { throw ("installed PE is not ARM64 (machine 0x{0:X4}): $pe" -f $got) }
           }
           Write-Host 'installed PE machine fields 0xAA64 OK (4 PEs)'
-          # Version transparency round-trip: the two Rust PEs report the BASE
-          # version; the config app reports the FULL asset version. The string
-          # table, not FileVersionRaw, carries the full SemVer - same source
-          # VersionInfo reads.
+          # Version transparency round-trip: all three PEs report FULL.
+          # The string table, not FileVersionRaw, carries the full SemVer
+          # - same source VersionInfo reads.
           $pes = @(
-            @((Join-Path $pf 'AvroKeyboard.dll'), $v),
-            @((Join-Path $pf 'AvroKeyboardHost.exe'), $v),
+            @((Join-Path $pf 'AvroKeyboard.dll'), $av),
+            @((Join-Path $pf 'AvroKeyboardHost.exe'), $av),
             @((Join-Path $pf 'config\AvroKeyboardConfig.exe'), $av)
           )
           foreach ($pe in $pes) {
             $gotv = (Get-Item $pe[0]).VersionInfo.FileVersion
             if ($gotv -ne $pe[1]) { throw "PE FileVersion mismatch: $($pe[0]) reports '$gotv' (expected '$($pe[1])')" }
           }
-          Write-Host "PE FileVersion round-trip OK (base $v, config app $av)"
+          Write-Host "PE FileVersion round-trip OK (full $av)"
           # Issue #64 (license census): the license docs install beside the
           # DLLs; fonts go to %WINDIR%\Fonts with their license TEXTS kept
           # out of it (#77) and registered under CurrentVersion\Fonts (#97).

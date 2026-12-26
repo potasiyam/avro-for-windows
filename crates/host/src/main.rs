@@ -173,12 +173,14 @@ const INSTALL_FAILED_SIGNATURE: usize = 7;
 const UPDATE_TIMER_ID: usize = 1;
 
 /// FULL build version compiled into this exe (`X.Y.Z` or `X.Y.Z-label.N`).
-/// NOT the PE FileVersion / MSI ProductVersion, which stay the `X.Y.Z` base
-/// (release.yml rewrites the workspace version for tag builds). build.rs
-/// takes it from `AVRO_FULL_VERSION` (set by release.yml to the full tag
-/// version) and falls back to the workspace version in local builds. The
-/// updater must compare against this: a shipped alpha host that reported
-/// the base would never be offered `X.Y.Z-alpha.5` or the `X.Y.Z` stable.
+/// Also the PE VERSIONINFO string-table version (FileVersion/ProductVersion
+/// strings, set by build.rs from `full`); only the MSI ProductVersion and
+/// the numeric fixed fields stay the `X.Y.Z` base (release.yml rewrites
+/// the workspace version for tag builds). build.rs takes it from
+/// `AVRO_FULL_VERSION` (set by release.yml to the full tag version) and
+/// falls back to the workspace version in local builds. The updater must
+/// compare against this: a shipped alpha host that reported the base
+/// would never be offered `X.Y.Z-alpha.5` or the `X.Y.Z` stable.
 const HOST_VERSION: &str = env!("AVRO_FULL_VERSION");
 /// Release-gate cadence while a fired press awaits its physical release.
 const DISARMED_WAIT_MS: u32 = 30;
@@ -248,8 +250,9 @@ fn installed_dll_path() -> Option<std::path::PathBuf> {
         .filter(|p| p.is_file())
 }
 
-/// Read a PE's FileVersion *string* (the string-table value, not the numeric
-/// VS_FIXEDFILEINFO: the latter is 0.0.0.0 for a prerelease workspace version).
+/// Read a PE's FileVersion *string* (the string-table value, which carries
+/// the full version; the numeric VS_FIXEDFILEINFO is base components only,
+/// e.g. 0.0.1.0 for 0.0.1-alpha.9).
 fn file_version(path: &std::path::Path) -> Option<String> {
     let raw: Vec<u16> = path
         .as_os_str()

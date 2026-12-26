@@ -17,10 +17,10 @@ public sealed partial class AboutPage : Page
     // Own assembly version — data, but the hero prefix beside it is localized,
     // so ApplyStrings re-renders HeroVersion on a language flip.
     string _ownVersion = "unknown";
-    // The host PE's X.Y.Z base (its VERSIONINFO deliberately drops the
-    // pre-release label); the row shows the running host's published full
-    // version instead when available, so it is re-rendered on a language flip.
-    string _hostBase = "unknown";
+    // The host PE FileVersion string — full X.Y.Z-label.N (#105); the row
+    // shows the running host's published full version instead when
+    // available, so it is re-rendered on a language flip.
+    string _hostPeVersion = "unknown";
     readonly Action _onLangChanged;
 
     public AboutPage()
@@ -74,7 +74,7 @@ public sealed partial class AboutPage : Page
         string tip = FileVersion(tipPath ?? Path.Combine(AppContext.BaseDirectory, "AvroKeyboard.dll"));
 
         _ownVersion = own;
-        _hostBase = host;
+        _hostPeVersion = host;
         AppVersionValue.Text = own;
         RenderHostVersion();
         TipVersionValue.Text = tip;
@@ -84,9 +84,10 @@ public sealed partial class AboutPage : Page
 
     /// Host row (#6 follow-up): the running host's full build version
     /// (published to the shared registry key) when the host is alive, else
-    /// the PE base labelled honestly. Rendered by Apply/ApplyStrings and
-    /// refreshed on Loaded - a host started/stopped while the page stays
-    /// open is picked up the next time the page is shown.
+    /// the PE string; (base) suffix now only fires for a legacy
+    /// numeric-only PE. Rendered by Apply/ApplyStrings and refreshed on
+    /// Loaded - a host started/stopped while the page stays open is picked
+    /// up the next time the page is shown.
     void RenderHostVersion()
     {
         // Liveness BEFORE the value read: checking afterwards could trust a
@@ -94,7 +95,7 @@ public sealed partial class AboutPage : Page
         bool running = HostStatus.HostRunning();
         HostVersionValue.Text = HostStatus.HostVersionText(
             HostStatus.PublishedHostVersion(),
-            _hostBase,
+            _hostPeVersion,
             running,
             Strings.S("about_version_base_suffix"));
     }
