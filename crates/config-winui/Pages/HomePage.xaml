@@ -13,7 +13,9 @@
     <!-- "More below" fade brushes (#110): WinUI's GradientStop has no
          Opacity, so each stop carries its own alpha. The colors derive from
          SolidBackgroundFillColorBase (Light #F3F3F3, Dark #202020) — the
-         brush the content Frame paints beneath this page. -->
+         brush the content Frame paints beneath this page. Every theme key
+         needs its own entry: a ThemeResource lookup with no match throws at
+         page load. HighContrast and Default follow the system colors. -->
     <Page.Resources>
         <ResourceDictionary>
             <ResourceDictionary.ThemeDictionaries>
@@ -27,6 +29,18 @@
                     <LinearGradientBrush x:Key="MoreBelowFade" StartPoint="0,0" EndPoint="0,1">
                         <GradientStop Color="#00202020" Offset="0.0" />
                         <GradientStop Color="#FF202020" Offset="1.0" />
+                    </LinearGradientBrush>
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="HighContrast">
+                    <LinearGradientBrush x:Key="MoreBelowFade" StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="Transparent" Offset="0.0" />
+                        <GradientStop Color="{ThemeResource SystemColorWindowColor}" Offset="1.0" />
+                    </LinearGradientBrush>
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Default">
+                    <LinearGradientBrush x:Key="MoreBelowFade" StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="Transparent" Offset="0.0" />
+                        <GradientStop Color="{ThemeResource SolidBackgroundFillColorBase}" Offset="1.0" />
                     </LinearGradientBrush>
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>

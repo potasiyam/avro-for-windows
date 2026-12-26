@@ -38,12 +38,26 @@ public class HomeScrollCueTests
         var xaml = Xaml();
         // WinUI GradientStop has no Opacity, so each theme's brush carries
         // the alpha in the colors themselves (Light/Dark ThemeDictionaries).
-        Assert.Equal(2, Count(xaml, @"x:Key=""MoreBelowFade"""));
         Assert.Equal(1, Count(xaml, @"GradientStop Color=""#00F3F3F3""")); // Light, clear
         Assert.Equal(1, Count(xaml, @"GradientStop Color=""#FFF3F3F3""")); // Light, background
         Assert.Equal(1, Count(xaml, @"GradientStop Color=""#00202020""")); // Dark, clear
         Assert.Equal(1, Count(xaml, @"GradientStop Color=""#FF202020""")); // Dark, background
         Assert.Equal(1, Count(xaml, @"Background=""\{ThemeResource MoreBelowFade\}"""));
+    }
+
+    [Fact]
+    public void Xaml_has_a_brush_for_every_theme_key()
+    {
+        var xaml = Xaml();
+        // Light, Dark, HighContrast and the Default fallback. A ThemeResource
+        // lookup with no entry for the active theme throws at page load, so a
+        // missing key breaks Home for exactly the high-contrast users.
+        Assert.Equal(4, Count(xaml, @"x:Key=""MoreBelowFade"""));
+        Assert.Equal(1, Count(xaml, @"x:Key=""HighContrast"""));
+        Assert.Equal(1, Count(xaml, @"x:Key=""Default"""));
+        // High contrast follows the system window colour, not a hardcoded hex.
+        Assert.Equal(1, Count(xaml,
+            @"GradientStop Color=""\{ThemeResource SystemColorWindowColor\}"""));
     }
 
     [Fact]
