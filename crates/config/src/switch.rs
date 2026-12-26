@@ -15,15 +15,11 @@
 //! window keeps its own input, so the focused text window's HKL is adopted
 //! and the switch targets that window.
 
-use std::marker::PhantomData;
 use std::sync::Mutex;
 
 use windows::core::{Result, GUID};
 use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
-    COINIT_APARTMENTTHREADED,
-};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::{
     Input::KeyboardAndMouse::HKL,
     TextServices::{
@@ -563,36 +559,7 @@ pub fn mode_truth_at(target: Option<&TextTarget>) -> Option<bool> {
     adopted.or_else(achieved_mode)
 }
 
-/// Balances exactly ONE successful `CoInitializeEx` on the thread that made
-/// it. Not `Send` (the `PhantomData<*mut ()>`): `CoUninitialize` must run on
-/// the initializing thread, so the guard lives and dies in one scope.
-struct ComApartment(PhantomData<*mut ()>);
-
-impl Drop for ComApartment {
-    fn drop(&mut self) {
-        // SAFETY: exactly one successful CoInitializeEx on this thread is
-        // balanced by this single CoUninitialize; the !Send marker keeps the
-        // pair on the same thread and Drop runs once.
-        unsafe { CoUninitialize() }
-    }
-}
-
-/// Initialize COM (apartment-threaded, matching the TSF objects this module
-/// creates) on the calling thread, returning a guard that uninitializes it on
-/// drop. Callers hold the guard for the scope where the COM object is used.
-///
-/// `None` when the thread is already initialized with another apartment model
-/// (`RPC_E_CHANGED_MODE`): that call FAILED, owns no reference, and must NOT
-/// be balanced by `CoUninitialize` (doing so would decrement someone else's
-/// init). COM is still usable then - the existing apartment serves the call.
-fn init_com() -> Option<ComApartment> {
-    // SAFETY: apartment init on the calling thread; the returned guard owns
-    // the matching CoUninitialize. S_FALSE (already STA-initialized) still
-    // increments the reference count and is balanced too; only is_ok()
-    // results get a guard.
-    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-    hr.is_ok().then_some(ComApartment(PhantomData))
-}
+use crate::com::{init_com, ComApartment};
 
 /// A TSF profile manager plus the COM apartment guard that keeps the calling
 /// thread initialized while it is used.
@@ -1674,33 +1641,14 @@ mod tests {
         assert_eq!(flags, TF_IPPMF_FORSESSION);
     }
 
-    /// COM exposes no API to READ an apartment's reference count. The
-    /// documented observable proxy is `CoInitializeEx`'s return value:
-    /// S_OK means the calling thread's count was zero, S_FALSE means an
-    /// earlier init is still outstanding. This probes (init + immediate
-    /// balance) and reports whether the count was zero.
-    fn apartment_refcount_is_zero() -> bool {
-        // SAFETY: probe on the calling thread; a successful init (S_OK or
-        // S_FALSE - both increment the count) is balanced immediately.
-        unsafe {
-            let hr = windows::Win32::System::Com::CoInitializeEx(
-                None,
-                windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
-            );
-            if hr.is_ok() {
-                windows::Win32::System::Com::CoUninitialize();
-            }
-            hr == windows::Win32::Foundation::S_OK
-        }
-    }
-
     /// The refcount itself is not observable through COM, so this asserts the
-    /// proxy above, not the count: a clean thread stays clean after two
-    /// short-lived TSF managers. The old code called `CoInitializeEx` on
+    /// proxy in `crate::com`, not the count: a clean thread stays clean after
+    /// two short-lived TSF managers. The old code called `CoInitializeEx` on
     /// every `profile_mgr()` and never `CoUninitialize`, so the second call
     /// left the count at 1 and the probe read S_FALSE.
     #[test]
     fn profile_mgr_twice_on_one_thread_leaves_the_apartment_refcount_at_baseline() {
+        use crate::com::apartment_refcount_is_zero;
         assert!(
             apartment_refcount_is_zero(),
             "test thread must start without a COM apartment initialization"
