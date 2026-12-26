@@ -1,6 +1,7 @@
 using AvroKeyboardConfig.Core;
 using AvroKeyboardConfig.Services;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage.Pickers;
@@ -55,6 +56,9 @@ public sealed partial class DictionaryPage : SettingsPage
         AddCard.Description = $"{Strings.S("ph_key")} → {Strings.S("ph_value")}";
         LearnCard.Header = Strings.S("remember_title");
         LearnCard.Description = Strings.S("remember_sub");
+        // A11y name must match the visible card header (issue #103) — the
+        // toggle itself carries no Header, so bind the same string.
+        AutomationProperties.SetName(LearnToggle, Strings.S("remember_title"));
         FilterBox.PlaceholderText = Strings.S("ph_filter");
         ColKey.Text = Strings.S("ph_key");
         ColValue.Text = Strings.S("ph_value");
