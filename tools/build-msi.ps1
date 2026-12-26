@@ -129,6 +129,7 @@ Get-Process AvroKeyboardHost -ErrorAction SilentlyContinue | ForEach-Object {
     Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
   }
 }
+$env:AVRO_FULL_VERSION = $Version
 & $cargo build --release @cargoTarget -p avro-keyboard -p avro-keyboard-host -p parser-capi -p avro-keyboard-installer
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 # A wrong-architecture payload fails SILENTLY on ARM64 (the TIP DLL just
@@ -169,7 +170,7 @@ $publishDir = Join-Path $repo 'crates\config-winui\publish-slim'
 # an -Arch arm64 MSI. Start each publish from an empty dir.
 if (Test-Path $publishDir) { Remove-Item $publishDir -Recurse -Force }
 # #134: the config app is the third shipped PE - stamp its FileVersion with
-# the same version the Rust PEs get from the (possibly tag-stamped) workspace.
+# the same full version the Rust PEs now get via AVRO_FULL_VERSION (set above).
 # No SelfContained switch: PublishAot (set in the csproj) always produces a
 # self-contained native exe, so passing it would only be misleading. The
 # WinAppSDK switch IS needed: without it the publish would carry the runtime.

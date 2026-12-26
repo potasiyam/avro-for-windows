@@ -1,7 +1,8 @@
 //! Embed a VERSIONINFO resource so the shipped PE carries the crate
-//! (= workspace) version — PE stamping. winresource reads
-//! `env!("CARGO_PKG_VERSION")` on its own; only the descriptive strings
-//! are set here.
+//! (= workspace) version — PE stamping. winresource seeds the
+//! FileVersion/ProductVersion strings from `CARGO_PKG_VERSION` (the base
+//! in tag builds); we override both strings with `full` below. The numeric
+//! fixed fields stay base-derived.
 //!
 //! Also exposes the FULL build version to the crate as
 //! `AVRO_FULL_VERSION`. Tag builds rewrite the workspace Cargo.toml to the
@@ -12,9 +13,9 @@
 //! version, which is already full there.
 
 fn main() {
-    // Version the updater compares against, NOT the PE FileVersion: the
-    // VERSIONINFO below keeps reading CARGO_PKG_VERSION (the base in tag
-    // builds), so the FileVersion contract is unchanged.
+    // Version the updater compares against; also a VERSIONINFO string
+    // input (FileVersion/ProductVersion strings below). The updater const
+    // is unchanged because `full` is the same value either way.
     println!("cargo:rerun-if-env-changed=AVRO_FULL_VERSION");
     let full = std::env::var("AVRO_FULL_VERSION")
         .ok()
@@ -36,6 +37,8 @@ fn main() {
         .join("avro.ico");
     res.set_icon(icon.to_str().expect("repo path is utf-8"));
     res.set("ProductName", "Avro Keyboard");
+    res.set("FileVersion", &full);
+    res.set("ProductVersion", &full);
     res.set(
         "FileDescription",
         "Avro Keyboard host — tray, mode-switch hotkey, badge",
