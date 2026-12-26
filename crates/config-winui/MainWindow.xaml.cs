@@ -3,6 +3,7 @@ using AvroKeyboardConfig.Pages;
 using AvroKeyboardConfig.Services;
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using System.Runtime.InteropServices;
@@ -105,6 +106,39 @@ public sealed partial class MainWindow : Window
         Nav.PaneClosing += (_, _) => DispatcherQueue.TryEnqueue(ApplyPaneLayout);
         Nav.PaneClosed += (_, _) => DispatcherQueue.TryEnqueue(ApplyPaneLayout);
         ApplyPaneLayout();
+
+        // The NavigationView template's PaneTitleTextBlock is decorative
+        // (we never set PaneTitle) but still surfaces in the UIA tree under
+        // its raw internal name — hide it from accessibility (issue #103).
+        Nav.Loaded += (_, _) => DispatcherQueue.TryEnqueue(HidePaneTitleFromAccessibility);
+    }
+
+    void HidePaneTitleFromAccessibility()
+    {
+        if (FindDescendantByName(Nav, "PaneTitleTextBlock") is UIElement title)
+        {
+            AutomationProperties.SetAccessibilityView(
+                title, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Content);
+            // AccessibilityView.Content alone does not drop a leaf TextBlock
+            // from the UIA control view; the pane title is always empty in
+            // this app, so collapsing the empty element is layout-free and
+            // removes it from the accessibility tree entirely.
+            title.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    static DependencyObject? FindDescendantByName(DependencyObject root, string name)
+    {
+        int count = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is FrameworkElement fe && fe.Name == name)
+                return child;
+            if (FindDescendantByName(child, name) is { } hit)
+                return hit;
+        }
+        return null;
     }
 
     void ApplyPaneLayout()
@@ -137,6 +171,15 @@ public sealed partial class MainWindow : Window
         NavLanguageText.Text = Strings.S("nav_language");
         NavPlaygroundText.Text = Strings.S("nav_playground");
         NavAboutText.Text = Strings.S("nav_about");
+        // Explicit a11y names matching the visible labels (issue #103):
+        // without these the Dictionary item (Grid content) surfaces to UIA
+        // under its raw class name "NavigationViewItem".
+        AutomationProperties.SetName(NavHome, Strings.S("nav_home"));
+        AutomationProperties.SetName(NavTyping, Strings.S("nav_typing"));
+        AutomationProperties.SetName(NavDictionary, Strings.S("nav_dictionary"));
+        AutomationProperties.SetName(NavLanguage, Strings.S("nav_language"));
+        AutomationProperties.SetName(NavPlayground, Strings.S("nav_playground"));
+        AutomationProperties.SetName(NavAbout, Strings.S("nav_about"));
         // Footer: state text follows the last known input; the hint stays the
         // current hotkey (updated by LanguagePage via SetFooterHint).
         FooterHint.Text = _footerHint;
