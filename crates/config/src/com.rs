@@ -38,7 +38,14 @@ pub(crate) fn init_com() -> Option<ComApartment> {
     // increments the reference count and is balanced too; only is_ok()
     // results get a guard.
     let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-    hr.is_ok().then_some(ComApartment(PhantomData))
+    // NOT `hr.is_ok().then_some(ComApartment(..))`: `then_some` takes its value
+    // eagerly, so the guard - and its `CoUninitialize` on Drop - would run even
+    // on a FAILED call, unbalancing another owner's init.
+    if hr.is_ok() {
+        Some(ComApartment(PhantomData))
+    } else {
+        None
+    }
 }
 
 /// COM exposes no API to READ an apartment's reference count. The documented
@@ -91,5 +98,28 @@ mod tests {
             apartment_refcount_is_zero(),
             "init_com must balance its own CoInitializeEx even when it returned S_FALSE"
         );
+    }
+
+    #[test]
+    fn init_com_does_not_touch_a_thread_initialized_in_another_mode() {
+        use windows::Win32::System::Com::COINIT_MULTITHREADED;
+
+        // SAFETY: one apartment init here, balanced by the CoUninitialize calls
+        // at the end of the block (the owner's plus the probe's).
+        unsafe {
+            // Another owner initializes this thread as MTA.
+            assert!(CoInitializeEx(None, COINIT_MULTITHREADED).is_ok());
+            assert!(
+                init_com().is_none(),
+                "an STA request on an MTA thread fails and owns no reference"
+            );
+            assert_eq!(
+                CoInitializeEx(None, COINIT_MULTITHREADED),
+                windows::Win32::Foundation::S_FALSE,
+                "the other owner's reference must survive an init_com() that returned None"
+            );
+            CoUninitialize(); // the probe above (S_FALSE still took a reference)
+            CoUninitialize(); // the owner
+        }
     }
 }
