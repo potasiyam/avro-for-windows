@@ -76,6 +76,53 @@ public class MainWindowPaneWiringTests
         Assert.True(close > host);
     }
 
+    // ---- footer hotkey hint (#107) ----------------------------------------
+
+    [Fact]
+    public void Footer_state_stores_the_mode_and_refreshes_the_hint()
+    {
+        var body = MethodBody(Code(),
+            @"public\s+void\s+SetFooterState\s*\(\s*bool\?\s+banglaActive\s*\)");
+        // The last known mode is stored so the hint can name the switch target,
+        // and every state change re-formats the hint with it.
+        Assert.Equal(1, Count(body, @"_banglaActive\s*=\s*banglaActive\s*;"));
+        Assert.Equal(1, Count(body, @"RefreshFooterHint\(\);"));
+    }
+
+    [Fact]
+    public void ApplyStrings_reformats_the_hint_and_state_for_the_language()
+    {
+        var body = MethodBody(Code(), @"void\s+ApplyStrings\s*\(\s*\)");
+        Assert.Equal(1, Count(body, @"RefreshFooterHint\(\);"));
+        Assert.Equal(1, Count(body, @"SetFooterState\s*\(\s*_banglaActive\s*\)"));
+    }
+
+    [Fact]
+    public void Footer_hint_fields_initialize_from_the_persisted_mode()
+    {
+        var code = Code();
+        // Both fields derive the startup state from the same persisted mirror
+        // (field initializers cannot reference each other — CS0236).
+        Assert.Equal(1, Count(code, @"bool\?\s+_banglaActive\s*=\s*Persist\.ModeOpen\(\)"));
+        Assert.Equal(1, Count(code,
+            @"_footerHint\s*=\s*global::AvroKeyboardConfig\.Core\.FooterHint\.For\(CurrentCombo\(\),\s*Persist\.ModeOpen\(\)\)"));
+    }
+
+    [Fact]
+    public void Retired_footer_hint_apis_are_gone()
+    {
+        // The fixed-direction API and its format key must not survive anywhere
+        // in the shell or the capture page (#107).
+        var code = Code();
+        Assert.Equal(0, Count(code, @"SetFooterHint"));
+        Assert.Equal(0, Count(code, @"BuildFooterHint"));
+        Assert.Equal(0, Count(code, @"footer_switches_fmt"));
+        var lang = LangCode();
+        Assert.Equal(0, Count(lang, @"SetFooterHint"));
+        Assert.Equal(0, Count(lang, @"footer_switches_fmt"));
+        Assert.Equal(1, Count(lang, @"RefreshFooterHint\(\)"));
+    }
+
     /// The settings app's source folder: walk up from the test binary to the
     /// folder that owns AvroKeyboardConfig.csproj.
     static string AppDir()
@@ -93,8 +140,22 @@ public class MainWindowPaneWiringTests
 
     static string Xaml() => File.ReadAllText(Path.Combine(AppDir(), "MainWindow.xaml"));
 
+    static string LangCode() => File.ReadAllText(Path.Combine(AppDir(), "Pages", "LanguagePage.xaml.cs"));
+
     static int Count(string source, string pattern, RegexOptions options = RegexOptions.None)
         => Regex.Matches(source, pattern, options).Count;
+
+    /// The body of the method matched by signaturePattern (up to its
+    /// 4-space-indented closing brace).
+    static string MethodBody(string code, string signaturePattern)
+    {
+        var match = Regex.Match(code, signaturePattern + @"(?<body>.*?)\r?\n    \}",
+            RegexOptions.Singleline);
+        Assert.True(match.Success, $"Method body not found for: {signaturePattern}");
+        var body = match.Groups["body"].Value;
+        Assert.False(string.IsNullOrWhiteSpace(body), "Method body is empty");
+        return body;
+    }
 
     /// The body of ApplyPaneLayout() (up to its 4-space-indented closing brace).
     static string ApplyPaneLayoutBody(string code)

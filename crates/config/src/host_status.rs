@@ -5,8 +5,9 @@
 //! checker ([`crate::badge`]) instead of a new IPC protocol. The host holds
 //! `Local\AvroKeyboardConfig.SingleInstance` (see [`crate::single`]) for its
 //! whole lifetime, so the settings app trusts a published value only while
-//! that mutex exists and otherwise shows the PE's X.Y.Z base labelled as
-//! base (a host killed without Exit leaves a stale REG_SZ behind).
+//! that mutex exists and otherwise shows the PE FileVersion string (PE
+//! fallback normally full; suffix only for legacy base-only PE) (a host
+//! killed without Exit leaves a stale REG_SZ behind).
 
 use windows_registry::CURRENT_USER;
 
@@ -16,8 +17,9 @@ pub const KEY_HOST_VERSION: &str = "HostVersion";
 
 /// Full build version. release.yml sets `AVRO_FULL_VERSION` to the tag's
 /// full version (`X.Y.Z[-label.N]`) while the workspace version is stamped
-/// to the X.Y.Z base for the PE/MSI; without that variable (local builds)
-/// the workspace version is already the full pre-release version.
+/// to base for MSI ProductVersion + PE numeric fields (PE strings carry
+/// full via build.rs); without that variable (local builds) the workspace
+/// version is already the full pre-release version.
 pub const FULL_VERSION: &str = match option_env!("AVRO_FULL_VERSION") {
     // An empty/whitespace variable (a compose/CI default) must not publish
     // a blank About row - treat it like an unset one (same filter as the
