@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
@@ -55,10 +56,19 @@ public static class UpdateState
     public static string LastCheckText()
     {
         long? unix = LastCheckUnix();
-        if (unix is null or <= 0) return "Never";
+        return unix is null ? "Never" : LastCheckText(unix.Value);
+    }
+
+    /// Invariant ISO rendering (yyyy-MM-dd HH:mm, local wall time): every
+    /// locale reads 2026-12-20 the same way — "12/20" vs "20/12" ambiguity
+    /// dies with the locale-dependent "g" format (issue #108).
+    public static string LastCheckText(long unix)
+    {
+        if (unix <= 0) return "Never";
         try
         {
-            return DateTimeOffset.FromUnixTimeSeconds(unix.Value).LocalDateTime.ToString("g");
+            return DateTimeOffset.FromUnixTimeSeconds(unix).LocalDateTime
+                .ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
         }
         catch (ArgumentOutOfRangeException)
         {

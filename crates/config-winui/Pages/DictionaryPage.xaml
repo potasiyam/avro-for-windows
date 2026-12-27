@@ -43,7 +43,7 @@
                 <settings:SettingsCard.HeaderIcon>
                     <FontIcon Glyph="&#xE734;" />
                 </settings:SettingsCard.HeaderIcon>
-                <ToggleSwitch x:Name="LearnToggle" OnContent="" OffContent="" Toggled="LearnToggle_Toggled" AutomationProperties.Name="Learn words as you type" />
+                <ToggleSwitch x:Name="LearnToggle" OnContent="" OffContent="" Toggled="LearnToggle_Toggled" />
             </settings:SettingsCard>
 
             <TextBlock x:Name="EntriesHeader" Style="{StaticResource SectionHeader}" />
