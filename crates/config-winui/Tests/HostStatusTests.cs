@@ -23,6 +23,15 @@ public class HostStatusTests
             HostStatus.HostVersionText("0.0.1-alpha.5", "0.0.1", hostRunning: false, Suffix));
     }
 
+    [Fact]
+    public void Stopped_host_with_full_PE_string_shows_it_verbatim()
+    {
+        // #105: the host PE string now carries the full version, which does not
+        // parse as System.Version - no "(base)" suffix, shown as-is.
+        Assert.Equal("0.0.1-alpha.9",
+            HostStatus.HostVersionText(null, "0.0.1-alpha.9", hostRunning: false, Suffix));
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]

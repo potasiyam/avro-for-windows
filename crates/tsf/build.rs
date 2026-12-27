@@ -1,13 +1,21 @@
 //! Embed a VERSIONINFO resource so the shipped PE carries the crate
-//! (= workspace) version — PE stamping. winresource reads
-//! `env!("CARGO_PKG_VERSION")` on its own; only the descriptive strings
-//! are set here.
+//! (= workspace) version — PE stamping. winresource seeds the
+//! FileVersion/ProductVersion strings from `CARGO_PKG_VERSION` (the base
+//! in tag builds); we override both strings with `full` below. The numeric
+//! fixed fields stay base-derived.
 //!
 //! Also embeds the amber app icon: the TSF language-profile entry points
 //! its icon at this DLL's path, so the PE must carry assets/avro.ico or
 //! Windows renders a generic icon.
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=AVRO_FULL_VERSION");
+    println!("cargo:rerun-if-changed=build.rs");
+    let full = std::env::var("AVRO_FULL_VERSION")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+    println!("cargo:rustc-env=AVRO_FULL_VERSION={full}");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -39,6 +47,8 @@ fn main() {
         "FileDescription",
         "Avro Keyboard TSF text service (Bengali phonetic IME)",
     );
+    res.set("FileVersion", &full);
+    res.set("ProductVersion", &full);
     res.compile()
         .expect("compile VERSIONINFO resource (rc.exe from the Windows SDK)");
 }

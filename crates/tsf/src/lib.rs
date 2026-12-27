@@ -34,7 +34,7 @@ use windows::core::GUID;
 
 /// Version reported by the TIP's version-query COM interface (and stamped
 /// into the DLL's VERSIONINFO string table by build.rs).
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const VERSION: &str = env!("AVRO_FULL_VERSION");
 
 /// Bangla (Bangladesh) locale id — the DEFAULT profile language.
 pub const BANGLA_LANGID: u16 = 0x0845;
