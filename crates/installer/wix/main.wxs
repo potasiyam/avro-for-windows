@@ -328,6 +328,34 @@
                   Impersonate="no"
                   Return="ignore"/>
 
+    <!-- Remove the HKCU Run entry the host wrote (start at sign-in). It must be
+         an IMPERSONATED CA: the declarative RemoveRegistryValue rows would be
+         processed by the RemoveRegistryValues standard action in the server
+         context, where HKCU is SYSTEM's hive - the same reason DisableTIP above
+         is impersonated (see its comment). The exe comes from System64Folder,
+         so no unsafe-dir guard is needed (Directory is only the working dir,
+         and the CA runs before RemoveFiles). Skipped on
+         a major upgrade, like DisableTIP: the new host re-writes the entry at
+         its next start, and removing it mid-upgrade would silently drop
+         auto-start if the host never runs again. A deploy-tool uninstall that
+         runs as SYSTEM impersonates SYSTEM, so HKCU is still not the user's
+         hive and the entry survives - the same documented limit as DisableTIP.
+         The StartWithWindows choice marker under HKCU\...\OmicronLab\AvroKeyboard
+         is deliberately kept: it preserves an opt-out across a reinstall, and a
+         reinstall defaults on per the maintainer's ruling. -->
+    <CustomAction Id="RemoveHostRunEntry"
+                  Directory="INSTALLFOLDER"
+                  ExeCommand="[System64Folder]reg.exe delete &quot;HKCU\Software\Microsoft\Windows\CurrentVersion\Run&quot; /v AvroKeyboardHost /f"
+                  Execute="deferred"
+                  Impersonate="yes"
+                  Return="ignore"/>
+    <CustomAction Id="RemoveLegacyRunEntry"
+                  Directory="INSTALLFOLDER"
+                  ExeCommand="[System64Folder]reg.exe delete &quot;HKCU\Software\Microsoft\Windows\CurrentVersion\Run&quot; /v AvroKeyboardConfig /f"
+                  Execute="deferred"
+                  Impersonate="yes"
+                  Return="ignore"/>
+
     <!-- Runtime guard for the pinned install directory (#36 review, section
          E item 3). The pin above (no ConfigurableDirectory, no InstallDir
          dialog) removes every supported way to choose the folder, but MSI
@@ -390,6 +418,8 @@
            skipped for the same reason - the TIP registration is then left
            behind (see the CA's warning). -->
       <Custom Action="UnregisterTsfDll" Before="RemoveFiles" Condition="REMOVE AND NOT AVRO_INSTALLDIR_UNSAFE"/>
+      <Custom Action="RemoveHostRunEntry" After="UnregisterTsfDll" Condition="REMOVE AND NOT UPGRADINGPRODUCTCODE"/>
+      <Custom Action="RemoveLegacyRunEntry" After="RemoveHostRunEntry" Condition="REMOVE AND NOT UPGRADINGPRODUCTCODE"/>
       <Custom Action="override $(var.CloseAppsCA)" Before="DisableTIP"/>
       <RegisterFonts Sequence="5300"/>
       <UnregisterFonts Sequence="3400"/>

@@ -86,6 +86,7 @@ host settings launch: AvroKeyboardConfig.exe not found
 host startup: CreateWindowExW attempt {attempt} failed: {}
 host startup: CreateWindowExW failed 10x — exiting
 host startup: GetModuleHandleW(None) failed — exiting
+host startup: could not sync the start-with-Windows entry
 host toggle: {} (ok={} failure={:?})
 host toggle: completion without a queued outcome
 host toggle: ignored - previous toggle still running
