@@ -219,9 +219,9 @@ public sealed partial class LanguagePage : SettingsPage
             if (Persist.SaveModeSwitchKey($"0x{vk.Value:X}", mods.ToString()))
             {
                 RefreshHotkeyChips();
-                App.Main?.SetFooterHint(
-                    string.Format(Strings.S("footer_switches_fmt"),
-                                    string.Join("+", HotkeyFormat.ComboParts(vk.Value, mods))));
+                // #121 moved the footer text into FooterHint.For: refresh
+                // recomputes it from the saved combo and the active language.
+                App.Main?.RefreshFooterHint();
                 App.Main?.Toast.ShowOk(Strings.S("msg_hotkey_saved"));
             }
             else
