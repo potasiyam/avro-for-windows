@@ -1663,7 +1663,8 @@ impl TextService_Impl {
                             if self.request_sync_only(&ctx, SessionAction::Commit) {
                                 false
                             } else {
-                                self.request(&ctx, SessionAction::CommitThenInsert(sep)).is_ok()
+                                self.request(&ctx, SessionAction::CommitThenInsert(sep))
+                                    .is_ok()
                             }
                         }
                         None => {
