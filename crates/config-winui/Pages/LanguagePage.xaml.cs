@@ -1,6 +1,7 @@
 using AvroKeyboardConfig.Core;
 using AvroKeyboardConfig.Services;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Windows.System;
 
@@ -38,6 +39,9 @@ public sealed partial class LanguagePage : SettingsPage
         LocaleIn.Content = "bn-IN (বাংলা, ভারত)";
         PerAppCard.Header = Strings.S("perapp_title");
         PerAppCard.Description = Strings.S("perapp_sub");
+        // A11y names match the visible card headers (issue #103): the
+        // toggles carry no Header of their own, so bind the same strings.
+        AutomationProperties.SetName(PerAppToggle, Strings.S("perapp_title"));
         HotkeyCard.Header = Strings.S("hotkey_title");
         HotkeyCard.Description = Strings.S("hotkey_sub");
         ChangeHotkey.Content = Strings.S("btn_change");
@@ -46,15 +50,17 @@ public sealed partial class LanguagePage : SettingsPage
         HotkeyTip.Subtitle = Strings.S("capture_prompt");
         PillCard.Header = Strings.S("pill_title");
         PillCard.Description = Strings.S("pill_sub");
+        AutomationProperties.SetName(PillToggle, Strings.S("pill_title"));
         PillAppsCard.Header = Strings.S("pill_apps_title");
         PillAppsCard.Description = Strings.S("pill_apps_sub");
         PillAppsEmpty.Text = Strings.S("pill_apps_empty");
         RefreshPillApps();
         TkbCard.Header = Strings.S("tkb_title");
         TkbCard.Description = Strings.S("tkb_sub");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(TkbAwareToggle, Strings.S("tkb_title"));
+        AutomationProperties.SetName(TkbAwareToggle, Strings.S("tkb_title"));
         StartupCard.Header = Strings.S("startup_title");
         StartupCard.Description = Strings.S("startup_sub");
+        AutomationProperties.SetName(StartupToggle, Strings.S("startup_title"));
     }
 
     void LoadState()
@@ -86,8 +92,10 @@ public sealed partial class LanguagePage : SettingsPage
     void LangGroup_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (IsLoading) return;
+        var lang = LangGroup.SelectedIndex == 1 ? Lang.Bn : Lang.En;
+        if (lang == Strings.Current) return;
         // SetLang persists UiLang and raises LangChanged — the shell swaps live.
-        Strings.SetLang(LangGroup.SelectedIndex == 1 ? Lang.Bn : Lang.En);
+        Strings.SetLang(lang);
     }
 
     // ---- locale entry -------------------------------------------------------------
@@ -96,6 +104,7 @@ public sealed partial class LanguagePage : SettingsPage
     {
         if (IsLoading) return;
         var tag = LocaleGroup.SelectedIndex == 1 ? "bn-IN" : "bn-BD";
+        if (tag == Persist.LoadLocaleTag()) return;
         if (Persist.SaveLocaleTag(tag))
             App.Main?.Toast.ShowOk(string.Format(Strings.S("msg_locale_entry_fmt"), tag));
     }

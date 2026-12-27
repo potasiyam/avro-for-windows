@@ -41,7 +41,7 @@
                 <settings:SettingsCard.HeaderIcon>
                     <SymbolIcon Symbol="World" />
                 </settings:SettingsCard.HeaderIcon>
-                <ToggleSwitch x:Name="PerAppToggle" OnContent="" OffContent="" Toggled="PerAppToggle_Toggled" AutomationProperties.Name="Use a different input method for each app window" />
+                <ToggleSwitch x:Name="PerAppToggle" OnContent="" OffContent="" Toggled="PerAppToggle_Toggled" />
             </settings:SettingsCard>
 
             <TextBlock x:Name="HotkeyHeader" Style="{StaticResource SectionHeader}" />
@@ -89,7 +89,7 @@
                 <settings:SettingsCard.HeaderIcon>
                     <SymbolIcon Symbol="TouchPointer" />
                 </settings:SettingsCard.HeaderIcon>
-                <ToggleSwitch x:Name="PillToggle" OnContent="" OffContent="" Toggled="PillToggle_Toggled" AutomationProperties.Name="Touch mode pill" />
+                <ToggleSwitch x:Name="PillToggle" OnContent="" OffContent="" Toggled="PillToggle_Toggled" />
             </settings:SettingsCard>
             <settings:SettingsCard x:Name="PillAppsCard">
                 <settings:SettingsCard.HeaderIcon>
@@ -104,7 +104,7 @@
                 <settings:SettingsCard.HeaderIcon>
                     <SymbolIcon Symbol="TouchPointer" />
                 </settings:SettingsCard.HeaderIcon>
-                <ToggleSwitch x:Name="TkbAwareToggle" OnContent="" OffContent="" Toggled="TkbAwareToggle_Toggled" AutomationProperties.Name="Touch keyboard state in the tray" />
+                <ToggleSwitch x:Name="TkbAwareToggle" OnContent="" OffContent="" Toggled="TkbAwareToggle_Toggled" />
             </settings:SettingsCard>
 
             <TextBlock x:Name="StartupHeader" Style="{StaticResource SectionHeader}" />
@@ -112,7 +112,7 @@
                 <settings:SettingsCard.HeaderIcon>
                     <SymbolIcon Symbol="Play" />
                 </settings:SettingsCard.HeaderIcon>
-                <ToggleSwitch x:Name="StartupToggle" OnContent="" OffContent="" Toggled="StartupToggle_Toggled" AutomationProperties.Name="Start with Windows" />
+                <ToggleSwitch x:Name="StartupToggle" OnContent="" OffContent="" Toggled="StartupToggle_Toggled" />
             </settings:SettingsCard>
 
             <!-- A flyout-style tip, not flow content: it is the last child of
