@@ -15,7 +15,8 @@
 #     sanitized to '?'), feat (#34) with a 'BREAKING CHANGE:' body footer,
 #     a (#38) fix committed twice (dedupe)
 #   - docs (#39) on a side branch carrying a NEWER-VERSION tag v0.0.9 that
-#     must NOT become the alpha.10 base (describe --first-parent skips it)
+#     must NOT become the alpha.10 base (the base is the next-older v* tag
+#     by VERSION order, so a newer tag is skipped regardless of ancestry)
 #   - 'merge main into branch' (dropped as a merge commit), junk tag
 #     scratch-1 (ignored: no v[0-9]* match), annotated tag
 #     v0.0.1-alpha.10 at HEAD

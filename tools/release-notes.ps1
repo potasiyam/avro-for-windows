@@ -39,11 +39,23 @@
 #     present in squash-merge subjects is kept verbatim.
 #   - Subjects dedupe case-insensitively on the trimmed subject, keeping
 #     the first (cherry-pick copies collapse).
-#   - The BASE tag comes from `git describe --tags --abbrev=0
-#     --first-parent --match 'v[0-9]*' --exclude <Tag> HEAD`. The
-#     --first-parent walk is what keeps a newer tag merged in from main
-#     from becoming the base; the --exclude is what keeps the release tag
-#     itself (which CI checks out) from making the delta empty.
+#   - The BASE tag is the immediately older v* tag by VERSION order,
+#     regardless of ancestry: `git tag --list 'v[0-9]*' --sort=-v:refname`
+#     lists the tags newest-first, and the entry after the release tag is
+#     the base. The list is version-sorted with `versionsort.suffix=-`
+#     pinned because git otherwise ranks a same-base PRERELEASE above its
+#     final (`v0.0.1-rc1` after `v0.0.1`), which would make the first
+#     stable tag look like the oldest one; the pin APPENDS to any existing
+#     versionsort.suffix entries, so a user's global versionsort.* config
+#     can no longer re-order the list in practice (only an explicitly
+#     configured empty-string suffix could still interfere). Version order
+#     subsumes the old --first-parent rationale (a newer tag can never be
+#     the base) and additionally catches a release-branch tag whose
+#     content shipped but which is not an ancestor of main (the old
+#     describe --first-parent walk never sees it). If the release tag
+#     itself is not in the list (a dispatch rehearsal with an arbitrary
+#     -Tag), the old describe-based lookup stays as fallback; no base at
+#     all renders first-release mode.
 #   - Shallow clones fail closed: describe/log on missing history silently
 #     read as "no changes".
 #   - Output hygiene: non-ASCII sanitized to '?', LF-only line endings,
@@ -135,13 +147,44 @@ if ($tagParsed.ExitCode -ne 0) {
     'the delta is computed against HEAD, not the tag')
 }
 
-# --- Base: previous tag on the FIRST-PARENT chain, excluding the release tag ---
-$describe = Invoke-GitCapture -Directory $RepoDir -GitArgs @(
-  '--no-pager', 'describe', '--tags', '--abbrev=0', '--first-parent',
-  '--match=v[0-9]*', ('--exclude=' + $Tag), 'HEAD')
+# --- Base: the next-older v* tag by VERSION order, across ALL tags ---
+# --sort=-v:refname lists v-tags newest-first by version, so the entry
+# AFTER the release tag is its version predecessor even when that tag
+# lives on a release branch that never merged back into main (a describe
+# --first-parent walk cannot see it). versionsort.suffix=- is PINNED on
+# the call: git's plain version sort ranks a same-base prerelease ABOVE
+# its final (v0.0.1-rc1 after v0.0.1), which would make the first stable
+# tag the LAST list entry and silently render first-release mode; the
+# pin APPENDS to any existing versionsort.suffix entries, so a global
+# versionsort.* config can no longer re-order the list in practice (only
+# an explicitly configured empty-string suffix could still interfere).
+# Deterministic: the immediately older v* tag by version order,
+# regardless of ancestry.
+$vTags = Invoke-GitCapture -Directory $RepoDir -GitArgs @(
+  '-c', 'versionsort.suffix=-', '--no-pager', 'tag', '--list', 'v[0-9]*',
+  '--sort=-v:refname')
 $base = ''
-if ($describe.ExitCode -eq 0 -and $describe.StdOut.Trim()) {
-  $base = $describe.StdOut.Trim()
+$tagInList = $false
+if ($vTags.ExitCode -eq 0 -and $vTags.StdOut.Trim()) {
+  $names = @($vTags.StdOut.Trim() -split "`n")
+  for ($i = 0; $i -lt $names.Count; $i++) {
+    if ($names[$i].Trim() -ceq $Tag) {
+      $tagInList = $true
+      if ($i + 1 -lt $names.Count) { $base = $names[$i + 1].Trim() }
+      break
+    }
+  }
+}
+if (-not $base -and -not $tagInList) {
+  # The release tag is not a v* tag at all (e.g. a dispatch rehearsal with
+  # an arbitrary -Tag): keep the old first-parent describe lookup so
+  # rehearsal behaviour is unchanged.
+  $describe = Invoke-GitCapture -Directory $RepoDir -GitArgs @(
+    '--no-pager', 'describe', '--tags', '--abbrev=0', '--first-parent',
+    '--match=v[0-9]*', ('--exclude=' + $Tag), 'HEAD')
+  if ($describe.ExitCode -eq 0 -and $describe.StdOut.Trim()) {
+    $base = $describe.StdOut.Trim()
+  }
 }
 
 $mode = 'delta'

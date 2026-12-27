@@ -1,8 +1,9 @@
 # tools/tests/test-release-notes.ps1 - plain PowerShell test runner (NO Pester)
-# for tools/release-notes.ps1. Builds deterministic fixture repos with
-# build-release-notes-fixture.ps1 and asserts the seven contracts:
-#   1. base(v0.0.1-alpha.10) == v0.0.1-alpha.9 despite the newer mainline tag
-#      v0.0.9 merged in on a side branch; the junk tag scratch-1 is ignored.
+# for tools/release-notes.ps1. Builds deterministic fixture repos (the
+# shared builder plus inline fixtures) and asserts the nine contracts:
+#   1. base(v0.0.1-alpha.10) == v0.0.1-alpha.9 despite the newer mainline
+#      tag v0.0.9 merged in on a side branch (version order keeps a newer
+#      tag out of the base); the junk tag scratch-1 is ignored.
 #   2. base(v0.0.1-alpha.9) == v0.0.1-alpha.8 with alpha.8 LIGHTWEIGHT.
 #   3. A single-tag repo renders first-release mode (full history, explicit
 #      header, no compare link) and needs no origin remote.
@@ -15,6 +16,13 @@
 #   6. A depth-1 clone exits non-zero with the actionable
 #      'git fetch --unshallow' message and writes no notes file.
 #   7. Two runs are byte-identical.
+#   8. A release-branch tag that never merged into main is still the base:
+#      the base is the newest v* tag by VERSION order older than the
+#      release tag, across ALL tags (alpha.2 -> base of alpha.3).
+#   9. The first STABLE tag ranks above its prereleases: the tag list is
+#      version-sorted with versionsort.suffix=- pinned, so
+#      base(v0.0.1) == v0.0.1-alpha.2 instead of a silent first-release
+#      mode.
 # Temp root: $env:AVRO_TEST_TMP overrides; fallback is the machine temp dir.
 # Usage:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\tests\test-release-notes.ps1 [-Keep]
@@ -160,6 +168,85 @@ $r3 = Invoke-Notes -Dir $single -Tag 'v0.0.1-alpha.1' -OutFile $out3
 Check '3. single-tag repo (no origin remote) exits 0' ($r3.Exit -eq 0)
 $text3 = [System.IO.File]::ReadAllText($out3)
 Check '3b. first-release header + full history, no compare link' (($text3.StartsWith('## Changes since project start (first release)')) -and ($text3.Contains('- (#1) the only feature')) -and (-not $text3.Contains('**Full diff:**')))
+
+# --- assertion 8: a release-branch tag that never merged into main ---
+# v0.0.1-alpha.2 sits on a side branch off the root and is NOT an ancestor
+# of main, yet its content shipped. Cutting v0.0.1-alpha.3 on main must use
+# it as the base: the newest v* tag by VERSION order older than the release
+# tag, across ALL tags. The old describe --first-parent walk never saw the
+# unmerged tag and fell back to v0.0.1-alpha.1: the header and the compare
+# link then named the wrong base (in this fixture the bullet list happens
+# to match either way - (#1) is alpha.1's own commit, so the base range
+# never lists it).
+$rb = Join-Path $runDir 'fixture-release-branch'
+& git init --quiet -b main $rb
+if ($LASTEXITCODE -ne 0) { Write-Error 'git init (release-branch fixture) failed'; exit 1 }
+& git -C $rb config user.name 'Fixture Author'
+& git -C $rb config user.email 'fixture@example.com'
+& git -C $rb config commit.gpgsign false
+$env:GIT_AUTHOR_DATE = '2026-01-01T00:30:00 +0000'
+$env:GIT_COMMITTER_DATE = '2026-01-01T00:30:00 +0000'
+Set-Content -LiteralPath (Join-Path $rb 'r.txt') -Value 'root' -Encoding Ascii -NoNewline
+& git -C $rb add -- r.txt
+& git -C $rb commit --quiet -m 'feat: (#1) the root feature'
+& git -C $rb tag v0.0.1-alpha.1
+& git -C $rb checkout --quiet -b release/alpha.2
+$env:GIT_AUTHOR_DATE = '2026-01-01T00:31:00 +0000'
+$env:GIT_COMMITTER_DATE = '2026-01-01T00:31:00 +0000'
+Set-Content -LiteralPath (Join-Path $rb 'f2.txt') -Value 'x' -Encoding Ascii -NoNewline
+& git -C $rb add -- f2.txt
+& git -C $rb commit --quiet -m 'fix: (#2) the release-branch fix'
+& git -C $rb tag v0.0.1-alpha.2
+& git -C $rb checkout --quiet main
+$env:GIT_AUTHOR_DATE = '2026-01-01T00:32:00 +0000'
+$env:GIT_COMMITTER_DATE = '2026-01-01T00:32:00 +0000'
+Set-Content -LiteralPath (Join-Path $rb 'f3.txt') -Value 'x' -Encoding Ascii -NoNewline
+& git -C $rb add -- f3.txt
+& git -C $rb commit --quiet -m 'feat: (#3) the next mainline feature'
+& git -C $rb tag v0.0.1-alpha.3
+$out8 = Join-Path $runDir 'release-branch.md'
+$r8 = Invoke-Notes -Dir $rb -Tag 'v0.0.1-alpha.3' -OutFile $out8 -Slug 'example/fixture'
+Check '8. release-branch-tag fixture run exits 0' ($r8.Exit -eq 0)
+$text8 = [System.IO.File]::ReadAllText($out8)
+Check '8b. base(v0.0.1-alpha.3) == v0.0.1-alpha.2 though alpha.2 never merged into main' ($text8.StartsWith('## Changes since v0.0.1-alpha.2'))
+Check '8c. delta lists the mainline (#3) and the compare link names alpha.2, not the unmerged (#2) or shipped (#1)' (($text8.Contains('- (#3) the next mainline feature')) -and ($text8.Contains('**Full diff:** https://github.com/example/fixture/compare/v0.0.1-alpha.2...v0.0.1-alpha.3')) -and (-not $text8.Contains('(#1)')) -and (-not $text8.Contains('(#2)')))
+
+# --- assertion 9: first STABLE tag after prereleases ---
+# v0.0.1 must rank ABOVE v0.0.1-alpha.* for the base search: git's plain
+# version sort ranks a same-base prerelease ABOVE its final, so without
+# the versionsort.suffix=- pin the first stable tag lands LAST in the
+# list, the code finds no older entry and silently renders first-release
+# mode. The pin makes base(v0.0.1) == v0.0.1-alpha.2.
+$st = Join-Path $runDir 'fixture-stable-tag'
+& git init --quiet -b main $st
+if ($LASTEXITCODE -ne 0) { Write-Error 'git init (stable-tag fixture) failed'; exit 1 }
+& git -C $st config user.name 'Fixture Author'
+& git -C $st config user.email 'fixture@example.com'
+& git -C $st config commit.gpgsign false
+$env:GIT_AUTHOR_DATE = '2026-01-01T00:40:00 +0000'
+$env:GIT_COMMITTER_DATE = '2026-01-01T00:40:00 +0000'
+Set-Content -LiteralPath (Join-Path $st 'r.txt') -Value 'root' -Encoding Ascii -NoNewline
+& git -C $st add -- r.txt
+& git -C $st commit --quiet -m 'feat: (#1) the root feature'
+& git -C $st tag v0.0.1-alpha.1
+$env:GIT_AUTHOR_DATE = '2026-01-01T00:41:00 +0000'
+$env:GIT_COMMITTER_DATE = '2026-01-01T00:41:00 +0000'
+Set-Content -LiteralPath (Join-Path $st 'f2.txt') -Value 'x' -Encoding Ascii -NoNewline
+& git -C $st add -- f2.txt
+& git -C $st commit --quiet -m 'fix: (#2) the second fix'
+& git -C $st tag v0.0.1-alpha.2
+$env:GIT_AUTHOR_DATE = '2026-01-01T00:42:00 +0000'
+$env:GIT_COMMITTER_DATE = '2026-01-01T00:42:00 +0000'
+Set-Content -LiteralPath (Join-Path $st 'f3.txt') -Value 'x' -Encoding Ascii -NoNewline
+& git -C $st add -- f3.txt
+& git -C $st commit --quiet -m 'feat: (#3) the first stable release'
+& git -C $st tag v0.0.1
+$out9s = Join-Path $runDir 'stable-tag.md'
+$r9s = Invoke-Notes -Dir $st -Tag 'v0.0.1' -OutFile $out9s -Slug 'example/fixture'
+Check '9. stable-tag fixture run exits 0' ($r9s.Exit -eq 0)
+$text9s = [System.IO.File]::ReadAllText($out9s)
+Check '9b. base(v0.0.1) == v0.0.1-alpha.2 (stable ranks above its prereleases)' ($text9s.StartsWith('## Changes since v0.0.1-alpha.2'))
+Check '9c. delta lists (#3) and the compare link names v0.0.1-alpha.2...v0.0.1' (($text9s.Contains('- (#3) the first stable release')) -and ($text9s.Contains('**Full diff:** https://github.com/example/fixture/compare/v0.0.1-alpha.2...v0.0.1')))
 
 # --- assertion 5: re-tag of the same commit ---
 $fx2 = New-TestFixture -Name 'fixture-retag'
