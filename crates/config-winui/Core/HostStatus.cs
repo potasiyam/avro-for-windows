@@ -16,6 +16,61 @@ public static class HostStatus
     /// (e.g. 0.0.1-alpha.5) on startup and on every status re-publish.
     public const string KeyHostVersion = "HostVersion";
 
+    /// REG_SZ under Persist.AppKey: the host's registration outcome for the
+    /// mode-switch combo, stamped with the settings version it applied to
+    /// ("{vk}|{mods}|{ok}|{version}", decimal). Rust twin:
+    /// crates/config/src/host_status.rs.
+    public const string KeyModeSwitchHotkeyStatus = "ModeSwitchHotkeyStatus";
+
+    public enum HotkeyRegVerdict { Pending, Confirmed, Failed, Unknown }
+
+    public readonly record struct ParsedHotkeyStatus(uint Vk, uint Mods, bool Ok, uint Version);
+
+    public static bool TryParseHotkeyStatus(string? published, out ParsedHotkeyStatus status)
+    {
+        status = default;
+        if (string.IsNullOrEmpty(published)) return false;
+        var parts = published.Split('|');
+        if (parts.Length != 4) return false;
+        if (!uint.TryParse(parts[0], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out uint vk)) return false;
+        if (!uint.TryParse(parts[1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out uint mods)) return false;
+        bool ok;
+        if (parts[2] == "0") ok = false;
+        else if (parts[2] == "1") ok = true;
+        else return false;
+        if (!uint.TryParse(parts[3], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out uint version)) return false;
+        status = new ParsedHotkeyStatus(vk, mods, ok, version);
+        return true;
+    }
+
+    /// Pure verdict for one just-saved combo (issue #115): Failed only on an
+    /// exact (vk, mods, version) match with ok=0; Unknown when no host runs
+    /// (a stale status must never warn); Pending while the host has not yet
+    /// published for this save.
+    public static HotkeyRegVerdict HotkeyRegistrationVerdict(
+        string? published, uint vk, uint mods, uint settingsVersion, bool hostRunning)
+    {
+        if (!hostRunning) return HotkeyRegVerdict.Unknown;
+        if (!TryParseHotkeyStatus(published, out var s)) return HotkeyRegVerdict.Pending;
+        if (s.Vk != vk || s.Mods != mods || s.Version != settingsVersion)
+            return HotkeyRegVerdict.Pending;
+        return s.Ok ? HotkeyRegVerdict.Confirmed : HotkeyRegVerdict.Failed;
+    }
+
+    /// The host's published hotkey status, or null when absent/unreadable.
+    public static string? PublishedHotkeyStatus()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(Persist.AppKey);
+            return key?.GetValue(KeyModeSwitchHotkeyStatus) as string;
+        }
+        catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     /// The mutex the host holds for its whole lifetime (Rust:
     /// crates/config/src/single.rs::MUTEX_NAME). A published version is
     /// trusted only while this exists, so a host killed without Exit cannot

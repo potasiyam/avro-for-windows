@@ -342,7 +342,7 @@ public static class Persist
     /// its next settings event (host main.rs load_combo) and the DLL writes
     /// ModeOpen per mode switch, so deleting them leaves the tray badge, the
     /// About host row and the input-mode mirror dead until then.
-    internal static readonly string[] HostPublishedValues = { "BadgeHwnd", "HostVersion", "ModeOpen" };
+    internal static readonly string[] HostPublishedValues = { "BadgeHwnd", "HostVersion", "ModeOpen", "ModeSwitchHotkeyStatus" };
 
     /// The value names a reset deletes: everything present except the
     /// host-published mirror. Internal: pure, unit-tested against a fake list.

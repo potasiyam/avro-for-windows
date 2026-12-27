@@ -61,6 +61,53 @@ pub fn unpublish_host_version() {
     }
 }
 
+/// REG_SZ under `persist::APP_KEY`: the host's mode-switch hotkey registration
+/// outcome for one settings version — "{vk}|{mods}|{ok}|{settings_version}"
+/// (decimal; ok is 1/0). Published on every `load_combo` (startup + settings
+/// reload) so the settings app can verify a just-saved combo actually
+/// registered (issue #115). C# twin: `Core/HostStatus.KeyModeSwitchHotkeyStatus`.
+pub const KEY_MODE_SWITCH_HOTKEY_STATUS: &str = "ModeSwitchHotkeyStatus";
+
+/// Encode one registration status (see [`KEY_MODE_SWITCH_HOTKEY_STATUS`]).
+pub fn encode_hotkey_status(vk: u32, mods: u32, ok: bool, settings_version: u32) -> String {
+    format!("{vk}|{mods}|{}|{settings_version}", u8::from(ok))
+}
+
+/// Parse a published status; strict — exactly four decimal fields, ok 0/1.
+pub fn parse_hotkey_status(s: &str) -> Option<(u32, u32, bool, u32)> {
+    let mut parts = s.split('|');
+    let vk: u32 = parts.next()?.parse().ok()?;
+    let mods: u32 = parts.next()?.parse().ok()?;
+    let ok = match parts.next() {
+        Some("0") => false,
+        Some("1") => true,
+        _ => return None,
+    };
+    let version: u32 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((vk, mods, ok, version))
+}
+
+/// Publish the registration outcome for the combo `load_combo` just applied.
+pub fn publish_hotkey_status(vk: u32, mods: u32, ok: bool, settings_version: u32) {
+    if let Ok(key) = CURRENT_USER.create(crate::persist::APP_KEY) {
+        let _ = key.set_string(
+            KEY_MODE_SWITCH_HOTKEY_STATUS,
+            &encode_hotkey_status(vk, mods, ok, settings_version),
+        );
+    }
+}
+
+/// Remove the published status on a clean host exit (liveness gate in the
+/// settings app covers a host that was killed instead).
+pub fn unpublish_hotkey_status() {
+    if let Ok(key) = CURRENT_USER.create(crate::persist::APP_KEY) {
+        let _ = key.remove_value(KEY_MODE_SWITCH_HOTKEY_STATUS);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,6 +135,59 @@ mod tests {
         if let Some(v) = before {
             if let Ok(key) = CURRENT_USER.create(crate::persist::APP_KEY) {
                 let _ = key.set_string(KEY_HOST_VERSION, &v);
+            }
+        }
+    }
+
+    #[test]
+    fn hotkey_status_encode_parse_round_trip() {
+        assert_eq!(
+            parse_hotkey_status(&encode_hotkey_status(123, 2, true, 7)),
+            Some((123, 2, true, 7))
+        );
+        assert_eq!(
+            parse_hotkey_status(&encode_hotkey_status(0, 0, false, 0)),
+            Some((0, 0, false, 0))
+        );
+    }
+
+    #[test]
+    fn hotkey_status_parse_rejects_garbage() {
+        for bad in [
+            "",
+            "1|2|3",
+            "1|2|1|3|4",
+            "a|2|1|3",
+            "1|2|2|3",
+            "1|2|1|-3",
+            " 1|2|1|3",
+        ] {
+            assert_eq!(parse_hotkey_status(bad), None, "rejected: {bad:?}");
+        }
+    }
+
+    #[test]
+    fn hotkey_status_publish_unpublish_round_trip() {
+        // Net-zero: snapshot/restore like the HostVersion round-trip.
+        let before = CURRENT_USER
+            .open(crate::persist::APP_KEY)
+            .ok()
+            .and_then(|k| k.get_string(KEY_MODE_SWITCH_HOTKEY_STATUS).ok());
+        publish_hotkey_status(123, 2, true, 7);
+        let written = CURRENT_USER
+            .open(crate::persist::APP_KEY)
+            .and_then(|k| k.get_string(KEY_MODE_SWITCH_HOTKEY_STATUS))
+            .expect("ModeSwitchHotkeyStatus REG_SZ after publish");
+        assert_eq!(written, "123|2|1|7");
+        unpublish_hotkey_status();
+        let absent = CURRENT_USER
+            .open(crate::persist::APP_KEY)
+            .map(|k| k.get_string(KEY_MODE_SWITCH_HOTKEY_STATUS).is_err())
+            .unwrap_or(true);
+        assert!(absent, "unpublish removes the value");
+        if let Some(v) = before {
+            if let Ok(key) = CURRENT_USER.create(crate::persist::APP_KEY) {
+                let _ = key.set_string(KEY_MODE_SWITCH_HOTKEY_STATUS, &v);
             }
         }
     }

@@ -1,5 +1,6 @@
 using AvroKeyboardConfig.Core;
 using AvroKeyboardConfig.Services;
+using DispatcherQueueTimer = Microsoft.UI.Dispatching.DispatcherQueueTimer;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -192,6 +193,7 @@ public sealed partial class LanguagePage : SettingsPage
             RefreshHotkeyChips();
             App.Main?.RefreshFooterHint();
             App.Main?.Toast.ShowOk(Strings.S("msg_hotkey_saved"));
+            WatchHotkeyRegistration(vk.Value, mods);
         }
         EndCapture();
     }
@@ -200,6 +202,54 @@ public sealed partial class LanguagePage : SettingsPage
     {
         _capturing = false;
         CaptureBox.Visibility = Visibility.Collapsed;
+    }
+
+    // ---- registration watch (#115) -------------------------------------------
+    //
+    // The save toast above is instant; the host re-registers asynchronously
+    // and may fail (combo owned elsewhere). Watch the host-published status
+    // for this save's version: a confirmed failure supersedes the OK toast
+    // with an error; success/timeout/host-down stay silent (the combo IS
+    // saved to the registry either way and registers on the next host start).
+    DispatcherQueueTimer? _hotkeyWatchTimer;
+    int _hotkeyWatchTicks;
+
+    void WatchHotkeyRegistration(uint vk, uint mods)
+    {
+        uint version = Reload.SettingsVersion();
+        _hotkeyWatchTimer?.Stop();
+        _hotkeyWatchTimer = DispatcherQueue.CreateTimer();
+        _hotkeyWatchTicks = 0;
+        _hotkeyWatchTimer.Interval = TimeSpan.FromMilliseconds(100);
+        _hotkeyWatchTimer.Tick += (_, _) =>
+        {
+            try
+            {
+                _hotkeyWatchTicks++;
+                if (Reload.SettingsVersion() != version)
+                {
+                    _hotkeyWatchTimer.Stop(); // a newer save owns the toast now
+                    return;
+                }
+                var verdict = HostStatus.HotkeyRegistrationVerdict(
+                    HostStatus.PublishedHotkeyStatus(), vk, mods, version, HostStatus.HostRunning());
+                if (verdict == HostStatus.HotkeyRegVerdict.Failed)
+                {
+                    App.Main?.Toast.ShowError(Strings.S("msg_hotkey_register_failed"));
+                    _hotkeyWatchTimer.Stop();
+                }
+                else if (verdict == HostStatus.HotkeyRegVerdict.Confirmed || _hotkeyWatchTicks >= 20)
+                {
+                    _hotkeyWatchTimer.Stop();
+                }
+            }
+            catch
+            {
+                // Registry unreachable mid-watch: stop rather than tick forever.
+                _hotkeyWatchTimer?.Stop();
+            }
+        };
+        _hotkeyWatchTimer.Start();
     }
 
     // ---- touch mode pill (#133 Ruling C) ------------------------------------------

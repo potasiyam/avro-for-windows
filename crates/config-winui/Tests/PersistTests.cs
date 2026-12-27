@@ -423,7 +423,7 @@ public class PersistResetScopingTests
         string[] present =
         {
             "EnableJoNukta", "UiLang", "SettingsVersion",
-            "BadgeHwnd", "HostVersion", "ModeOpen",
+            "BadgeHwnd", "HostVersion", "ModeOpen", "ModeSwitchHotkeyStatus",
         };
 
         var toReset = Persist.ValuesToReset(present);
@@ -434,12 +434,13 @@ public class PersistResetScopingTests
         Assert.DoesNotContain("BadgeHwnd", toReset);
         Assert.DoesNotContain("HostVersion", toReset);
         Assert.DoesNotContain("ModeOpen", toReset);
+        Assert.DoesNotContain("ModeSwitchHotkeyStatus", toReset);
     }
 
     [Fact]
     public void Reset_scoping_matches_host_values_case_insensitively()
     {
-        Assert.Empty(Persist.ValuesToReset(new[] { "modeopen", "BADGEHWND", "hostversion" }));
+        Assert.Empty(Persist.ValuesToReset(new[] { "modeopen", "BADGEHWND", "hostversion", "MODESWITCHHOTKEYSTATUS" }));
     }
 }
 
