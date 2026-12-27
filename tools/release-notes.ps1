@@ -81,7 +81,11 @@ function Invoke-GitCapture {
   param([Parameter(Mandatory = $true)][string]$Directory, [Parameter(Mandatory = $true)][string[]]$GitArgs)
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = 'git'
-  $quoted = @()
+  # Pin the log encoding: a user/global i18n.logoutputencoding would make git
+  # emit non-UTF-8 bytes that the UTF-8 reader below cannot decode.
+  $quoted = @('-c', 'i18n.logoutputencoding=UTF-8')
+  # Args are flags/refnames/ranges only (refnames cannot hold spaces or
+  # backslashes), so the simple quoting below is not reached by hostile input.
   foreach ($a in $GitArgs) {
     if ($a -match '\s') { $quoted += ('"' + ($a -replace '"', '\"') + '"') } else { $quoted += $a }
   }
@@ -200,7 +204,9 @@ if ($mode -ne 'no-changes') {
       $isBang = $m.Groups['bang'].Success
       $rest = $m.Groups['rest'].Value.Trim()
     }
-    $breakingBody = ($body -match '(?m)^BREAKING[ -]CHANGE:')
+    # Uppercase only, per the conventional-commit footer spec: -match is
+    # case-INSENSITIVE in PowerShell, so use the .NET regex explicitly.
+    $breakingBody = [regex]::IsMatch($body, '(?m)^BREAKING[ -]CHANGE:')
     if ($isBang -or $breakingBody) {
       $section = 'Breaking changes'
     } elseif ($type -eq 'feat') {
