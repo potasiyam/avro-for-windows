@@ -477,6 +477,13 @@ impl Engine {
         self.predicting
     }
 
+    /// Whether the user explicitly moved the prediction selection (arrows,
+    /// Tab, paging, click-select) since entry — the intent signal for
+    /// Enter-pick vs Enter-release (#132).
+    pub fn manually_selected(&self) -> bool {
+        self.manually_selected
+    }
+
     /// Top-`k` successors of the last committed word (the prediction
     /// primitive). Empty without an LM or history.
     pub fn predict_next(&self, k: usize) -> Vec<String> {
@@ -872,12 +879,18 @@ impl Engine {
     pub fn is_key_needed(&self, vk: u32, wchar: char, composing: bool) -> bool {
         // Predicting: TYPING WINS — every phonetic key (letters AND
         // digits) dismisses and starts the next word. Picking is explicit:
-        // Enter inserts the SELECTED row (arrows move it), Esc dismisses;
-        // only space/backspace/caret-Left/Right pass (and dismiss).
+        // Enter inserts the SELECTED row only when the user navigated the
+        // strip (`manually_selected`); a passive strip releases Enter to
+        // the app. Esc dismisses; only space/backspace/caret-Left/Right
+        // (and passive Enter) pass (and dismiss).
         if self.predicting {
             return match vk {
                 0x26 | 0x28 => true, // Up / Down: move the selection
-                0x0D => true,        // Enter: insert the selected row
+                // Enter: insert the selected row ONLY when the user
+                // navigated the strip; a passive strip (just entered by a
+                // Space commit) must release Enter to the app — chat-send
+                // must not be hijacked by a strip the user never touched (#132).
+                0x0D => self.manually_selected,
                 0x09 => true,        // Tab: cycle
                 0x21 | 0x22 => true, // PageUp / PageDown
                 0x1B => true,        // Esc: dismiss

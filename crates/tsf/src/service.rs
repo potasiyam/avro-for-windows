@@ -1347,7 +1347,16 @@ impl TextService_Impl {
         // ownerless.
         if self.uiless_active.get() && self.integrated_style.get() {
             match vk {
-                VK_UP | VK_DOWN | VK_ESCAPE | VK_RETURN => return BOOL(0),
+                VK_UP | VK_DOWN | VK_ESCAPE => return BOOL(0),
+                // #132: yield Enter to the element unless the user navigated
+                // the prediction strip — a passive strip releases Enter to
+                // the key sink and on through to the app.
+                VK_RETURN => {
+                    let e = self.engine.borrow();
+                    if !predicting_enter_picks(e.predicting(), e.manually_selected()) {
+                        return BOOL(0);
+                    }
+                }
                 _ => {}
             }
         }
@@ -2313,12 +2322,21 @@ impl TextService_Impl {
 
     /// UILess `Finalize`/`Abort`: commit the word (Avro keeps the word).
     pub(crate) fn finalize_uiless(&self, _commit: bool) {
-        // While Predicting the element's Enter picks the selected row
+        // #132: a passive Predicting strip must not pick on finalize —
+        // dismiss it and return (no in-flight word to commit either).
+        let passive_predicting = {
+            let engine = self.engine.borrow();
+            engine.predicting() && !engine.manually_selected()
+        };
+        if passive_predicting {
+            self.dismiss_predictions();
+            return;
+        }
+        // While Predicting (navigated) the element's Enter picks the selected row
         // (chained) — there is no in-flight word to finalize.
         let picked = {
             let engine = self.engine.borrow();
-            engine
-                .predicting()
+            predicting_enter_picks(engine.predicting(), engine.manually_selected())
                 .then(|| engine.selected_index().unwrap_or(0))
         };
         if let Some(idx) = picked {
@@ -2607,6 +2625,13 @@ enum NonEatenAction {
     DismissPredictions,
     /// Nothing to do.
     PassThrough,
+}
+
+/// #132: Enter picks a prediction only from a strip the user navigated to;
+/// a passive strip (entered by a Space commit, default row) releases Enter
+/// so chat-send/newline keep their meaning.
+pub(crate) fn predicting_enter_picks(predicting: bool, manually_selected: bool) -> bool {
+    predicting && manually_selected
 }
 
 fn non_eaten_key_action(
@@ -4241,6 +4266,15 @@ mod tests {
             }
         }
 
+        fn send_test_key(
+            svc: &windows::core::ComObject<TextService>,
+            ctx: &ITfContext,
+            vk: usize,
+        ) -> BOOL {
+            let sink: ITfKeyEventSink = svc.to_interface();
+            unsafe { sink.OnTestKeyDown(ctx, WPARAM(vk), LPARAM(0)).unwrap() }
+        }
+
         #[test]
         fn predict_on_commit_enters_predicting_with_lm_successors() {
             let svc = bare_service(
@@ -4350,6 +4384,81 @@ mod tests {
                 "empty history -> inert even with Predict ON + LM"
             );
             assert!(svc.engine.borrow().last_candidates().is_empty());
+        }
+
+        #[test]
+        fn predicting_enter_picks_table() {
+            assert!(predicting_enter_picks(true, true));
+            assert!(!predicting_enter_picks(true, false));
+            assert!(!predicting_enter_picks(false, true));
+            assert!(!predicting_enter_picks(false, false));
+        }
+
+        #[test]
+        fn passive_predicting_enter_releases_and_dismisses() {
+            SESSION_GATE_OVERRIDE.with(|c| c.set(Some(true)));
+            MODIFIERS_HELD_OVERRIDE.with(|c| c.set(Some(false)));
+            let svc = bare_service(
+                true,
+                Some(std::sync::Arc::new(ScriptedLm(&[
+                    ("আমি", &["ভালো"]),
+                    ("ভালো", &["আছি"]),
+                ]))),
+            );
+            let (ctx, _state) = test_context();
+            type_word(&svc, "ami");
+            commit_word(&svc, &ctx);
+            {
+                let e = svc.engine.borrow();
+                assert!(e.predicting(), "Space commit enters Predicting");
+                assert!(!e.manually_selected(), "strip is still passive");
+            }
+            let eaten = send_test_key(&svc, &ctx, VK_RETURN as usize);
+            assert_eq!(eaten, BOOL(0), "passive Enter must not be eaten (#132)");
+            let e = svc.engine.borrow();
+            assert!(!e.predicting(), "passive Enter dismisses the strip");
+            assert!(e.last_candidates().is_empty());
+            assert_eq!(e.selected_index(), None);
+            drop(e);
+            SESSION_GATE_OVERRIDE.with(|c| c.set(None));
+            MODIFIERS_HELD_OVERRIDE.with(|c| c.set(None));
+        }
+
+        #[test]
+        fn navigated_predicting_enter_picks() {
+            SESSION_GATE_OVERRIDE.with(|c| c.set(Some(true)));
+            MODIFIERS_HELD_OVERRIDE.with(|c| c.set(Some(false)));
+            let svc = bare_service(
+                true,
+                Some(std::sync::Arc::new(ScriptedLm(&[
+                    ("আমি", &["ভালো"]),
+                    ("ভালো", &["আছি"]),
+                ]))),
+            );
+            let (ctx, _state) = test_context();
+            type_word(&svc, "ami");
+            commit_word(&svc, &ctx);
+            assert!(svc.engine.borrow().predicting());
+            // Navigate via the real key path: VK_DOWN -> SelectNext session.
+            // (Single successor wraps to row 0, but select_candidate still
+            // marks manually_selected — the intent signal #132 keys on.)
+            let down = send_test_key(&svc, &ctx, VK_DOWN as usize);
+            assert_eq!(down, BOOL(1), "Down navigates the prediction strip");
+            assert!(
+                svc.engine.borrow().manually_selected(),
+                "navigation marks the strip manually selected"
+            );
+            let eaten = send_test_key(&svc, &ctx, VK_RETURN as usize);
+            assert_eq!(eaten, BOOL(1), "navigated Enter picks the prediction");
+            // PredictSelect ran synchronously: ভালো picked, strip chained
+            // to ভালো's successors — evidence no session queue is needed.
+            let e = svc.engine.borrow();
+            assert!(e.predicting(), "pick chains into fresh Predicting");
+            assert_eq!(e.last_candidates(), &["আছি".to_string()]);
+            assert!(!e.manually_selected(), "fresh strip is passive again");
+            drop(e);
+            SESSION_GATE_OVERRIDE.with(|c| c.set(None));
+            MODIFIERS_HELD_OVERRIDE.with(|c| c.set(None));
         }
     }
 }
