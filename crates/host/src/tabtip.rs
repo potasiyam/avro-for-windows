@@ -53,7 +53,7 @@ const CLSID_FRAMEWORK_INPUT_PANE: GUID = GUID::from_u128(0xd5120aa3_46ba_44c5_82
 /// Initialize COM on the calling thread if not already done (fail-open:
 /// S_FALSE means already initialized on this thread, RPC_E_CHANGED_MODE
 /// means initialized in a different apartment — both tolerated, mirroring
-/// config `switch.rs::init_com`).
+/// config `com::init_com`).
 fn init_com() {
     // SAFETY: apartment initialization for COM use on the host's UI thread (already STA for the activation sink); no CoUninitialize pairing is done on purpose — the apartment outlives every call here.
     unsafe {
