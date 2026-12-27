@@ -591,32 +591,70 @@ pub fn save_mode_switch_key(vk: &str, mods: &str) -> Result<(), StorageError> {
 
 /// HKCU Run key ("Start with Windows").
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-/// Value name for the config exe's auto-start.
-const RUN_VALUE: &str = "AvroKeyboardConfig";
+/// Value name for the host's auto-start. The host owns the entry: it is the
+/// tray + hotkey process, and the settings app opens from its tray menu.
+const RUN_VALUE: &str = "AvroKeyboardHost";
+/// Pre-host releases auto-started the settings exe under this name; removed
+/// whenever the entry is (re)written so two Avro entries never coexist.
+const LEGACY_RUN_VALUE: &str = "AvroKeyboardConfig";
+/// HKCU choice marker under `APP_KEY`: "0" = the user turned auto-start off,
+/// anything else (including absent) = default on. Kept separate from the Run
+/// value so the host can restore the entry after an update without
+/// overriding an opt-out. The C# twin is `Core/Persist.cs`.
+const KEY_STARTUP_CHOICE: &str = "StartWithWindows";
 
-/// Whether the config exe is registered to auto-start (value == this exe's
-/// path). Returns false if the value is absent or names something else.
+/// The host exe that should auto-start: the running exe when this IS the
+/// host, otherwise `AvroKeyboardHost.exe` beside the settings exe's folder
+/// (`<install>\AvroKeyboardHost.exe` next to `<install>\config\...`).
+pub fn host_exe() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    if exe
+        .file_name()?
+        .to_string_lossy()
+        .eq_ignore_ascii_case("AvroKeyboardHost.exe")
+    {
+        return Some(exe);
+    }
+    exe.parent()?
+        .parent()
+        .map(|d| d.join("AvroKeyboardHost.exe"))
+}
+
+/// Whether the user wants Avro to start at sign-in (the default).
+pub fn startup_choice() -> bool {
+    let Ok(key) = CURRENT_USER.open(APP_KEY) else {
+        return true;
+    };
+    key.get_string(KEY_STARTUP_CHOICE)
+        .map(|v| v.trim_end_matches('\0') != "0")
+        .unwrap_or(true)
+}
+
+/// Whether the Run entry currently points at the host - what the settings
+/// toggle shows. False if the value is absent or names something else.
 pub fn start_with_windows() -> bool {
-    if let Ok(key) = CURRENT_USER.open(RUN_KEY) {
+    if let (Ok(key), Some(exe)) = (CURRENT_USER.open(RUN_KEY), host_exe()) {
         if let Ok(v) = key.get_string(RUN_VALUE) {
-            if let Ok(exe) = std::env::current_exe() {
-                return v
-                    .trim_end_matches('\0')
-                    .eq_ignore_ascii_case(&exe.to_string_lossy());
-            }
+            return v
+                .trim_end_matches('\0')
+                .eq_ignore_ascii_case(&exe.to_string_lossy());
         }
     }
     false
 }
 
-/// Enable/disable Start with Windows by setting (or removing) the Run value.
-/// Best-effort; returns whether the operation succeeded.
-pub fn set_start_with_windows(on: bool) -> bool {
+/// Make the Run entry match the stored choice: written (and repaired to the
+/// current host path) when on, removed when off. The host calls this at
+/// startup, so a fresh install starts at sign-in by default while an
+/// opt-out survives updates. Best-effort; returns whether it succeeded.
+pub fn sync_startup_entry() -> bool {
     let Ok(key) = CURRENT_USER.create(RUN_KEY) else {
         return false;
     };
-    if on {
-        let Ok(exe) = std::env::current_exe() else {
+    // the pre-host entry pointed at the settings exe - never keep both
+    let _ = key.remove_value(LEGACY_RUN_VALUE);
+    if startup_choice() {
+        let Some(exe) = host_exe() else {
             return false;
         };
         key.set_string(RUN_VALUE, exe.to_string_lossy()).is_ok()
@@ -626,6 +664,25 @@ pub fn set_start_with_windows(on: bool) -> bool {
             Err(_) => !start_with_windows(), // already removed -> success
         }
     }
+}
+
+/// Record the user's choice and sync the Run entry immediately.
+pub fn set_startup_choice(on: bool) -> bool {
+    let Ok(key) = CURRENT_USER.create(APP_KEY) else {
+        return false;
+    };
+    if key
+        .set_string(KEY_STARTUP_CHOICE, if on { "1" } else { "0" })
+        .is_err()
+    {
+        return false;
+    }
+    sync_startup_entry()
+}
+
+/// Settings-toggle entry point: records the choice and syncs the Run entry.
+pub fn set_start_with_windows(on: bool) -> bool {
+    set_startup_choice(on)
 }
 
 /// "Let me use a different input method for each app window" — a WINDOWS

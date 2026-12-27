@@ -3369,6 +3369,12 @@ fn main() {
     // Opt-in debug logging (release gate #66): the host honors the same
     // DebugLogging registry value as the DLL — default NO ships silent.
     avro_keyboard_config::set_debug_logging(avro_keyboard_config::debug_logging());
+    // Keep "Start with Windows" true to the user's choice: the Run entry is
+    // the host's (default on after install, repaired after updates that move
+    // it, removed on opt-out). Best-effort - never a startup failure.
+    if !persist::sync_startup_entry() {
+        probe("host startup: could not sync the start-with-Windows entry");
+    }
     let dll_version = installed_dll_path()
         .and_then(|p| file_version(&p))
         .unwrap_or_else(|| "unavailable".to_string());
