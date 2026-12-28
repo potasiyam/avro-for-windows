@@ -30,7 +30,7 @@ def main() -> None:
         raise SystemExit(f"tables diverge: {sorted(missing)}")
 
     lines = [
-        "// GENERATED from crates/config-gpui/src/strings.rs by tools/extract_strings.py",
+        "// GENERATED from crates/config-winui/tools/strings.rs by tools/extract_strings.py",
         "// — do not edit by hand; re-run the script after editing the Rust tables.",
         "",
         "namespace AvroKeyboardConfig.Core;",

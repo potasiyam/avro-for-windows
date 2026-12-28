@@ -43,10 +43,7 @@ fn main() {
             .unwrap_or_else(|| panic!("non-UTF-8 icon path: {:?}", icon)),
     );
     res.set("ProductName", "Avro Keyboard");
-    res.set(
-        "FileDescription",
-        "Avro Keyboard TSF text service (Bengali phonetic IME)",
-    );
+    res.set("FileDescription", "Avro Keyboard text service");
     res.set("FileVersion", &full);
     res.set("ProductVersion", &full);
     res.compile()
