@@ -19,7 +19,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState};
 use windows::Win32::UI::TextServices::*;
 use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetForegroundWindow, GA_ROOT};
 
-use crate::edit_session::{EditSession, SessionAction};
+use crate::edit_session::{EditRequestState, EditSession, SessionAction};
 use crate::version::IAvroVersion;
 
 /// Bounded per-service history of the roman source + engine options for
@@ -1284,7 +1284,7 @@ impl ITfTextEditSink_Impl for TextService_Impl {
             // BorrowMutError panic.
             let last = self.last_ctx.borrow().clone();
             if let Some(last) = last {
-                self.request(&last, SessionAction::Commit);
+                let _ = self.request(&last, SessionAction::Commit);
             }
         }
         Ok(())
@@ -1434,11 +1434,11 @@ impl TextService_Impl {
             if self.engine.borrow().predicting() {
                 // A clicked prediction PICKS it (insert + chain) — there is
                 // no in-flight word to SelectIndex+Commit.
-                self.request(&ctx, SessionAction::PredictSelect(idx));
+                let _ = self.request(&ctx, SessionAction::PredictSelect(idx));
                 return;
             }
-            self.request(&ctx, SessionAction::SelectIndex(idx));
-            self.request(&ctx, SessionAction::Commit);
+            let _ = self.request(&ctx, SessionAction::SelectIndex(idx));
+            let _ = self.request(&ctx, SessionAction::Commit);
         }
     }
 
@@ -1545,17 +1545,17 @@ impl TextService_Impl {
                 crate::alog!("a11y: UIA pending selection superseded by key");
             }
             if vk == VK_BACK {
-                self.request(&ctx, SessionAction::Backspace);
+                let _ = self.request(&ctx, SessionAction::Backspace);
             } else if vk == VK_UP {
                 // Candidate navigation keys — claimed by eat_key only while
                 // the engine reports a selectable list (classic :1050-1081).
-                self.request(&ctx, SessionAction::SelectPrev);
+                let _ = self.request(&ctx, SessionAction::SelectPrev);
             } else if vk == VK_DOWN || vk == VK_TAB {
-                self.request(&ctx, SessionAction::SelectNext);
+                let _ = self.request(&ctx, SessionAction::SelectNext);
             } else if vk == VK_PRIOR || vk == VK_NEXT {
                 // Page through long candidate lists (the window shows at
                 // most `visible_row_count` rows).
-                self.request(
+                let _ = self.request(
                     &ctx,
                     if vk == VK_PRIOR {
                         SessionAction::SelectPagePrev
@@ -1571,13 +1571,13 @@ impl TextService_Impl {
                 } else {
                     // Commit-and-stay: the word remains, the buffer resets
                     // (classic VK_ESCAPE :1105-1113).
-                    self.request(&ctx, SessionAction::Commit);
+                    let _ = self.request(&ctx, SessionAction::Commit);
                 }
             } else if predicting && vk == VK_RETURN {
                 // Enter inserts the SELECTED prediction (default row 1;
                 // arrows move it). Digits TYPE — see the Char arm below.
                 let idx = self.engine.borrow().selected_index().unwrap_or(0);
-                self.request(&ctx, SessionAction::PredictSelect(idx));
+                let _ = self.request(&ctx, SessionAction::PredictSelect(idx));
             } else if !swallow_key(vk) || vk == avro_keyboard_parser::engine::vk::VK_PACKET {
                 if predicting {
                     // A word-STARTER key dismisses the strip so it opens the
@@ -1603,18 +1603,18 @@ impl TextService_Impl {
                 // translate_seq like the PipeToDot `|` key (audit #118, F-1;
                 // `vk_to_char` still maps it to '.' for the key gate).
                 if vk == avro_keyboard_parser::engine::vk::VK_DECIMAL {
-                    self.request(&ctx, SessionAction::CharSeq(".`"));
+                    let _ = self.request(&ctx, SessionAction::CharSeq(".`"));
                 } else if vk == avro_keyboard_parser::engine::vk::VK_PACKET {
                     // Software-injected text: the decoded char routes where a
                     // typed key's char would — same composition pipeline
                     // (#133). A '\0' packet (surrogate half / empty unit)
                     // requests nothing: never insert a literal NUL.
                     if packet_char != '\0' {
-                        self.request(&ctx, SessionAction::Char(packet_char));
+                        let _ = self.request(&ctx, SessionAction::Char(packet_char));
                     }
                 } else {
                     let ch = vk_to_char(vk);
-                    self.request(&ctx, SessionAction::Char(ch));
+                    let _ = self.request(&ctx, SessionAction::Char(ch));
                 }
             }
             true
@@ -1640,21 +1640,50 @@ impl TextService_Impl {
                     // chosen row (SelectIndex is OOB-safe — stale indices
                     // no-op). Serial sessions: select runs first.
                     if let Some(idx) = self.take_uia_pending() {
-                        self.request(&ctx, SessionAction::SelectIndex(idx));
+                        let _ = self.request(&ctx, SessionAction::SelectIndex(idx));
                     }
-                    self.request(&ctx, SessionAction::Commit);
+                    if vk == VK_SPACE && !modifiers_pressed() {
+                        // #131: eat Space and insert it inside the commit
+                        // session — pass-through loses the ordering race in
+                        // hosts that defer the edit session (the app inserts
+                        // at the composition-start caret first, stranding the
+                        // space before the word). Both sync+async refused
+                        // (dead context) -> Err -> not eaten, app inserts.
+                        return self
+                            .request(&ctx, SessionAction::CommitThenInsert(" ".into()))
+                            .is_ok();
+                    }
+                    match separator_for(vk, packet_char, modifiers_pressed()) {
+                        Some(sep) => {
+                            // Hybrid: if a sync-only Commit demonstrably ran,
+                            // the caret is snapped and the app's own insertion
+                            // lands after the word — pass through as today. If
+                            // sync was refused, nothing is queued yet: eat and
+                            // insert the separator in-session.
+                            if self.request_sync_only(&ctx, SessionAction::Commit) {
+                                false
+                            } else {
+                                self.request(&ctx, SessionAction::CommitThenInsert(sep))
+                                    .is_ok()
+                            }
+                        }
+                        None => {
+                            let _ = self.request(&ctx, SessionAction::Commit);
+                            false
+                        }
+                    }
                 }
                 NonEatenAction::DismissPredictions => {
                     // Any released key while Predicting dismisses the strip
                     // FIRST — the next letter then starts a fresh composition
                     // normally, and space/enter stay the app's.
                     self.dismiss_predictions();
+                    false
                 }
                 NonEatenAction::ElementOwns
                 | NonEatenAction::BareModifierPassThrough
-                | NonEatenAction::PassThrough => {}
+                | NonEatenAction::PassThrough => false,
             }
-            false
         }
     }
 
@@ -1667,7 +1696,7 @@ impl TextService_Impl {
         let ctx = self.last_ctx.borrow().clone(); // bind first (see OnEndEdit)
         if let Some(ctx) = ctx {
             crate::alog!("{}: committing word", why);
-            self.request(&ctx, SessionAction::Commit);
+            let _ = self.request(&ctx, SessionAction::Commit);
         } else {
             // No context to finalize through - drop all word state. If a
             // composition is still open the host will terminate it (the
@@ -2324,13 +2353,13 @@ impl TextService_Impl {
         if let Some(idx) = picked {
             let ctx = self.last_ctx.borrow().clone();
             if let Some(ctx) = ctx {
-                self.request(&ctx, SessionAction::PredictSelect(idx));
+                let _ = self.request(&ctx, SessionAction::PredictSelect(idx));
             }
             return;
         }
         let ctx = self.last_ctx.borrow().clone(); // bind first (see OnEndEdit)
         if let Some(ctx) = ctx {
-            self.request(&ctx, SessionAction::Commit);
+            let _ = self.request(&ctx, SessionAction::Commit);
         }
     }
 
@@ -2343,7 +2372,7 @@ impl TextService_Impl {
         let Some(ctx) = self.last_ctx.borrow().clone() else {
             return;
         };
-        self.request(
+        let _ = self.request(
             &ctx,
             if next {
                 SessionAction::SelectNext
@@ -2357,7 +2386,7 @@ impl TextService_Impl {
         let Some(ctx) = self.last_ctx.borrow().clone() else {
             return;
         };
-        self.request(&ctx, SessionAction::Commit);
+        let _ = self.request(&ctx, SessionAction::Commit);
         // Word ended: mirror the hide/element-end the key path gets from
         // its post-commit refresh.
         self.refresh_candidate_window();
@@ -2480,26 +2509,15 @@ impl TextService_Impl {
     /// [`crate::edit_session::request_with_sync_fallback`]. TSF runs
     /// sessions serially, so ordering stays consistent for Ran and Queued
     /// outcomes.
-    pub(crate) fn request(&self, ctx: &ITfContext, action: SessionAction) {
+    pub(crate) fn request(
+        &self,
+        ctx: &ITfContext,
+        action: SessionAction,
+    ) -> windows::core::Result<EditRequestState> {
         *self.last_ctx.borrow_mut() = Some(ctx.clone());
         let action_dbg = format!("{:?}", action);
         let ran = Rc::new(Cell::new(false));
-        // Pin the service for the session's lifetime: a queued (TF_ES_ASYNC)
-        // session can run after Deactivate released the service-side refs —
-        // the session's owned interface ref then holds the only live
-        // reference (an owned interface ref; AddRef here, release at drop).
-        let iface_ref: windows::core::InterfaceRef<'_, ITfTextInputProcessorEx> =
-            self.as_interface_ref();
-        let session = EditSession::new(
-            self as *const _,
-            iface_ref.to_owned(),
-            ctx.clone(),
-            action,
-            ran.clone(),
-            self.activation_epoch(),
-        )
-        .into_object()
-        .into_interface::<ITfEditSession>();
+        let session = self.build_edit_session(ctx, action, ran.clone());
         let client = self.client_id.get();
         let rctx = ctx.clone();
         let state = crate::edit_session::request_with_sync_fallback(
@@ -2519,8 +2537,53 @@ impl TextService_Impl {
         crate::alog!(
             "request {} -> {:?}",
             action_dbg,
-            state.map_err(|e| e.code())
+            state.as_ref().map_err(|e| e.code())
         );
+        state
+    }
+
+    /// Shared session construction for [`TextService_Impl::request`] and
+    /// [`TextService_Impl::request_sync_only`] — pinning, epoch and the
+    /// `ran` cell are identical; only the request flags/ownership differ.
+    fn build_edit_session(
+        &self,
+        ctx: &ITfContext,
+        action: SessionAction,
+        ran: Rc<Cell<bool>>,
+    ) -> ITfEditSession {
+        // Pin the service for the session's lifetime: a queued (TF_ES_ASYNC)
+        // session can run after Deactivate released the service-side refs —
+        // the session's owned interface ref then holds the only live
+        // reference (an owned interface ref; AddRef here, release at drop).
+        let iface_ref: windows::core::InterfaceRef<'_, ITfTextInputProcessorEx> =
+            self.as_interface_ref();
+        EditSession::new(
+            self as *const _,
+            iface_ref.to_owned(),
+            ctx.clone(),
+            action,
+            ran,
+            self.activation_epoch(),
+        )
+        .into_object()
+        .into_interface::<ITfEditSession>()
+    }
+
+    /// #131 sync-only probe: request the session ONCE with
+    /// `TF_ES_SYNC | TF_ES_READWRITE` and report whether the callback ran.
+    /// The session object is dropped after the call — never queued, so a
+    /// refused sync leaves nothing behind for the caller to fall back on.
+    /// No log line here (the `request` log covers the fallback path).
+    pub(crate) fn request_sync_only(&self, ctx: &ITfContext, action: SessionAction) -> bool {
+        *self.last_ctx.borrow_mut() = Some(ctx.clone());
+        let ran = Rc::new(Cell::new(false));
+        let session = self.build_edit_session(ctx, action, ran.clone());
+        let client = self.client_id.get();
+        // SAFETY: session request on the live context with explicit sync flags; no RefCell borrow spans the call (AGENTS panic-safety rule).
+        unsafe {
+            let _ = ctx.RequestEditSession(client, &session, TF_ES_SYNC | TF_ES_READWRITE);
+        }
+        ran.get()
     }
 }
 
@@ -2529,6 +2592,7 @@ const VK_BACK: u32 = 0x08;
 const VK_TAB: u32 = 0x09;
 const VK_ESCAPE: u32 = 0x1B;
 const VK_RETURN: u32 = 0x0D;
+const VK_SPACE: u32 = 0x20;
 const VK_PRIOR: u32 = 0x21;
 const VK_NEXT: u32 = 0x22;
 const VK_UP: u32 = 0x26;
@@ -2580,6 +2644,29 @@ fn is_modifier_vk(vk: u32) -> bool {
         0xA2 | 0xA3 |              // VK_LCONTROL, VK_RCONTROL
         0xA4 | 0xA5 // VK_LMENU, VK_RMENU
     )
+}
+
+/// #131: the separator text a non-eaten key would insert itself when the
+/// sync commit was refused (eat-and-insert fallback). Pure seam so the
+/// table is pinnable without keys/OS state beyond `vk_to_char`'s shift
+/// read. A held modifier never eats (app shortcuts pass through, #179).
+fn separator_for(vk: u32, packet_char: char, modifier_held: bool) -> Option<String> {
+    if modifier_held {
+        return None;
+    }
+    if vk == VK_SPACE {
+        return Some(" ".to_string());
+    }
+    if vk == VK_RETURN {
+        return Some("\r\n".to_string());
+    }
+    if vk == avro_keyboard_parser::engine::vk::VK_PACKET {
+        return (packet_char != '\0').then(|| packet_char.to_string());
+    }
+    match vk_to_char(vk) {
+        '\0' => None,
+        ch => Some(ch.to_string()),
+    }
 }
 
 /// What `process_key`'s non-eaten branch does with a key. Pure decision
@@ -3026,12 +3113,12 @@ mod tests {
         use windows::Win32::Foundation::{E_NOTIMPL, E_POINTER, E_UNEXPECTED, RECT};
         use windows::Win32::System::Com::IDataObject;
         use windows::Win32::UI::TextServices::{
-            IEnumTfContextViews, IEnumTfContexts, IEnumTfProperties, ITfContextView,
-            ITfContextView_Impl, ITfDocumentMgr, ITfDocumentMgr_Impl, ITfKeyEventSink, ITfProperty,
-            ITfRange, ITfRangeBackup, ITfRange_Impl, ITfReadOnlyProperty, ITfSource,
-            ITfSource_Impl, ITfTextEditSink, ITfTextInputProcessor, ITfTextInputProcessorEx,
-            ITfTextLayoutSink, ITfThreadFocusSink, ITfThreadMgrEventSink, TfAnchor, TfGravity,
-            TfShiftDir, TF_HALTCOND, TS_STATUS,
+            IEnumTfContextViews, IEnumTfContexts, IEnumTfProperties, ITfComposition,
+            ITfComposition_Impl, ITfContextView, ITfContextView_Impl, ITfDocumentMgr,
+            ITfDocumentMgr_Impl, ITfKeyEventSink, ITfProperty, ITfRange, ITfRangeBackup,
+            ITfRange_Impl, ITfReadOnlyProperty, ITfSource, ITfSource_Impl, ITfTextEditSink,
+            ITfTextInputProcessor, ITfTextInputProcessorEx, ITfTextLayoutSink, ITfThreadFocusSink,
+            ITfThreadMgrEventSink, TfAnchor, TfGravity, TfShiftDir, TF_HALTCOND, TS_STATUS,
         };
 
         #[derive(Default)]
@@ -3116,6 +3203,7 @@ mod tests {
                     }
                     let range = TestRange {
                         text: RefCell::new(String::new()),
+                        sets: Rc::new(RefCell::new(Vec::new())),
                     }
                     .into_object()
                     .to_interface();
@@ -3291,6 +3379,8 @@ mod tests {
         #[implement(ITfRange)]
         struct TestRange {
             text: RefCell<String>,
+            /// #131: every SetText decoded, for commit-separator assertions.
+            sets: Rc<RefCell<Vec<String>>>,
         }
 
         #[allow(clippy::too_many_arguments)]
@@ -3320,10 +3410,19 @@ mod tests {
                 &self,
                 _ec: u32,
                 _dwflags: u32,
-                _pchtext: &windows::core::PCWSTR,
-                _cch: i32,
+                pchtext: &windows::core::PCWSTR,
+                cch: i32,
             ) -> windows::core::Result<()> {
-                Err(windows::core::Error::from(E_NOTIMPL))
+                // #131: record instead of E_NOTIMPL so commit-separator
+                // tests can pin the sealed text (word + separator).
+                if cch > 0 && !pchtext.0.is_null() {
+                    // SAFETY: the caller (windows binding over a Vec<u16>) guarantees cch valid units at pchtext.
+                    let units = unsafe { std::slice::from_raw_parts(pchtext.0, cch as usize) };
+                    let decoded = String::from_utf16_lossy(units);
+                    *self.text.borrow_mut() = decoded.clone();
+                    self.sets.borrow_mut().push(decoded);
+                }
+                Ok(())
             }
             fn GetFormattedText(&self, _ec: u32) -> windows::core::Result<IDataObject> {
                 Err(windows::core::Error::from(E_NOTIMPL))
@@ -3443,6 +3542,7 @@ mod tests {
             fn Clone(&self) -> windows::core::Result<ITfRange> {
                 Ok(TestRange {
                     text: RefCell::new(self.text.borrow().clone()),
+                    sets: self.sets.clone(),
                 }
                 .into_object()
                 .to_interface())
@@ -3462,9 +3562,58 @@ mod tests {
             (ctx, state)
         }
 
+        /// #131: a recording range (its `sets` log is returned alongside)
+        /// so commit tests can pin the exact SetText the commit sealed.
+        fn recording_range() -> (ITfRange, Rc<RefCell<Vec<String>>>) {
+            let sets = Rc::new(RefCell::new(Vec::new()));
+            let range: ITfRange = TestRange {
+                text: RefCell::new(String::new()),
+                sets: sets.clone(),
+            }
+            .into_object()
+            .to_interface();
+            (range, sets)
+        }
+
+        #[implement(ITfComposition)]
+        struct TestComposition {
+            range: ITfRange,
+        }
+
+        impl ITfComposition_Impl for TestComposition_Impl {
+            fn GetRange(&self) -> windows::core::Result<ITfRange> {
+                Ok(self.range.clone())
+            }
+            fn ShiftStart(
+                &self,
+                _ec: u32,
+                _prange: windows::core::Ref<ITfRange>,
+            ) -> windows::core::Result<()> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+            fn ShiftEnd(
+                &self,
+                _ec: u32,
+                _prange: windows::core::Ref<ITfRange>,
+            ) -> windows::core::Result<()> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+            fn EndComposition(&self, _ec: u32) -> windows::core::Result<()> {
+                Ok(())
+            }
+        }
+
+        /// Put a fake composition over `range` on the service, so the real
+        /// `commit_composition` SetText lands on the recording range.
+        fn install_composition(svc: &windows::core::ComObject<TextService>, range: ITfRange) {
+            let comp: ITfComposition = TestComposition { range }.into_object().to_interface();
+            svc.set_composition(comp);
+        }
+
         fn text_range(text: &str) -> ITfRange {
             TestRange {
                 text: RefCell::new(text.to_string()),
+                sets: Rc::new(RefCell::new(Vec::new())),
             }
             .into_object()
             .to_interface()
@@ -3945,7 +4094,7 @@ mod tests {
                 .into_object();
             let (ctx, state) = test_context();
             state.queue_sessions.set(true);
-            svc.request(&ctx, SessionAction::Char('a'));
+            let _ = svc.request(&ctx, SessionAction::Char('a'));
             let queued = state
                 .queued
                 .borrow()
@@ -3976,7 +4125,7 @@ mod tests {
                 .into_object();
             let (ctx, state) = test_context();
             state.queue_sessions.set(true);
-            svc.request(&ctx, SessionAction::Char('a'));
+            let _ = svc.request(&ctx, SessionAction::Char('a'));
             let queued = state
                 .queued
                 .borrow()
@@ -4005,7 +4154,7 @@ mod tests {
             let (ctx, _state) = test_context();
             // The selection NOW covers different text than at Reconvert time.
             let flipped = text_range("পুরনো লেখা");
-            svc.request(
+            let _ = svc.request(
                 &ctx,
                 SessionAction::Reconvert {
                     source: "ami".to_string(),
@@ -4042,7 +4191,7 @@ mod tests {
             });
             let (ctx, _state) = test_context();
             let range = text_range("আমি");
-            svc.request(
+            let _ = svc.request(
                 &ctx,
                 SessionAction::Reconvert {
                     source: "ami".to_string(),
@@ -4350,6 +4499,161 @@ mod tests {
                 "empty history -> inert even with Predict ON + LM"
             );
             assert!(svc.engine.borrow().last_candidates().is_empty());
+        }
+
+        // ---- #131: separator commit ordering ---------------------------
+        // In hosts that defer the edit session, a pass-through Space is
+        // inserted by the app at the pre-commit caret (composition start)
+        // BEFORE the queued commit snaps it — the space strands before the
+        // word. The fix eats the key and seals word+separator inside the
+        // commit session; Enter/punctuation keep pass-through only when a
+        // sync commit demonstrably ran.
+
+        #[test]
+        fn separator_for_table() {
+            assert_eq!(separator_for(VK_SPACE, '\0', false), Some(" ".to_string()));
+            assert_eq!(
+                separator_for(VK_RETURN, '\0', false),
+                Some("\r\n".to_string())
+            );
+            assert_eq!(separator_for(0xBE, '\0', false), Some(".".to_string()));
+            assert_eq!(separator_for(0xBC, '\0', false), Some(",".to_string()));
+            assert_eq!(separator_for(0x70, '\0', false), None, "F1 -> no separator");
+            assert_eq!(separator_for(VK_UP, '\0', false), None);
+            // Letters: vk_to_char's case follows the thread's shift/caps
+            // state, so pin the mapping modulo case (while composing a
+            // letter is eaten-branch anyway and never reaches here).
+            assert_eq!(
+                separator_for(0x41, '\0', false).map(|s| s.to_ascii_lowercase()),
+                Some("a".to_string())
+            );
+            assert_eq!(
+                separator_for(VK_SPACE, '\0', true),
+                None,
+                "a held modifier never eats (#179)"
+            );
+            assert_eq!(separator_for(0xBE, '\0', true), None);
+            assert_eq!(
+                separator_for(avro_keyboard_parser::engine::vk::VK_PACKET, 'x', false),
+                Some("x".to_string())
+            );
+            assert_eq!(
+                separator_for(avro_keyboard_parser::engine::vk::VK_PACKET, '\0', false),
+                None
+            );
+        }
+
+        fn space_key(svc: &windows::core::ComObject<TextService>, ctx: &ITfContext) -> BOOL {
+            let sink: ITfKeyEventSink = svc.to_interface();
+            unsafe {
+                sink.OnTestKeyDown(ctx, WPARAM(VK_SPACE as usize), LPARAM(0))
+                    .unwrap()
+            }
+        }
+
+        #[test]
+        fn space_in_queue_mode_is_eaten_and_seals_word_plus_space_on_drain() {
+            let svc = bare_service(
+                true,
+                Some(std::sync::Arc::new(ScriptedLm(&[("আমি", &["ভালো"])]))),
+            );
+            let (ctx, state) = test_context();
+            type_word(&svc, "ami");
+            assert!(svc.is_composing());
+            let (range, sets) = recording_range();
+            install_composition(&svc, range);
+            state.queue_sessions.set(true);
+            let eaten = space_key(&svc, &ctx);
+            assert_eq!(
+                eaten,
+                BOOL(1),
+                "Space while composing is eat-and-insert (#131)"
+            );
+            assert!(
+                svc.is_composing(),
+                "the commit session is queued, not yet run"
+            );
+            let queued = state
+                .queued
+                .borrow()
+                .clone()
+                .expect("the fake host queued the commit session");
+            let _ = unsafe { queued.DoEditSession(7) };
+            assert!(!svc.is_composing());
+            assert!(
+                svc.engine.borrow().predicting(),
+                "the drained commit enters Predicting like any commit"
+            );
+            assert_eq!(
+                sets.borrow().as_slice(),
+                ["আমি ".to_string()],
+                "the sealed text is the word plus the space"
+            );
+        }
+
+        #[test]
+        fn space_in_sync_mode_is_eaten_and_seals_word_plus_space() {
+            let svc = bare_service(
+                true,
+                Some(std::sync::Arc::new(ScriptedLm(&[("আমি", &["ভালো"])]))),
+            );
+            let (ctx, _state) = test_context();
+            type_word(&svc, "ami");
+            let (range, sets) = recording_range();
+            install_composition(&svc, range);
+            let eaten = space_key(&svc, &ctx);
+            assert_eq!(eaten, BOOL(1));
+            assert!(!svc.is_composing(), "the sync commit ran inline");
+            assert_eq!(sets.borrow().as_slice(), ["আমি ".to_string()]);
+        }
+
+        #[test]
+        fn return_in_sync_mode_passes_through_after_sync_commit() {
+            let svc = bare_service(
+                true,
+                Some(std::sync::Arc::new(ScriptedLm(&[("আমি", &["ভালো"])]))),
+            );
+            let (ctx, _state) = test_context();
+            type_word(&svc, "ami");
+            let (range, _sets) = recording_range();
+            install_composition(&svc, range);
+            let sink: ITfKeyEventSink = svc.to_interface();
+            let eaten = unsafe {
+                sink.OnTestKeyDown(&ctx, WPARAM(VK_RETURN as usize), LPARAM(0))
+                    .unwrap()
+            };
+            assert_eq!(eaten, BOOL(0), "sync commit ran — Enter passes through");
+            assert!(!svc.is_composing());
+            assert!(svc.engine.borrow().predicting());
+        }
+
+        #[test]
+        fn return_in_queue_mode_is_eaten_and_seals_word_plus_crlf_on_drain() {
+            let svc = bare_service(true, None);
+            let (ctx, state) = test_context();
+            type_word(&svc, "ami");
+            let (range, sets) = recording_range();
+            install_composition(&svc, range);
+            state.queue_sessions.set(true);
+            let sink: ITfKeyEventSink = svc.to_interface();
+            let eaten = unsafe {
+                sink.OnTestKeyDown(&ctx, WPARAM(VK_RETURN as usize), LPARAM(0))
+                    .unwrap()
+            };
+            assert_eq!(
+                eaten,
+                BOOL(1),
+                "sync refused — eat and insert the separator in-session"
+            );
+            assert!(svc.is_composing(), "nothing ran; the fallback is queued");
+            let queued = state
+                .queued
+                .borrow()
+                .clone()
+                .expect("the fake host queued the fallback commit");
+            let _ = unsafe { queued.DoEditSession(7) };
+            assert!(!svc.is_composing());
+            assert_eq!(sets.borrow().as_slice(), ["আমি\r\n".to_string()]);
         }
     }
 }

@@ -1,3 +1,4 @@
+using AvroKeyboardConfig.Controls;
 using AvroKeyboardConfig.Core;
 using AvroKeyboardConfig.Services;
 using Microsoft.UI.Xaml;
@@ -17,8 +18,21 @@ public sealed partial class LanguagePage : SettingsPage
         LoadState();
         ApplyStrings();
         WireShell(PageScroll, PageColumn);
+        // Fold cue (#111): the scroll extent changes on resize, on language
+        // flip (re-wrap) and on the hidden-apps list rebuild.
+        PageScroll.SizeChanged += (_, _) => UpdateFoldCue();
+        UpdateFoldCue();
         IsLoading = false;
     }
+
+    void PageScroll_ViewChanged(object sender, ScrollViewerViewChangedEventArgs e) => UpdateFoldCue();
+
+    void UpdateFoldCue() => FoldCue.Update(PageScroll, MoreBelow);
+
+    // At the string-swap / list-rebuild sites the layout pass has not produced
+    // the new extent yet, so a synchronous measure reads the pre-change height.
+    // Re-run on the queue so the cue reflects the re-wrapped page.
+    void QueueFoldCueUpdate() => PageScroll.DispatcherQueue.TryEnqueue(UpdateFoldCue);
 
     protected override void ApplyStrings()
     {
@@ -55,12 +69,14 @@ public sealed partial class LanguagePage : SettingsPage
         PillAppsCard.Description = Strings.S("pill_apps_sub");
         PillAppsEmpty.Text = Strings.S("pill_apps_empty");
         RefreshPillApps();
+        QueueFoldCueUpdate();
         TkbCard.Header = Strings.S("tkb_title");
         TkbCard.Description = Strings.S("tkb_sub");
         AutomationProperties.SetName(TkbAwareToggle, Strings.S("tkb_title"));
         StartupCard.Header = Strings.S("startup_title");
         StartupCard.Description = Strings.S("startup_sub");
         AutomationProperties.SetName(StartupToggle, Strings.S("startup_title"));
+        QueueFoldCueUpdate();
     }
 
     void LoadState()
@@ -162,7 +178,7 @@ public sealed partial class LanguagePage : SettingsPage
 
     bool _tipShown;
 
-    void CaptureBox_KeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
+    async void CaptureBox_KeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
     {
         if (!_capturing) return;
         e.Handled = true;
@@ -178,22 +194,73 @@ public sealed partial class LanguagePage : SettingsPage
             return;
         }
         uint mods = CurrentMods();
-        // Mockup rule: a Ctrl/Alt/Shift combination is required (Win alone is
-        // registry-only territory in the Rust app too).
-        if (mods == 0)
+        // A modifier is required for letters and digits (a bare letter would
+        // be untypeable everywhere); bare F-keys are classic-Avro compatible
+        // but warned about below. Win is not offered, so a held Win must not
+        // slip through the bare path and be silently dropped.
+        if (mods == 0 && (!HotkeyFormat.BareAllowed(vk.Value) || WinDown()))
         {
             App.Main?.Toast.ShowError(Strings.S("msg_hotkey_needs_modifier"));
             return;
         }
-        // The saver bumps SettingsVersion itself: the host re-registers the
-        // global hotkey on that signal (issue #96).
-        if (Persist.SaveModeSwitchKey($"0x{vk.Value:X}", mods.ToString()))
-        {
-            RefreshHotkeyChips();
-            App.Main?.RefreshFooterHint();
-            App.Main?.Toast.ShowOk(Strings.S("msg_hotkey_saved"));
-        }
+        // One capture at a time: the dialog (if any) owns input from here, so
+        // the box is retired before the await and no stray key event can
+        // double-fire.
         EndCapture();
+        try
+        {
+            if (mods == 0)
+            {
+                var dialog = new ContentDialog
+                {
+                    Title = string.Format(Strings.S("hotkey_bare_title"), HotkeyFormat.VkLabel(vk.Value)),
+                    Content = string.Format(Strings.S("hotkey_bare_body"), HotkeyFormat.VkLabel(vk.Value)),
+                    PrimaryButtonText = Strings.S("hotkey_bare_use"),
+                    CloseButtonText = Strings.S("btn_cancel"),
+                    DefaultButton = ContentDialogButton.Close,
+                    XamlRoot = Content.XamlRoot,
+                };
+                if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+                {
+                    // Cancel keeps the capture armed so another combo can be
+                    // tried, matching the toast rejections above.
+                    _capturing = true;
+                    CaptureBox.Visibility = Visibility.Visible;
+                    CaptureBox.Focus(FocusState.Programmatic);
+                    return;
+                }
+            }
+            // The saver bumps SettingsVersion itself: the host re-registers
+            // the global hotkey on that signal (issue #96).
+            if (Persist.SaveModeSwitchKey($"0x{vk.Value:X}", mods.ToString()))
+            {
+                RefreshHotkeyChips();
+                // #121 moved the footer text into FooterHint.For: refresh
+                // recomputes it from the saved combo and the active language.
+                App.Main?.RefreshFooterHint();
+                App.Main?.Toast.ShowOk(Strings.S("msg_hotkey_saved"));
+            }
+            else
+            {
+                App.Main?.Toast.ShowError(Strings.S("msg_setting_save_failed"));
+            }
+        }
+        catch (Exception ex)
+        {
+            // An exception escaping this async void would be rethrown on the
+            // dispatcher (App turns it into a fatal box) - report and stay alive.
+            DebugLog.Append($"LanguagePage.CaptureBox: {ex}");
+            App.Main?.Toast.ShowError(Strings.S("msg_setting_save_failed"));
+        }
+    }
+
+    /// Win is deliberately not offered as a hotkey modifier, so a held Win
+    /// must never be read as "no modifier" (that would save the key alone).
+    static bool WinDown()
+    {
+        var state = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread;
+        return state(VirtualKey.LeftWindows).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down)
+            || state(VirtualKey.RightWindows).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
     }
 
     void EndCapture()
@@ -255,6 +322,7 @@ public sealed partial class LanguagePage : SettingsPage
             return;
         }
         RefreshPillApps();
+        QueueFoldCueUpdate();
         Reload.BumpSettingsVersion();
         App.Main?.Toast.ShowOk(Strings.S("msg_saved"));
     }

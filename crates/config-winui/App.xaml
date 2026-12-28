@@ -9,6 +9,40 @@
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
             </ResourceDictionary.MergedDictionaries>
 
+            <!-- Below-fold fade (issue #111, shared by every page that uses
+                 Controls.FoldCue): WinUI's GradientStop has no Opacity, so
+                 each stop carries its own alpha. The colors derive from
+                 SolidBackgroundFillColorBase (Light #F3F3F3, Dark #202020) -
+                 the brush the content Frame paints beneath the page. Every
+                 theme key needs its own entry: a ThemeResource lookup with no
+                 match throws at page load. -->
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Light">
+                    <LinearGradientBrush x:Key="MoreBelowFade" StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#00F3F3F3" Offset="0.0" />
+                        <GradientStop Color="#FFF3F3F3" Offset="1.0" />
+                    </LinearGradientBrush>
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Dark">
+                    <LinearGradientBrush x:Key="MoreBelowFade" StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#00202020" Offset="0.0" />
+                        <GradientStop Color="#FF202020" Offset="1.0" />
+                    </LinearGradientBrush>
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="HighContrast">
+                    <LinearGradientBrush x:Key="MoreBelowFade" StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="Transparent" Offset="0.0" />
+                        <GradientStop Color="{ThemeResource SystemColorWindowColor}" Offset="1.0" />
+                    </LinearGradientBrush>
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Default">
+                    <LinearGradientBrush x:Key="MoreBelowFade" StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="Transparent" Offset="0.0" />
+                        <GradientStop Color="{ThemeResource SolidBackgroundFillColorBase}" Offset="1.0" />
+                    </LinearGradientBrush>
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+
 
             <!-- The whole-window DesktopAcrylicBackdrop (MainWindow) draws
                  behind the pane, so the NavigationView pane background must be

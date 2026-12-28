@@ -885,7 +885,14 @@ jobs:
     if: ${{ !cancelled() && needs.msi.result != 'skipped' }}
     runs-on: windows-latest
     steps:
+      # fetch-depth 0 (tags + history): tools/release-notes.ps1 describes the
+      # previous tag and logs the full range since it. A shallow clone makes
+      # describe/log silently wrong (base missing reads as "no changes") -
+      # the script's shallow guard fails closed, but the clone must still be
+      # complete for the notes to be right.
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       # Same resolver as the msi job (duplicated until a composite action
       # earns its keep — a second consumer is exactly what this is).
@@ -935,6 +942,55 @@ jobs:
           $got = (Get-FileHash $msi -Algorithm SHA256).Hash.ToLower()
           if ($got -ne $want) { throw "sha256 mismatch for the x64 MSI (sidecar says $want, file hashes $got)" }
           Write-Host 'x64 pair verified against its sidecar'
+
+      # Release notes: tools/release-notes.ps1 owns the ENTIRE body - the
+      # changelog delta since the previous tag (git describe --first-parent
+      # + full --no-merges range log) PREPENDED to the install/contents/
+      # limitations/licenses template. The checkout above is fetch-depth: 0
+      # so describe/log see the real history. shell: pwsh is explicit; the
+      # script itself runs under powershell 5.1 like the repo's other tool
+      # wrappers (fetch-lm-pack.ps1, harvest-config.ps1). For a prerelease
+      # tag the RC notice is prepended - same text the retired
+      # .github/release-notes-template.md {{RC_NOTICE}} slot carried.
+      - name: Generate release notes
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $av = '${{ steps.ver.outputs.asset_version }}'
+          $msi = "target\release\AvroKeyboard-$av.msi"
+          if (-not (Test-Path $msi)) { throw "x64 MSI missing before notes: $msi" }
+          $h = (Get-FileHash $msi -Algorithm SHA256).Hash.ToLower()
+          $notesPath = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/release-notes.ps1 -Tag '${{ github.ref_name }}' -Sha256 $h -ArtifactName "AvroKeyboard-$av.msi" -OutFile $notesPath
+          if ($LASTEXITCODE -ne 0) { throw "release-notes.ps1 failed with exit code $LASTEXITCODE" }
+          if ('${{ steps.ver.outputs.prerelease }}' -eq 'true') {
+            $tag = '${{ github.ref_name }}'
+            $rc = "**Release candidate $tag** - pre-release for testing; the`n" +
+              "MSI ProductVersion is the base version. A stable release`n" +
+              "supersedes it - do not distribute widely.`n"
+            $body = [System.IO.File]::ReadAllText($notesPath)
+            [System.IO.File]::WriteAllText($notesPath, $rc + $body, [System.Text.UTF8Encoding]::new($false))
+            Write-Host 'prerelease: RC notice prepended to the generated notes'
+          }
+          Write-Host '--- notes head ---'
+          Get-Content $notesPath -TotalCount 6
+
+      # Fail closed when the generated body lost its delta section (e.g. a
+      # future refactor renders nothing): the release page must carry either
+      # the '## Changes since' header or the explicit no-changes line.
+      - name: Guard notes carry the delta section
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $notesPath = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          if (-not (Test-Path $notesPath)) { throw "generated notes missing: $notesPath" }
+          $body = [System.IO.File]::ReadAllText($notesPath)
+          if ($body -notmatch '## Changes since ' -and $body -notlike '*No changes since *') {
+            throw "release notes have no delta section (no 'Changes since' header and no 'No changes since' line)"
+          }
+          Write-Host 'notes guard OK: delta section present'
 
       # The bundle toolchain: wix 6.0.2 (v6, no OSMF EULA) plus the Burn and
       # Util extensions. The msi job installs the UI extension for the MSI;
@@ -1001,20 +1057,12 @@ jobs:
           $tag = '${{ steps.ver.outputs.tag }}'
           $pre = '${{ steps.ver.outputs.prerelease }}'
           $msi = "target\release\AvroKeyboard-$av.msi"
-          $h = (Get-FileHash $msi -Algorithm SHA256).Hash.ToLower()
-          # Notes come from the committed template — ASCII-only per the
-          # PS 5.1 encoding rule; .NET IO writes UTF-8 without BOM.
-          # {{RC_NOTICE}} stays empty for stable tags.
-          $tpl = [System.IO.File]::ReadAllText('.github/release-notes-template.md')
-          $rc = ''
-          if ($pre -eq 'true') {
-            $rc = "**Release candidate $tag** - pre-release for testing; the" + [Environment]::NewLine +
-              "MSI ProductVersion is the base version. A stable release" + [Environment]::NewLine +
-              "supersedes it - do not distribute widely." + [Environment]::NewLine
-          }
-          $notes = $tpl.Replace('{{RC_NOTICE}}', $rc).Replace('{{VERSION}}', $av).Replace('{{SHA256}}', $h)
+          # Notes were generated by tools/release-notes.ps1 in the step above
+          # (changelog delta + template; RC notice prepended for prereleases).
+          # The retired .github/release-notes-template.md body is no longer
+          # read here - the generated file is the single notes source.
           $notesPath = Join-Path $env:RUNNER_TEMP 'release-notes.md'
-          [System.IO.File]::WriteAllText($notesPath, $notes, [System.Text.UTF8Encoding]::new($false))
+          if (-not (Test-Path $notesPath)) { throw 'generated release notes missing (did the notes step run?)' }
           # #205/#6 FLIP (automatic): the arm64 pair is attached only when
           # the arm64-install job actually passed on the windows-11-arm
           # runner; otherwise x64-only + a loud warning, never silence.

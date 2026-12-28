@@ -591,41 +591,203 @@ pub fn save_mode_switch_key(vk: &str, mods: &str) -> Result<(), StorageError> {
 
 /// HKCU Run key ("Start with Windows").
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-/// Value name for the config exe's auto-start.
-const RUN_VALUE: &str = "AvroKeyboardConfig";
+/// Value name for the host's auto-start. The host owns the entry: it is the
+/// tray + hotkey process, and the settings app opens from its tray menu.
+const RUN_VALUE: &str = "AvroKeyboardHost";
+/// Pre-host releases auto-started the settings exe under this name; removed
+/// whenever the entry is (re)written so two Avro entries never coexist.
+const LEGACY_RUN_VALUE: &str = "AvroKeyboardConfig";
+/// HKCU choice marker under `APP_KEY`: "0" = the user turned auto-start off,
+/// anything else (including absent) = default on. Kept separate from the Run
+/// value so the host can restore the entry after an update without
+/// overriding an opt-out. The C# twin is `Core/Persist.cs`.
+const KEY_STARTUP_CHOICE: &str = "StartWithWindows";
 
-/// Whether the config exe is registered to auto-start (value == this exe's
-/// path). Returns false if the value is absent or names something else.
+/// The host exe that should auto-start: the running exe when this IS the
+/// host, otherwise `AvroKeyboardHost.exe` beside the settings exe's folder
+/// (`<install>\AvroKeyboardHost.exe` next to `<install>\config\...`).
+/// `None` when that path does not exist: in the legacy sibling layout or a
+/// dev tree the computed path is fiction, and writing it into `Run` would
+/// register a non-existent exe for sign-in.
+pub fn host_exe() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let host = if exe
+        .file_name()?
+        .to_string_lossy()
+        .eq_ignore_ascii_case("AvroKeyboardHost.exe")
+    {
+        exe
+    } else {
+        exe.parent()?.parent()?.join("AvroKeyboardHost.exe")
+    };
+    host.is_file().then_some(host)
+}
+
+/// Parse the stored choice marker: absent/unreadable = on (the default),
+/// `"0"` (with any trailing NUL padding) = off, anything else = on.
+fn parse_startup_choice(raw: Option<&str>) -> bool {
+    raw.map(|v| v.trim_end_matches('\0') != "0").unwrap_or(true)
+}
+
+/// Whether the user wants Avro to start at sign-in (the default).
+pub fn startup_choice() -> bool {
+    let Ok(key) = CURRENT_USER.open(APP_KEY) else {
+        return true;
+    };
+    parse_startup_choice(key.get_string(KEY_STARTUP_CHOICE).ok().as_deref())
+}
+
+/// Whether the Run entry currently points at the host - what the settings
+/// toggle shows. False if the value is absent or names something else.
 pub fn start_with_windows() -> bool {
-    if let Ok(key) = CURRENT_USER.open(RUN_KEY) {
-        if let Ok(v) = key.get_string(RUN_VALUE) {
-            if let Ok(exe) = std::env::current_exe() {
-                return v
-                    .trim_end_matches('\0')
-                    .eq_ignore_ascii_case(&exe.to_string_lossy());
+    if let (Ok(key), Some(exe)) = (CURRENT_USER.open(RUN_KEY), host_exe()) {
+        return run_entry_matches(&key, &exe);
+    }
+    false
+}
+
+/// The `Run` value data for `exe`: the path QUOTED. An unquoted path with
+/// spaces (`C:\Program Files\Avro Keyboard\...`) is the classic Run-key
+/// mis-parse vector - the shell can resolve a prefix of it as the exe.
+fn run_value_for(exe: &std::path::Path) -> String {
+    format!("\"{}\"", exe.to_string_lossy())
+}
+
+/// The exe a stored `Run` value names: NUL padding, surrounding whitespace
+/// and one pair of surrounding quotes are dropped (older builds wrote the
+/// path unquoted, so both spellings must match).
+fn run_value_target(raw: &str) -> &str {
+    let v = raw.trim_end_matches('\0').trim();
+    v.strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(v)
+}
+
+/// Whether the `Run` value names `exe` (case-insensitive).
+fn run_entry_matches(key: &Key, exe: &std::path::Path) -> bool {
+    key.get_string(RUN_VALUE)
+        .map(|v| run_value_target(&v).eq_ignore_ascii_case(&exe.to_string_lossy()))
+        .unwrap_or(false)
+}
+
+/// Whether `exe` lives under an ARP `InstallLocation` - separator- and
+/// case-insensitive, so a `C:\Program Files\Avro Keyboard` record matches the
+/// installed host however the path was spelled. A prefix test, not an
+/// identity test: it assumes nothing else runs from inside INSTALLFOLDER.
+fn under_install_location(exe: &std::path::Path, location: &str) -> bool {
+    let norm = |p: &str| p.replace('/', "\\").to_lowercase();
+    let location = norm(location).trim_end_matches('\\').to_string();
+    if location.is_empty() {
+        return false;
+    }
+    let exe = norm(&exe.to_string_lossy());
+    exe.strip_prefix(&location)
+        .is_some_and(|rest| rest.starts_with('\\'))
+}
+
+/// Whether `exe` is the host the MSI installed: it sits under the
+/// `InstallLocation` of an Avro entry in the machine's Add/Remove Programs.
+/// A build output, a QA export or a sandbox copy is NOT installed, and must
+/// never register itself for sign-in (AGENTS.md keeps auto-start off while
+/// testing on the dev machine). Per-machine is the only supported install
+/// scope (a per-user install cannot register the TIP), so only HKLM is probed.
+fn is_installed_host(exe: &std::path::Path) -> bool {
+    /// `KEY_WOW64_64KEY`: the MSI is x64/arm64 and writes its ARP entry into
+    /// the 64-bit view; a process reading the default view (any 32-bit build)
+    /// would look in `Wow6432Node` and never find it.
+    const KEY_WOW64_64KEY: u32 = 0x0100;
+    const UNINSTALL_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
+    let Ok(root) = windows_registry::LOCAL_MACHINE
+        .options()
+        .read()
+        .access(KEY_WOW64_64KEY)
+        .open(UNINSTALL_KEY)
+    else {
+        return false;
+    };
+    let Ok(keys) = root.keys() else {
+        return false;
+    };
+    for name in keys {
+        let Ok(sub) = root.open(&name) else {
+            continue;
+        };
+        let Ok(display) = sub.get_string("DisplayName") else {
+            continue;
+        };
+        if !display.to_lowercase().starts_with("avro keyboard") {
+            continue;
+        }
+        if let Ok(location) = sub.get_string("InstallLocation") {
+            if under_install_location(exe, &location) {
+                return true;
             }
         }
     }
     false
 }
 
-/// Enable/disable Start with Windows by setting (or removing) the Run value.
-/// Best-effort; returns whether the operation succeeded.
-pub fn set_start_with_windows(on: bool) -> bool {
+/// Make the Run entry match the stored choice: written (and repaired to the
+/// current host path) when on, removed when off. The host calls this at
+/// startup, so a fresh install starts at sign-in by default while an
+/// opt-out survives updates. Only the INSTALLED host manages the entry: any
+/// other host (dev tree, QA export, sandbox copy) never writes itself into
+/// `Run` - it only honors an opt-out for, or cleans up, an entry that
+/// already points at its own exe. Best-effort; returns whether it succeeded.
+pub fn sync_startup_entry() -> bool {
+    let exe = host_exe();
+    if !exe.as_deref().is_some_and(is_installed_host) {
+        let Some(exe) = exe else {
+            return true;
+        };
+        // read/write WITHOUT create: a non-installed host must not even
+        // create the Run key, but it must be able to delete its own stale
+        // entry (plain `open` is KEY_READ only and the delete would fail).
+        let Ok(key) = CURRENT_USER.options().read().write().open(RUN_KEY) else {
+            return true;
+        };
+        if !run_entry_matches(&key, &exe) {
+            return true;
+        }
+        return if startup_choice() {
+            true
+        } else {
+            key.remove_value(RUN_VALUE).is_ok()
+        };
+    }
+    let exe = exe.expect("the installed-host check requires a host path");
     let Ok(key) = CURRENT_USER.create(RUN_KEY) else {
         return false;
     };
-    if on {
-        let Ok(exe) = std::env::current_exe() else {
-            return false;
-        };
-        key.set_string(RUN_VALUE, exe.to_string_lossy()).is_ok()
+    // the pre-host entry pointed at the settings exe - never keep both
+    let _ = key.remove_value(LEGACY_RUN_VALUE);
+    if startup_choice() {
+        key.set_string(RUN_VALUE, run_value_for(&exe)).is_ok()
     } else {
         match key.remove_value(RUN_VALUE) {
             Ok(()) => true,
             Err(_) => !start_with_windows(), // already removed -> success
         }
     }
+}
+
+/// Record the user's choice and sync the Run entry immediately.
+pub fn set_startup_choice(on: bool) -> bool {
+    let Ok(key) = CURRENT_USER.create(APP_KEY) else {
+        return false;
+    };
+    if key
+        .set_string(KEY_STARTUP_CHOICE, if on { "1" } else { "0" })
+        .is_err()
+    {
+        return false;
+    }
+    sync_startup_entry()
+}
+
+/// Settings-toggle entry point: records the choice and syncs the Run entry.
+pub fn set_start_with_windows(on: bool) -> bool {
+    set_startup_choice(on)
 }
 
 /// "Let me use a different input method for each app window" — a WINDOWS
@@ -781,6 +943,76 @@ mod tests {
         assert!(update_check_enabled(Some(1)));
         assert!(update_check_enabled(Some(2))); // any nonzero = ON
         assert!(!update_check_enabled(Some(0))); // explicit OFF
+    }
+
+    #[test]
+    fn probe_64bit_view_enumerates_uninstall() {
+        // Pins the is_installed_host access mask: `access()` ORs into the
+        // mask (windows-registry OpenOptions), so read() + KEY_WOW64_64KEY
+        // yields KEY_READ | KEY_WOW64_64KEY. If a future mask dropped
+        // KEY_READ, the open or the enumeration here fails with ACCESS_DENIED.
+        const KEY_WOW64_64KEY: u32 = 0x0100;
+        let root = windows_registry::LOCAL_MACHINE
+            .options()
+            .read()
+            .access(KEY_WOW64_64KEY)
+            .open(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall")
+            .expect("open Uninstall through the 64-bit view");
+        assert!(root.keys().is_ok(), "enumerate the 64-bit-view subkeys");
+    }
+
+    #[test]
+    fn run_value_quotes_the_path_and_matches_both_spellings() {
+        let exe = r"C:\Program Files\Avro Keyboard\AvroKeyboardHost.exe";
+        let quoted = run_value_for(std::path::Path::new(exe));
+        assert_eq!(quoted, format!("\"{exe}\""));
+        assert_eq!(run_value_target(&quoted), exe);
+        // older builds wrote the path unquoted - still recognized
+        assert_eq!(run_value_target(exe), exe);
+        // NUL padding and stray whitespace are tolerated
+        assert_eq!(run_value_target("\"C:\\x\\h.exe\"\0"), r"C:\x\h.exe");
+        assert_eq!(run_value_target(" C:\\x\\h.exe "), r"C:\x\h.exe");
+    }
+
+    #[test]
+    fn startup_choice_marker_parses_like_the_twin() {
+        assert!(parse_startup_choice(None)); // absent = on (the default)
+        assert!(!parse_startup_choice(Some("0")));
+        assert!(!parse_startup_choice(Some("0\0"))); // NUL-padded REG_SZ
+        assert!(parse_startup_choice(Some("1")));
+        assert!(parse_startup_choice(Some("garbage"))); // anything else = on
+    }
+
+    #[test]
+    fn install_location_match_is_separator_and_case_insensitive() {
+        let loc = r"C:\Program Files\Avro Keyboard";
+        assert!(under_install_location(
+            std::path::Path::new(r"C:\Program Files\Avro Keyboard\AvroKeyboardHost.exe"),
+            loc
+        ));
+        assert!(under_install_location(
+            std::path::Path::new("c:/program files/avro keyboard/config/AvroKeyboardConfig.exe"),
+            loc
+        ));
+        assert!(under_install_location(
+            std::path::Path::new(r"C:\Program Files\Avro Keyboard\AvroKeyboardHost.exe"),
+            r"C:\Program Files\Avro Keyboard\" // trailing separator
+        ));
+        // a build output under a DIFFERENT tree is not the installed host
+        assert!(!under_install_location(
+            std::path::Path::new(r"I:\projects\avro-for-windows\target\debug\AvroKeyboardHost.exe"),
+            loc
+        ));
+        // a sibling whose name merely shares the prefix is not inside it
+        assert!(!under_install_location(
+            std::path::Path::new(r"C:\Program Files\Avro Keyboard Dev\AvroKeyboardHost.exe"),
+            loc
+        ));
+        // an empty/absent record never matches
+        assert!(!under_install_location(
+            std::path::Path::new(r"C:\Program Files\Avro Keyboard\AvroKeyboardHost.exe"),
+            ""
+        ));
     }
 
     #[test]

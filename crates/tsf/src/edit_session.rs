@@ -34,6 +34,10 @@ pub(crate) enum SessionAction {
     /// word-ending pass-through keys, ESC (classic commit-and-stay) and
     /// focus loss.
     Commit,
+    /// #131: commit and append the separator INSIDE the session, so the
+    /// ordering survives hosts that defer the edit session (a pass-through
+    /// key would be inserted by the app at the pre-commit caret first).
+    CommitThenInsert(String),
     /// Cycle the candidate selection forward (`frmPrevW.SelectNextItem`) and
     /// rewrite the preedit with the newly selected text.
     SelectNext,
@@ -475,16 +479,31 @@ impl EditSession_Impl {
     /// caret, and end the composition. Ownership-drop BEFORE
     /// `EndComposition` (our own end fires the sink synchronously).
     // SAFETY: runs inside DoEditSession with cookie `ec`; final text is already in the composition range, EndComposition drops ownership BEFORE the call (our sink re-entrancy rule).
-    unsafe fn commit_composition(&self, svc: &TextService_Impl, ec: u32) -> Result<()> {
+    unsafe fn commit_composition(
+        &self,
+        svc: &TextService_Impl,
+        ec: u32,
+        sep: Option<&str>,
+    ) -> Result<()> {
         let comp = svc.take_composition();
         if let Some(comp) = &comp {
             if let Ok(range) = comp.GetRange() {
-                if svc.latin_preedit() {
+                if sep.is_some() || svc.latin_preedit() {
                     // Replace the raw Latin buffer with the final Bangla
                     // BEFORE ending (where MS phonetic IMEs convert). Read
-                    // the engine's output before the reset below.
-                    if let Some(final_text) = svc.final_output() {
-                        let utf16: Vec<u16> = final_text.encode_utf16().collect();
+                    // the engine's output before the reset below. Final
+                    // text: engine output for the buffer; fall back to the
+                    // range's current text (composition display) when the
+                    // engine has nothing — sealing the separator onto
+                    // whatever the word became.
+                    let base = svc
+                        .final_output()
+                        .or_else(|| range_text_under_cookie(ec, &range));
+                    if let Some(mut text) = base {
+                        if let Some(sep) = sep {
+                            text.push_str(sep);
+                        }
+                        let utf16: Vec<u16> = text.encode_utf16().collect();
                         if let Err(e) = range.SetText(ec, 0, &utf16) {
                             crate::alog!("latin-preedit final SetText failed: {e}");
                         }
@@ -492,8 +511,10 @@ impl EditSession_Impl {
                 }
                 // Snap the caret to the word end ONLY when the user hasn't
                 // moved it away (a click elsewhere finalizes via the
-                // TextEditSink and the click position wins).
-                if !svc.selection_outside(&self.context, ec, &range) {
+                // TextEditSink and the click position wins). A separator
+                // commit (#131) snaps unconditionally: the word end is
+                // where the in-session text was just sealed.
+                if sep.is_some() || !svc.selection_outside(&self.context, ec, &range) {
                     let _ = set_caret_to_range_end(ec, &self.context, &range);
                 }
             }
@@ -718,7 +739,10 @@ impl ITfEditSession_Impl for EditSession_Impl {
                     }
                     Ok(())
                 }
-                SessionAction::Commit => self.commit_composition(svc, ec),
+                SessionAction::Commit => self.commit_composition(svc, ec, None),
+                SessionAction::CommitThenInsert(sep) => {
+                    self.commit_composition(svc, ec, Some(&sep))
+                }
                 SessionAction::Reconvert {
                     source,
                     options,

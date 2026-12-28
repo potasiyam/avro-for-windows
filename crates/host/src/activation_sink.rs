@@ -54,7 +54,9 @@ impl ActivationSink {
     /// badge keeps working via the foreground hook and the host's own
     /// toggles (the pre-sink behavior).
     pub(crate) fn advise(hwnd: usize) -> Option<Self> {
-        // SAFETY: apartment initialization for COM use on a thread that may not be TSF-initialized; paired CoUninitialize runs on every path.
+        // SAFETY: apartment initialization for COM use on the host UI thread;
+        // intentionally unpaired — advise() runs once at startup and the
+        // apartment lives for the process lifetime (tabtip.rs precedent).
         unsafe {
             let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             if hr.is_err() {

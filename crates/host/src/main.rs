@@ -150,9 +150,8 @@ const UPDATE_PROGRESS_BALLOON_TEXT: &str = "Downloading update...";
 
 /// Tray Exit confirmation. User-initiated Exit only: the post-install exit and
 /// the WM_CLOSE teardown keep their silent, deterministic path.
-const EXIT_CONFIRM_TITLE: &str = "Avro Keyboard";
-const EXIT_CONFIRM_TEXT: &str =
-    "Exit Avro Keyboard? The keyboard will stop and the tray icon will disappear.";
+const EXIT_CONFIRM_TITLE: &str = "Exit Avro Keyboard?";
+const EXIT_CONFIRM_TEXT: &str = "The keyboard will stop and the tray icon will disappear.";
 
 /// Failure codes a finished install worker reports back (wparam of
 /// `WM_APP_UPDATE_INSTALL_FAILED`); the UI thread maps them to text.
@@ -315,7 +314,7 @@ fn file_version(path: &std::path::Path) -> Option<String> {
 /// details) — rather than a raw three-line dump.
 fn about_text(host: &str, dll: Option<&str>) -> String {
     format!(
-        "Avro Keyboard - phonetic Bangla IME (Rust port)\n\nHost: {host}\nTIP text service: {}\n\nFull details: Settings > About",
+        "Avro Keyboard · Phonetic Bangla IME (Rust port)\n\nHost: {host}\nTIP text service: {}\n\nFull details: Settings > About",
         dll.unwrap_or("not installed")
     )
 }
@@ -328,11 +327,11 @@ mod about_tests {
     fn about_text_shows_both_versions_and_degrades_without_a_dll() {
         assert_eq!(
             about_text("1.2.3", Some("1.2.3")),
-            "Avro Keyboard - phonetic Bangla IME (Rust port)\n\nHost: 1.2.3\nTIP text service: 1.2.3\n\nFull details: Settings > About"
+            "Avro Keyboard · Phonetic Bangla IME (Rust port)\n\nHost: 1.2.3\nTIP text service: 1.2.3\n\nFull details: Settings > About"
         );
         assert_eq!(
             about_text("1.2.3", None),
-            "Avro Keyboard - phonetic Bangla IME (Rust port)\n\nHost: 1.2.3\nTIP text service: not installed\n\nFull details: Settings > About"
+            "Avro Keyboard · Phonetic Bangla IME (Rust port)\n\nHost: 1.2.3\nTIP text service: not installed\n\nFull details: Settings > About"
         );
     }
 }
@@ -970,6 +969,7 @@ struct Host {
     /// Threads (tid → pid) where the DLL announced our TIP active — the
     /// badge's truth for TSF-aware apps, where the HKL never moves
     /// (no public API reports another thread's active TIP — the DLL announces).
+    /// Per-thread; sibling threads of the same process are never consulted (#114).
     active_tids: std::collections::HashMap<u32, u32>,
     /// The last NON-shell text window (the fg WinEvent hook fills it): the
     /// tray click leaves the shell foreground, so this is the window a
@@ -1013,18 +1013,33 @@ struct Host {
 }
 
 /// The badge truth for one foreground reading — pure, unit-testable. The
-/// HKL langid leg serves classic thread-per-window apps; the tid/pid legs
-/// serve TSF-aware apps, where the TIP activates on a worker thread and
-/// the foreground HKL never moves (packaged apps especially).
+/// HKL langid leg serves classic thread-per-window apps; the tid leg serves
+/// TSF-aware apps, where typing activates the TIP on the focused thread.
+/// #114: per-THREAD truth only — a TIP active on a sibling thread of the
+/// same process says nothing about this window, and a stale announce for
+/// this thread is pruned when the switch leaves it (`Host::toggle`).
 fn badge_truth(
     active_tids: &std::collections::HashMap<u32, u32>,
     fg_tid: u32,
     langid: u16,
-    fg_pid: u32,
 ) -> bool {
-    (langid & 0xFF) == 0x45
-        || active_tids.contains_key(&fg_tid)
-        || active_tids.values().any(|&p| p == fg_pid)
+    (langid & 0xFF) == 0x45 || active_tids.contains_key(&fg_tid)
+}
+
+/// #114: a switch leaving the Avro TIP invalidates announce truth for the
+/// targeted thread — the HKL post moves the thread off the TIP while its
+/// Deactivate announce can lag the whole retry window; the HKL leg still
+/// guards a genuinely failed switch (post not accepted → Bengali HKL).
+/// Returns true when an entry was dropped (probe-log evidence).
+fn prune_switched_away_tid(
+    active_tids: &mut std::collections::HashMap<u32, u32>,
+    target_tid: Option<u32>,
+    away_from_avro: bool,
+) -> bool {
+    away_from_avro
+        && target_tid
+            .map(|tid| active_tids.remove(&tid).is_some())
+            .unwrap_or(false)
 }
 
 /// Which WTS session events mean the badge hwnd publish should be refreshed:
@@ -1076,9 +1091,9 @@ fn balloon_latch_action(event: u32, first_run_armed: bool) -> LatchAction {
 /// both modes (and the 127-UTF-16-unit szTip budget) are unit-tested.
 fn tray_tooltip(is_bangla: bool) -> String {
     if is_bangla {
-        "BN - Avro Keyboard, click to switch to English".to_string()
+        "Avro Keyboard · BN · Click to switch to English".to_string()
     } else {
-        "EN - Avro Keyboard, click to switch to Bangla".to_string()
+        "Avro Keyboard · EN · Click to switch to Bangla".to_string()
     }
 }
 
@@ -1179,11 +1194,11 @@ mod tray_feedback_tests {
     fn tooltip_names_the_mode_and_the_next_action() {
         assert_eq!(
             tray_tooltip(true),
-            "BN - Avro Keyboard, click to switch to English"
+            "Avro Keyboard · BN · Click to switch to English"
         );
         assert_eq!(
             tray_tooltip(false),
-            "EN - Avro Keyboard, click to switch to Bangla"
+            "Avro Keyboard · EN · Click to switch to Bangla"
         );
         // szTip budget: <= 127 UTF-16 units INCLUDING the NUL terminator,
         // so the text itself stays under 127.
@@ -1299,12 +1314,7 @@ impl Host {
     /// HKL leg + TIP announce are combined by `badge_truth`.
     fn observed_bangla(&self) -> Option<bool> {
         let state = switch::input_state(self.last_text_target.as_ref())?;
-        Some(badge_truth(
-            &self.active_tids,
-            state.tid,
-            state.langid,
-            state.pid,
-        ))
+        Some(badge_truth(&self.active_tids, state.tid, state.langid))
     }
 
     /// The ONE reconciliation shared by the badge and the toggle
@@ -1419,6 +1429,13 @@ impl Host {
         // and the same closure re-reads it for the retry/status judgement.
         let current = self.observed_bangla();
         let target = self.last_text_target.clone();
+        if prune_switched_away_tid(
+            &mut self.active_tids,
+            target.as_ref().map(|t| t.tid),
+            current == Some(true),
+        ) {
+            probe("host toggle: pruned active_tids for the thread the switch leaves");
+        }
         let tids = self.active_tids.clone();
         let hwnd = self.hwnd.0 as usize;
         self.switching += 1;
@@ -1426,7 +1443,7 @@ impl Host {
             move || {
                 let observe = || {
                     let st = switch::input_state(target.as_ref())?;
-                    Some(badge_truth(&tids, st.tid, st.langid, st.pid))
+                    Some(badge_truth(&tids, st.tid, st.langid))
                 };
                 switch::toggle(target.as_ref(), current, observe)
             },
@@ -1468,8 +1485,13 @@ impl Host {
             badge_after_switch(status.ok, status.target_bangla, after.or(outcome.observed));
         self.reconcile_badge(Some(status.target_bangla), observed);
         // A swallowed switch used to die in the log; tell the user ONCE per
-        // failure episode, naming their own shortcut.
-        if should_balloon_switch_failure(&mut self.switch_failure_ballooned, status.ok) {
+        // failure episode, naming their own shortcut. An announce lag (the
+        // HKL already reads the target) is not a failure episode: suppress
+        // the balloon and re-arm the latch as a success would.
+        if should_balloon_switch_failure(
+            &mut self.switch_failure_ballooned,
+            status.ok || outcome.announce_lag,
+        ) {
             let (vk, mods) = persist::load_mode_switch_key();
             let message = switch_failure_message(&shortcut_label(&vk, &mods));
             probe("host toggle: switch failed - showing balloon");
@@ -1566,7 +1588,7 @@ impl Host {
                 let _ = persist::set_update_failures(failures);
                 let _ = persist::set_last_update_check(now);
                 probe(&format!("host update: check failed (failures={failures})"));
-                manual.then_some("Update check failed. It will retry with backoff.")
+                manual.then_some("Update check failed. It will retry automatically.")
             }
         }
     }
@@ -2695,23 +2717,46 @@ mod wait_branch_tests {
         );
     }
 
-    /// §badge-announce: every badge-flipping path must use the SAME three-leg truth —
+    /// §badge-announce: every badge-flipping path must use the SAME truth —
     /// the HKL leg alone misreads packaged apps (TIP on a TSF worker thread,
-    /// HKL never moves) as EN.
+    /// HKL never moves) as EN; #114 drops the pid leg (sibling-thread truth).
     #[test]
-    fn badge_truth_covers_hkl_tid_and_pid_legs() {
+    fn badge_truth_covers_hkl_and_window_tid_legs() {
         let mut tids = std::collections::HashMap::new();
         // HKL leg: a Bengali langid (…45 — 0x0445 bn-IN, 0x0845 bn-BD) alone.
-        assert!(badge_truth(&tids, 999, 0x0445, 42));
-        assert!(badge_truth(&tids, 999, 0x0845, 42));
-        assert!(!badge_truth(&tids, 999, 0x0409, 42));
+        assert!(badge_truth(&tids, 999, 0x0445));
+        assert!(badge_truth(&tids, 999, 0x0845));
+        assert!(!badge_truth(&tids, 999, 0x0409));
         // tid leg: classic thread-per-window app announcing activation.
         tids.insert(7, 42);
-        assert!(badge_truth(&tids, 7, 0x0409, 42));
-        // pid leg: packaged app — activation tid ≠ window tid, HKL English.
-        assert!(badge_truth(&tids, 999, 0x0409, 42));
-        // No leg matches a different process/thread.
-        assert!(!badge_truth(&tids, 8, 0x0409, 43));
+        assert!(badge_truth(&tids, 7, 0x0409));
+        // #114 FLIP: the old pid leg made a sibling thread (999 ≠ 7) of the
+        // same process read Bangla; per-THREAD truth says that is false.
+        assert!(!badge_truth(&tids, 999, 0x0409));
+    }
+
+    /// #114: a switch away from Bangla prunes announce truth for the targeted
+    /// thread only — sibling same-pid and other-pid entries survive, and an
+    /// English start, an absent target or an already-pruned entry is a no-op.
+    #[test]
+    fn switch_away_prunes_only_the_target_thread() {
+        let mut t = std::collections::HashMap::new();
+        t.insert(7, 42);
+        t.insert(8, 42);
+        t.insert(9, 43);
+        assert!(prune_switched_away_tid(&mut t, Some(7), true));
+        assert!(!t.contains_key(&7));
+        assert_eq!(t.get(&8), Some(&42));
+        assert_eq!(t.get(&9), Some(&43));
+        // An absent tid prunes nothing and reports false.
+        assert!(!prune_switched_away_tid(&mut t, Some(99), true));
+        // A switch toward Bangla (away_from_avro = false) leaves the map alone.
+        assert!(!prune_switched_away_tid(&mut t, Some(8), false));
+        assert_eq!(t.get(&8), Some(&42));
+        // No target window: nothing to prune.
+        assert!(!prune_switched_away_tid(&mut t, None, true));
+        // Double prune: the entry is already gone.
+        assert!(!prune_switched_away_tid(&mut t, Some(7), true));
     }
 
     /// A modal loop inside a `&mut Host` borrow pumps messages back into the
@@ -3179,14 +3224,15 @@ mod toggle_menu_tests {
 mod tray_extras_tests {
     use super::*;
 
-    /// The Exit prompt is user copy: sentence case, no en/em dash, and it
-    /// names both consequences so "Yes" is never a surprise.
+    /// The Exit prompt is user copy: sentence case, no en/em dash, the
+    /// TITLE carries the question and the body names both consequences so
+    /// "Yes" is never a surprise.
     #[test]
     fn exit_confirmation_copy_is_plain_and_complete() {
-        assert_eq!(EXIT_CONFIRM_TITLE, "Avro Keyboard");
-        assert!(EXIT_CONFIRM_TEXT.starts_with("Exit Avro Keyboard?"));
+        assert_eq!(EXIT_CONFIRM_TITLE, "Exit Avro Keyboard?");
         assert!(EXIT_CONFIRM_TEXT.contains("keyboard will stop"));
         assert!(EXIT_CONFIRM_TEXT.contains("tray icon will disappear"));
+        assert!(!EXIT_CONFIRM_TITLE.contains('—'));
         assert!(!EXIT_CONFIRM_TEXT.contains('—'));
         assert!(!EXIT_CONFIRM_TEXT.contains('–'));
     }
@@ -3369,6 +3415,12 @@ fn main() {
     // Opt-in debug logging (release gate #66): the host honors the same
     // DebugLogging registry value as the DLL — default NO ships silent.
     avro_keyboard_config::set_debug_logging(avro_keyboard_config::debug_logging());
+    // Keep "Start with Windows" true to the user's choice: the Run entry is
+    // the host's (default on after install, repaired after updates that move
+    // it, removed on opt-out). Best-effort - never a startup failure.
+    if !persist::sync_startup_entry() {
+        probe("host startup: could not sync the start-with-Windows entry");
+    }
     let dll_version = installed_dll_path()
         .and_then(|p| file_version(&p))
         .unwrap_or_else(|| "unavailable".to_string());
