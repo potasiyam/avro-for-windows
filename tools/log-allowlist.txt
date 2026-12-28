@@ -89,6 +89,7 @@ host startup: GetModuleHandleW(None) failed — exiting
 host toggle: {} (ok={} failure={:?})
 host toggle: completion without a queued outcome
 host toggle: ignored - previous toggle still running
+host toggle: pruned active_tids for the thread the switch leaves
 host toggle: switch failed - showing balloon
 host toggle: switch worker panicked - badge resynced
 host touch keyboard: toggle FAILED
