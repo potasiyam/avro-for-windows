@@ -190,7 +190,7 @@ impl ITfFnReconversion_Impl for Reconversion_Impl {
         let range = prange.cloned();
         match ctx {
             Some(ctx) => {
-                svc.request(
+                let _ = svc.request(
                     &ctx,
                     crate::edit_session::SessionAction::Reconvert {
                         source: entry.source,

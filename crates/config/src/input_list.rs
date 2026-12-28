@@ -4,9 +4,7 @@
 //! user's list is missing the TIP.
 
 use windows::core::{GUID, PCSTR};
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
-};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
 use windows::Win32::UI::TextServices::{
     CLSID_TF_InputProcessorProfiles, ITfInputProcessorProfileMgr, ITfInputProcessorProfiles,
@@ -31,8 +29,11 @@ fn tag_langid(tag: &str) -> u16 {
 /// for input processors).
 // SAFETY: ITfInputProcessorProfileMgr::EnableLanguageProfile on a freshly CoCreated manager; tag/profile structs are locals; failures returned as Result.
 unsafe fn tsf_enable_profile(tag: &str, fenable: bool) -> windows::core::Result<()> {
-    // The GUI may not have initialized COM; S_FALSE / RPC_E_CHANGED_MODE are fine.
-    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    // The GUI may not have initialized COM; RPC_E_CHANGED_MODE is fine (the
+    // existing apartment serves the call). Hold the guard for the whole call
+    // so the `?` early return below is balanced too, and declare it FIRST so it
+    // drops AFTER `profiles` is released.
+    let _apartment = crate::com::init_com();
     let profiles: ITfInputProcessorProfiles =
         CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)?;
     profiles.EnableLanguageProfile(&AVRO_CLSID, tag_langid(tag), &AVRO_PROFILE, fenable)
@@ -42,19 +43,14 @@ unsafe fn tsf_enable_profile(tag: &str, fenable: bool) -> windows::core::Result<
 /// bypass our hotkey path, so the tray worker polls this to arbitrate the
 /// badge. `None` = indeterminate (COM failed) — the caller keeps the last
 /// state.
-// SAFETY: COM activation of the TSF profiles manager with paired CoInitializeEx/CoUninitialize per call (see the in-block comment); failures map to None.
+// SAFETY: COM activation of the TSF profiles manager with a balanced CoInitializeEx/CoUninitialize per call (the guard); failures map to None.
 pub fn active_tip_is_avro() -> Option<bool> {
-    unsafe {
-        // Pair init/uninit per call: S_OK means we own the apartment
-        // refcount, S_FALSE means someone else does (never uninitialize
-        // another owner's count). Keeps the 500 ms poll leak-free.
-        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let r = active_tip_is_avro_inner();
-        if hr == windows::Win32::Foundation::S_OK {
-            windows::Win32::System::Com::CoUninitialize();
-        }
-        r
-    }
+    // Balance init/uninit per call: the 500 ms poll must not grow the
+    // thread's apartment reference count. The guard covers S_FALSE too
+    // (already initialized still increments) and skips RPC_E_CHANGED_MODE
+    // (a failed call owns no reference).
+    let _apartment = crate::com::init_com();
+    active_tip_is_avro_inner()
 }
 
 fn active_tip_is_avro_inner() -> Option<bool> {
@@ -842,5 +838,28 @@ mod tests {
         assert!(path.starts_with("Control Panel\\International\\User Profile\\"));
         assert!(tip.starts_with("0445:{48E0917F"));
         assert!(tip.contains("9A808248"));
+    }
+
+    /// Red-first against a pairing that only balanced `S_OK`: when another
+    /// owner already initialized the apartment, the poll's `CoInitializeEx`
+    /// returns `S_FALSE` but STILL increments the count, so an unpaired poll
+    /// leaves the count at 2 and the owner's single `CoUninitialize` cannot
+    /// bring it back to zero.
+    #[test]
+    fn active_tip_poll_balances_its_init_when_the_apartment_was_already_initialized() {
+        use windows::Win32::System::Com::{
+            CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED,
+        };
+        // Simulate another owner on this thread.
+        // SAFETY: balanced below by the single CoUninitialize.
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let _ = active_tip_is_avro();
+        // The other owner releases its own reference.
+        // SAFETY: same thread, exactly one outstanding CoInitializeEx.
+        unsafe { CoUninitialize() };
+        assert!(
+            crate::com::apartment_refcount_is_zero(),
+            "the poll must balance its CoInitializeEx even when it returned S_FALSE"
+        );
     }
 }
