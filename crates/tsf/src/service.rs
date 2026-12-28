@@ -2624,6 +2624,10 @@ thread_local! {
     /// Test seam for the session-active gate (see `session_gate_passes`):
     /// Some(x) forces the answer; None reads the real HKL/profile.
     static SESSION_GATE_OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
+    /// #136 test seam for the CapsLock-aware shift state (see
+    /// `logical_shift_pressed`): Some(x) forces the answer; None reads the
+    /// real keyboard lock state.
+    static LOGICAL_SHIFT_OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
 /// True if a modifier (Ctrl/Alt/Win) is currently held — those combos are app
@@ -2772,6 +2776,13 @@ fn capslock_on() -> bool {
 /// Delphi `IsLogicalShift = IsTrueShift xor IsKeyToggledOn(VK_CAPITAL)`: the
 /// shift state that governs letter case.
 fn logical_shift_pressed() -> bool {
+    // #136 test seam: GetKeyState reflects the machine's real Shift/CapsLock
+    // state, so a suite run with Caps Lock on flips letter case. Tests force
+    // the answer; compiled out of non-test builds.
+    #[cfg(test)]
+    if let Some(forced) = LOGICAL_SHIFT_OVERRIDE.with(|c| c.get()) {
+        return forced;
+    }
     shift_pressed() ^ capslock_on()
 }
 
@@ -2947,6 +2958,18 @@ mod tests {
         assert_eq!(vk_to_char_with_shift(0x5A, false), 'z');
         assert_eq!(vk_to_char_with_shift(0x30, false), '0');
         assert_eq!(vk_to_char_with_shift(0x39, false), '9');
+    }
+
+    // #136: the real vk_to_char path reads the machine's Shift/CapsLock
+    // state; the override must fully decide letter case so tests are
+    // hermetic on a Caps Lock machine.
+    #[test]
+    fn logical_shift_override_decides_letter_case() {
+        LOGICAL_SHIFT_OVERRIDE.with(|c| c.set(Some(true)));
+        assert_eq!(vk_to_char(0x41), 'A');
+        LOGICAL_SHIFT_OVERRIDE.with(|c| c.set(Some(false)));
+        assert_eq!(vk_to_char(0x41), 'a');
+        LOGICAL_SHIFT_OVERRIDE.with(|c| c.set(None));
     }
 
     #[test]
@@ -3718,6 +3741,8 @@ mod tests {
                 .into_object();
             SESSION_GATE_OVERRIDE.with(|c| c.set(Some(true)));
             MODIFIERS_HELD_OVERRIDE.with(|c| c.set(Some(false)));
+            // #136: Caps Lock / Shift must not leak in from the machine.
+            LOGICAL_SHIFT_OVERRIDE.with(|c| c.set(Some(false)));
             let (ctx, _state) = test_context();
             let sink: ITfKeyEventSink = svc.to_interface();
             // Plain 'A' keydown: repeat count 1, previous state 0.
@@ -3742,6 +3767,7 @@ mod tests {
             );
             SESSION_GATE_OVERRIDE.with(|c| c.set(None));
             MODIFIERS_HELD_OVERRIDE.with(|c| c.set(None));
+            LOGICAL_SHIFT_OVERRIDE.with(|c| c.set(None));
         }
 
         // The other half of the dedup contract: Word 2010 calls
@@ -3753,6 +3779,8 @@ mod tests {
                 .into_object();
             SESSION_GATE_OVERRIDE.with(|c| c.set(Some(true)));
             MODIFIERS_HELD_OVERRIDE.with(|c| c.set(Some(false)));
+            // #136: Caps Lock / Shift must not leak in from the machine.
+            LOGICAL_SHIFT_OVERRIDE.with(|c| c.set(Some(false)));
             let (ctx, _state) = test_context();
             let sink: ITfKeyEventSink = svc.to_interface();
             let lparam = LPARAM(1);
@@ -3773,6 +3801,7 @@ mod tests {
             );
             SESSION_GATE_OVERRIDE.with(|c| c.set(None));
             MODIFIERS_HELD_OVERRIDE.with(|c| c.set(None));
+            LOGICAL_SHIFT_OVERRIDE.with(|c| c.set(None));
         }
 
         // #36 WO-D3: a VK_PACKET keystroke (OSK/TabTip/SendInput unicode)
