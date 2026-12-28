@@ -120,7 +120,8 @@
 
             <!-- Content slide on every navigation; pages cache themselves
                  (NavigationCacheMode) so Dictionary staging survives navigating
-                 away. -->
+                 away. Home's below-fold fade (#110) hardcodes this brush's
+                 Light/Dark colors - update it if this fill ever changes. -->
             <Frame
                 x:Name="ContentFrame"
                 Background="{ThemeResource SolidBackgroundFillColorBaseBrush}">

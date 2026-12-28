@@ -18,10 +18,8 @@
 use std::sync::Mutex;
 
 use windows::core::{Result, GUID};
-use windows::Win32::Foundation::{HWND, RPC_E_CHANGED_MODE};
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
-};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::{
     Input::KeyboardAndMouse::HKL,
     TextServices::{
@@ -561,23 +559,40 @@ pub fn mode_truth_at(target: Option<&TextTarget>) -> Option<bool> {
     adopted.or_else(achieved_mode)
 }
 
-/// Initialize COM on the calling thread if not already done (idempotent for
-/// STA/MTA mixups; RPC_E_CHANGED_MODE means "already initialized elsewhere").
-fn init_com() {
-    // SAFETY: apartment initialization for COM use on a thread that may not be TSF-initialized; paired CoUninitialize runs on every path.
-    unsafe {
-        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        if hr.is_ok() || hr == RPC_E_CHANGED_MODE {
-            // OK
-        }
+use crate::com::{init_com, ComApartment};
+
+/// A TSF profile manager plus the COM apartment guard that keeps the calling
+/// thread initialized while it is used.
+struct ProfileManager {
+    mgr: ITfInputProcessorProfileMgr,
+    /// Declared AFTER `mgr` so it drops AFTER the interface is released:
+    /// `CoUninitialize` must be the last COM call of the scope.
+    _apartment: Option<ComApartment>,
+}
+
+impl std::ops::Deref for ProfileManager {
+    type Target = ITfInputProcessorProfileMgr;
+
+    fn deref(&self) -> &Self::Target {
+        &self.mgr
     }
 }
 
-/// Create the TSF profile manager (session singleton object).
-fn profile_mgr() -> Result<ITfInputProcessorProfileMgr> {
-    init_com();
-    // SAFETY: COM call on an interface obtained/validated above in the same function; out-params are locals; failures are handled, never unwrapped.
-    unsafe { CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER) }
+/// Create the TSF profile manager (session singleton object) for the calling
+/// thread. Hold the returned value for as long as the manager is used:
+/// dropping it releases the interface and then balances the thread's COM
+/// apartment initialization.
+fn profile_mgr() -> Result<ProfileManager> {
+    let apartment = init_com();
+    // SAFETY: COM call on the calling thread initialized above (or already
+    // initialized by its owner); out-params are locals; failures are
+    // propagated, never unwrapped.
+    let mgr =
+        unsafe { CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER) }?;
+    Ok(ProfileManager {
+        mgr,
+        _apartment: apartment,
+    })
 }
 
 /// Activate our Bangla TIP for the whole session.
@@ -874,6 +889,12 @@ pub struct ToggleOutcome {
     pub observed: Option<bool>,
     /// The window the switch targeted (last text window), if any.
     pub target: Option<isize>,
+    /// The combined truth disagreed but the HKL leg already reads the target:
+    /// the window switched and only the TIP announce lags. The tray uses this
+    /// to suppress the failure balloon; the verdict and the badge keep the
+    /// combined truth (a TSF window can keep the TIP active under an English
+    /// HKL, so HKL alone must never decide the mode).
+    pub announce_lag: bool,
     /// Honest polarity + status text (the tray's balloon/report source).
     pub status: SwitchStatus,
 }
@@ -907,6 +928,14 @@ fn target_observed(target: Option<&TextTarget>) -> Option<bool> {
         _ if foreground_is_shell() => None,
         _ => foreground_hkl().map(|(_, langid, _)| langid_is_bangla(langid)),
     }
+}
+
+/// Announce-lag detection for the failure balloon: the combined truth says
+/// the switch did not take, but the HKL leg already reads the target - the
+/// window switched and only the TIP announce lags. The balloon is suppressed
+/// on this; the verdict (and the badge) keep the combined truth.
+fn announce_lagged(observed: Option<bool>, want: bool, hkl_leg: Option<bool>) -> bool {
+    matches!(observed, Some(got) if got != want) && hkl_leg == Some(want)
 }
 
 /// Toggle the *system* input between AvroKeyboard Bangla and the last
@@ -984,20 +1013,36 @@ pub fn toggle(
     }
     // Honest status: a TSF-managed window can swallow the switch. The
     // direction is NOT flipped on failure (that would display an
-    // unachieved state); the failure is reported instead.
+    // unachieved state); the failure is reported instead. The HKL leg only
+    // gates the BALLOON (announce_lag): the verdict and the badge keep the
+    // combined truth, because for a TSF window the HKL is the leg that lies.
+    let announce_lag = announce_lagged(observed, want, target_observed(target));
     if matches!(observed, Some(got) if got != want) {
-        crate::probe(&format!(
-            "toggle: NOT achieved - wanted {} combined-observed {} last_achieved={:?}",
-            if want { "BN" } else { "EN" },
-            observed.map(|g| if g { "BN" } else { "EN" }).unwrap_or("?"),
-            last_achieved()
-        ));
+        // Two literal calls (not one runtime-composed string): the log gate
+        // audits every literal in a log call, so a composed format hides the
+        // branch strings from the allowlist review.
+        if announce_lag {
+            crate::probe(&format!(
+                "toggle: NOT achieved - wanted {} combined-observed {} last_achieved={:?} (HKL already at target - announce lagging, balloon suppressed)",
+                if want { "BN" } else { "EN" },
+                observed.map(|g| if g { "BN" } else { "EN" }).unwrap_or("?"),
+                last_achieved(),
+            ));
+        } else {
+            crate::probe(&format!(
+                "toggle: NOT achieved - wanted {} combined-observed {} last_achieved={:?}",
+                if want { "BN" } else { "EN" },
+                observed.map(|g| if g { "BN" } else { "EN" }).unwrap_or("?"),
+                last_achieved(),
+            ));
+        }
     }
     let status = toggle_verdict(observed, want, status);
     ToggleOutcome {
         requested_bangla: switching_to_bangla,
         observed,
         target: target_hwnd.map(|h| h.0 as isize),
+        announce_lag,
         status,
     }
 }
@@ -1386,6 +1431,19 @@ mod tests {
     }
 
     #[test]
+    fn announce_lag_needs_disagreement_and_a_matching_hkl() {
+        // Wanted EN; combined truth says BN; HKL says EN -> announce lags,
+        // suppress the balloon (but never the verdict).
+        assert!(announce_lagged(Some(true), false, Some(false)));
+        // HKL ALSO says BN -> a genuine swallowed switch, no suppression.
+        assert!(!announce_lagged(Some(true), false, Some(true)));
+        // No disagreement, or no HKL truth: unchanged.
+        assert!(!announce_lagged(Some(false), false, Some(false)));
+        assert!(!announce_lagged(Some(true), false, None));
+        assert!(!announce_lagged(None, false, Some(false)));
+    }
+
+    #[test]
     fn remembered_snapshot_roundtrips_profile_fields() {
         // A Hindi keyboard layout remembered on the way in must restore
         // bit-identical activation arguments (and describe as Hindi).
@@ -1624,5 +1682,25 @@ mod tests {
         );
         // Drift pin: the exact value the switch has always used.
         assert_eq!(flags, TF_IPPMF_FORSESSION);
+    }
+
+    /// The refcount itself is not observable through COM, so this asserts the
+    /// proxy in `crate::com`, not the count: a clean thread stays clean after
+    /// two short-lived TSF managers. The old code called `CoInitializeEx` on
+    /// every `profile_mgr()` and never `CoUninitialize`, so the second call
+    /// left the count at 1 and the probe read S_FALSE.
+    #[test]
+    fn profile_mgr_twice_on_one_thread_leaves_the_apartment_refcount_at_baseline() {
+        use crate::com::apartment_refcount_is_zero;
+        assert!(
+            apartment_refcount_is_zero(),
+            "test thread must start without a COM apartment initialization"
+        );
+        drop(profile_mgr());
+        drop(profile_mgr());
+        assert!(
+            apartment_refcount_is_zero(),
+            "each profile_mgr() must balance its CoInitializeEx with CoUninitialize"
+        );
     }
 }

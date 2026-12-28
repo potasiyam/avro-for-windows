@@ -86,9 +86,11 @@ host settings launch: AvroKeyboardConfig.exe not found
 host startup: CreateWindowExW attempt {attempt} failed: {}
 host startup: CreateWindowExW failed 10x — exiting
 host startup: GetModuleHandleW(None) failed — exiting
+host startup: could not sync the start-with-Windows entry
 host toggle: {} (ok={} failure={:?})
 host toggle: completion without a queued outcome
 host toggle: ignored - previous toggle still running
+host toggle: pruned active_tids for the thread the switch leaves
 host toggle: switch failed - showing balloon
 host toggle: switch worker panicked - badge resynced
 host touch keyboard: toggle FAILED
@@ -230,6 +232,7 @@ tkb: InputPane advised (cookie={cookie})
 tkb: InputPane unadvised
 tkb: Showing -> {:?}
 toggle: NOT achieved - wanted {} combined-observed {} last_achieved={:?}
+toggle: NOT achieved - wanted {} combined-observed {} last_achieved={:?} (HKL already at target - announce lagging, balloon suppressed)
 toggle: retry {attempt} - wanted {} combined-observed {}; re-posting
 toggle: switching_to_bangla={switching_to_bangla} current={current:?} last_achieved={:?} per_window={per_window} target={:?} tid={:?}
 UILess element begun (host-drawn), id={id}

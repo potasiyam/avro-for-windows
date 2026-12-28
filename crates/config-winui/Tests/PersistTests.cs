@@ -327,6 +327,35 @@ public class RegistryMirrorParsingTests
         Assert.True(Persist.ParsePerAppInput(new byte[] { 0, 0, 0, 0, 0x80 }));
         Assert.True(Persist.ParsePerAppInput(new byte[] { 9, 9, 9, 9, 0x81 })); // bit set among others
     }
+
+    [Fact]
+    public void Run_value_quotes_the_path_and_matches_both_spellings()
+    {
+        const string exe = @"C:\Program Files\Avro Keyboard\AvroKeyboardHost.exe";
+        var quoted = Persist.RunValueFor(exe);
+        Assert.Equal("\"" + exe + "\"", quoted);
+        Assert.Equal(exe, Persist.RunValueTarget(quoted));
+        // older builds wrote the path unquoted - still recognized
+        Assert.Equal(exe, Persist.RunValueTarget(exe));
+        // NUL padding and stray whitespace are tolerated
+        Assert.Equal(@"C:\x\h.exe", Persist.RunValueTarget("\"C:\\x\\h.exe\"\0"));
+        Assert.Equal(@"C:\x\h.exe", Persist.RunValueTarget(" C:\\x\\h.exe "));
+    }
+
+    [Fact]
+    public void Install_location_match_is_separator_and_case_insensitive()
+    {
+        const string loc = @"C:\Program Files\Avro Keyboard";
+        Assert.True(Persist.PathUnder(@"C:\Program Files\Avro Keyboard\AvroKeyboardHost.exe", loc));
+        Assert.True(Persist.PathUnder("c:/program files/avro keyboard/config/AvroKeyboardConfig.exe", loc));
+        Assert.True(Persist.PathUnder(@"C:\Program Files\Avro Keyboard\AvroKeyboardHost.exe", loc + @"\"));
+        // a build output under a DIFFERENT tree is not the installed host
+        Assert.False(Persist.PathUnder(@"I:\projects\avro-for-windows\target\debug\AvroKeyboardHost.exe", loc));
+        // a sibling whose name merely shares the prefix is not inside it
+        Assert.False(Persist.PathUnder(@"C:\Program Files\Avro Keyboard Dev\AvroKeyboardHost.exe", loc));
+        // an empty/absent record never matches
+        Assert.False(Persist.PathUnder(@"C:\Program Files\Avro Keyboard\AvroKeyboardHost.exe", ""));
+    }
 }
 
 /// The save seam: driven with a fake writer, never the live hive.

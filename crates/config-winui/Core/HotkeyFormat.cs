@@ -6,6 +6,10 @@ public static class HotkeyFormat
 {
     public const uint ModAlt = 1, ModCtrl = 2, ModShift = 4, ModWin = 8;
 
+    /// The F1-F24 virtual-key range - the only keys allowed without a
+    /// modifier (classic Avro's bare F12) and the only ones VkLabel names.
+    const uint FKeyFirst = 0x70, FKeyLast = 0x87;
+
     public static (uint Vk, uint Mods) Parse(string vkHex, string modsDec)
     {
         uint vk = Convert.ToUInt32(vkHex.Trim(), 16);
@@ -29,7 +33,7 @@ public static class HotkeyFormat
 
     public static string VkLabel(uint vk) => vk switch
     {
-        >= 0x70 and <= 0x87 => $"F{vk - 0x70 + 1}",
+        >= FKeyFirst and <= FKeyLast => $"F{vk - FKeyFirst + 1}",
         >= 0x30 and <= 0x39 => ((char)vk).ToString(),
         >= 0x41 and <= 0x5A => ((char)vk).ToString(),
         _ => $"0x{vk:X}",
@@ -42,7 +46,13 @@ public static class HotkeyFormat
     {
         >= 0x41 and <= 0x5A => vk,
         >= 0x30 and <= 0x39 => vk,
-        >= 0x70 and <= 0x87 => vk,
+        >= FKeyFirst and <= FKeyLast => vk,
         _ => null,
     };
+
+    /// Bare (no-modifier) keys are allowed only for F1-F24: classic Avro's
+    /// default was a bare F12, while a bare letter or digit would swallow that
+    /// character in every app (untypeable). The capture box still warns and
+    /// asks for confirmation before saving a bare key.
+    public static bool BareAllowed(uint vk) => vk is >= FKeyFirst and <= FKeyLast;
 }

@@ -143,6 +143,9 @@ $allowedMd = @(
   'crates/tsf/AGENTS.md',
   'crates/installer/AGENTS.md',
   'tools/AGENTS.md',
+  # Byte-pinned expectation for tools/tests/test-release-notes.ps1 - test
+  # fixture data, not documentation.
+  'tools/tests/golden/alpha10.md',
   'crates/config-winui/THIRD-PARTY-NOTICES.md',
   # Public-facing policy doc: how releases are signed (see PROJECT-STATUS).
   'CODE_SIGNING_POLICY.md'
