@@ -381,31 +381,119 @@ public static class Persist
     }
 
     // ---- Start with Windows (HKCU Run) --------------------------------------
+    // The Run entry belongs to the HOST (tray + hotkey); the settings app
+    // opens from its tray menu. Twin of crates/config/src/persist.rs.
 
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    const string RunValue = "AvroKeyboardConfig";
+    const string RunValue = "AvroKeyboardHost";
+    const string LegacyRunValue = "AvroKeyboardConfig";
+    const string StartupChoiceValue = "StartWithWindows";
 
-    public static bool StartsWithWindows()
+    /// The host exe that auto-starts: itself when running as the host,
+    /// otherwise AvroKeyboardHost.exe beside the settings exe's folder.
+    /// Null when that path does not exist - a dev tree or the legacy
+    /// sibling layout would otherwise register a non-existent exe.
+    static string? HostExe()
     {
-        using var key = Registry.CurrentUser.OpenSubKey(RunKey);
-        if (key?.GetValue(RunValue) is string v)
+        var exe = Environment.ProcessPath;
+        if (exe is null) return null;
+        var host = Path.GetFileName(exe).Equals("AvroKeyboardHost.exe", StringComparison.OrdinalIgnoreCase)
+            ? exe
+            : Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(exe) ?? exe) ?? exe, "AvroKeyboardHost.exe");
+        return File.Exists(host) ? host : null;
+    }
+
+    /// Whether `exe` lives under an ARP InstallLocation - separator- and
+    /// case-insensitive. Internal: pure, unit-tested. Twin of the Rust
+    /// `under_install_location`. A prefix test, not an identity test: it
+    /// assumes nothing else runs from inside INSTALLFOLDER.
+    internal static bool PathUnder(string exe, string location)
+    {
+        var loc = location.Replace('/', '\\').TrimEnd('\\');
+        if (loc.Length == 0) return false;
+        return exe.Replace('/', '\\').StartsWith(loc + "\\", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// Whether this host exe is the one the MSI installed (it sits under the
+    /// InstallLocation of an Avro entry in Add/Remove Programs). Twin of the
+    /// Rust `is_installed_host`: a build output, QA export or sandbox copy is
+    /// NOT installed and must never register itself for sign-in. Per-machine
+    /// is the only supported install scope (a per-user install cannot
+    /// register the TIP), so only HKLM is probed.
+    static bool IsInstalledHost(string exe)
+    {
+        try
         {
-            var exe = Environment.ProcessPath;
-            if (exe is not null)
-                return v.TrimEnd('\0').Equals(exe, StringComparison.OrdinalIgnoreCase);
+            // Registry64: the MSI is x64/arm64 and writes its ARP entry into
+            // the 64-bit view; a 32-bit reader would look in Wow6432Node.
+            using var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+            using var root = machine.OpenSubKey(
+                @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall");
+            if (root is null) return false;
+            foreach (var name in root.GetSubKeyNames())
+            {
+                using var sub = root.OpenSubKey(name);
+                if (sub?.GetValue("DisplayName") is not string display) continue;
+                if (!display.StartsWith("Avro Keyboard", StringComparison.OrdinalIgnoreCase)) continue;
+                if (sub.GetValue("InstallLocation") is string loc && PathUnder(exe, loc)) return true;
+            }
         }
+        catch { }
         return false;
     }
 
+    /// The Run value data for `exe`: the path QUOTED (an unquoted path with
+    /// spaces is the classic Run-key mis-parse vector). Twin of run_value_for.
+    internal static string RunValueFor(string exe) => "\"" + exe + "\"";
+
+    /// The exe a stored Run value names: NUL padding, surrounding whitespace
+    /// and one pair of surrounding quotes are dropped (older builds wrote the
+    /// path unquoted, so both spellings must match).
+    internal static string RunValueTarget(string raw)
+    {
+        var v = raw.TrimEnd('\0').Trim();
+        return v.Length >= 2 && v[0] == '"' && v[^1] == '"' ? v[1..^1] : v;
+    }
+
+    /// Whether the Run entry currently points at the host (what the toggle shows).
+    public static bool StartsWithWindows()
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(RunKey);
+        if (key?.GetValue(RunValue) is string v && HostExe() is string exe)
+            return RunValueTarget(v).Equals(exe, StringComparison.OrdinalIgnoreCase);
+        return false;
+    }
+
+    /// Record the choice (default on; "0" = opted out) and sync the Run entry.
+    /// Only the INSTALLED host manages the entry (twin of the Rust
+    /// `sync_startup_entry`): any other build never writes itself into Run -
+    /// it only honors an opt-out for an entry that already points at its own
+    /// exe.
     public static bool SetStartsWithWindows(bool on)
     {
+        using var app = Registry.CurrentUser.CreateSubKey(AppKey);
+        app?.SetValue(StartupChoiceValue, on ? "1" : "0", RegistryValueKind.String);
+        var exe = HostExe();
+        if (exe is null || !IsInstalledHost(exe))
+        {
+            // Not the installed host: never write the entry. Toggling OFF still
+            // removes an entry that names this very exe; toggling ON records
+            // the choice but cannot make a non-installed tree auto-start.
+            if (!on && exe is not null)
+            {
+                using var stale = Registry.CurrentUser.OpenSubKey(RunKey, writable: true);
+                if (stale?.GetValue(RunValue) is string v
+                    && RunValueTarget(v).Equals(exe, StringComparison.OrdinalIgnoreCase))
+                    try { stale.DeleteValue(RunValue, throwOnMissingValue: false); } catch { }
+            }
+            return true;
+        }
         using var key = Registry.CurrentUser.CreateSubKey(RunKey);
         if (key is null) return false;
+        try { key.DeleteValue(LegacyRunValue, throwOnMissingValue: false); } catch { }
         if (on)
         {
-            var exe = Environment.ProcessPath;
-            if (exe is null) return false;
-            key.SetValue(RunValue, exe, RegistryValueKind.String);
+            key.SetValue(RunValue, RunValueFor(exe), RegistryValueKind.String);
             return true;
         }
         try { key.DeleteValue(RunValue, throwOnMissingValue: false); return true; }
