@@ -18,10 +18,8 @@
 use std::sync::Mutex;
 
 use windows::core::{Result, GUID};
-use windows::Win32::Foundation::{HWND, RPC_E_CHANGED_MODE};
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
-};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::{
     Input::KeyboardAndMouse::HKL,
     TextServices::{
@@ -561,23 +559,40 @@ pub fn mode_truth_at(target: Option<&TextTarget>) -> Option<bool> {
     adopted.or_else(achieved_mode)
 }
 
-/// Initialize COM on the calling thread if not already done (idempotent for
-/// STA/MTA mixups; RPC_E_CHANGED_MODE means "already initialized elsewhere").
-fn init_com() {
-    // SAFETY: apartment initialization for COM use on a thread that may not be TSF-initialized; paired CoUninitialize runs on every path.
-    unsafe {
-        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        if hr.is_ok() || hr == RPC_E_CHANGED_MODE {
-            // OK
-        }
+use crate::com::{init_com, ComApartment};
+
+/// A TSF profile manager plus the COM apartment guard that keeps the calling
+/// thread initialized while it is used.
+struct ProfileManager {
+    mgr: ITfInputProcessorProfileMgr,
+    /// Declared AFTER `mgr` so it drops AFTER the interface is released:
+    /// `CoUninitialize` must be the last COM call of the scope.
+    _apartment: Option<ComApartment>,
+}
+
+impl std::ops::Deref for ProfileManager {
+    type Target = ITfInputProcessorProfileMgr;
+
+    fn deref(&self) -> &Self::Target {
+        &self.mgr
     }
 }
 
-/// Create the TSF profile manager (session singleton object).
-fn profile_mgr() -> Result<ITfInputProcessorProfileMgr> {
-    init_com();
-    // SAFETY: COM call on an interface obtained/validated above in the same function; out-params are locals; failures are handled, never unwrapped.
-    unsafe { CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER) }
+/// Create the TSF profile manager (session singleton object) for the calling
+/// thread. Hold the returned value for as long as the manager is used:
+/// dropping it releases the interface and then balances the thread's COM
+/// apartment initialization.
+fn profile_mgr() -> Result<ProfileManager> {
+    let apartment = init_com();
+    // SAFETY: COM call on the calling thread initialized above (or already
+    // initialized by its owner); out-params are locals; failures are
+    // propagated, never unwrapped.
+    let mgr =
+        unsafe { CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER) }?;
+    Ok(ProfileManager {
+        mgr,
+        _apartment: apartment,
+    })
 }
 
 /// Activate our Bangla TIP for the whole session.
@@ -1667,5 +1682,25 @@ mod tests {
         );
         // Drift pin: the exact value the switch has always used.
         assert_eq!(flags, TF_IPPMF_FORSESSION);
+    }
+
+    /// The refcount itself is not observable through COM, so this asserts the
+    /// proxy in `crate::com`, not the count: a clean thread stays clean after
+    /// two short-lived TSF managers. The old code called `CoInitializeEx` on
+    /// every `profile_mgr()` and never `CoUninitialize`, so the second call
+    /// left the count at 1 and the probe read S_FALSE.
+    #[test]
+    fn profile_mgr_twice_on_one_thread_leaves_the_apartment_refcount_at_baseline() {
+        use crate::com::apartment_refcount_is_zero;
+        assert!(
+            apartment_refcount_is_zero(),
+            "test thread must start without a COM apartment initialization"
+        );
+        drop(profile_mgr());
+        drop(profile_mgr());
+        assert!(
+            apartment_refcount_is_zero(),
+            "each profile_mgr() must balance its CoInitializeEx with CoUninitialize"
+        );
     }
 }

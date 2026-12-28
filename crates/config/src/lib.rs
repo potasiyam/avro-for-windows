@@ -6,6 +6,7 @@
 //! truncate-on-open, and pinned by the CI log-gate to zero user content.
 
 pub mod badge;
+mod com;
 pub mod health;
 pub mod host_status;
 pub mod hotkey;
