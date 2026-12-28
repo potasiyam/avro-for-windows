@@ -134,10 +134,23 @@ fn key_gate_claims_only_prediction_keys_while_predicting() {
     e.commit(Some(&ami()));
     e.enter_predicting();
 
-    // navigation + dismiss + ENTER-pick always claimed
-    for vk in [0x26, 0x28, 0x09, 0x21, 0x22, 0x1B, 0x0D] {
+    // navigation + dismiss always claimed (#132: Enter excluded — see below)
+    for vk in [0x26, 0x28, 0x09, 0x21, 0x22, 0x1B] {
         assert!(e.is_key_needed(vk, '\0', false), "vk {vk:#x} claimed");
     }
+    // #132: a passive strip (no navigation yet) releases Enter to the app
+    assert!(
+        !e.is_key_needed(0x0D, '\0', false),
+        "vk 0x0d released while passive"
+    );
+    assert!(!e.manually_selected());
+    // after navigation, Enter picks the selected row
+    e.select_next();
+    assert!(e.manually_selected());
+    assert!(
+        e.is_key_needed(0x0D, '\0', false),
+        "vk 0x0d claimed after navigation"
+    );
     // EVERY phonetic key is claimed and TYPES (dismiss + start a word):
     // digits type ১ classic, letters start the next word (never leak Latin).
     for vk in [0x30, 0x31, 0x32, 0x41, 0xBA] {

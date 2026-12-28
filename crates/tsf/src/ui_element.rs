@@ -239,8 +239,34 @@ impl ITfIntegratableCandidateListUIElement_Impl for CandidateUIElement_Impl {
             }
             VK_RETURN => {
                 crate::alog!("uiless: OnKeyDown VK_RETURN");
-                svc.uiless_commit();
-                true
+                // #132: compute bools first, drop the borrow, then act —
+                // dismiss_predictions borrows the engine mutably.
+                let (predicting, picks) = {
+                    let e = svc.engine.borrow();
+                    (
+                        e.predicting(),
+                        crate::service::predicting_enter_picks(
+                            e.predicting(),
+                            e.manually_selected(),
+                        ),
+                    )
+                };
+                if picks {
+                    // Manual pick via the element keeps today's
+                    // uiless_commit() behavior (Commit session only).
+                    // In integrated hosts a navigated Enter is claimed by
+                    // the key sink (eat_key no longer yields it) and picks
+                    // via the service path; the element-path manual pick
+                    // gap is a pre-existing separate issue — do not reroute.
+                    svc.uiless_commit();
+                    true
+                } else if predicting {
+                    svc.dismiss_predictions();
+                    false
+                } else {
+                    svc.uiless_commit();
+                    true
+                }
             }
             VK_ESCAPE => {
                 crate::alog!("uiless: OnKeyDown VK_ESCAPE");
