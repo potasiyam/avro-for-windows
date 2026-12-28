@@ -1,3 +1,4 @@
+using AvroKeyboardConfig.Controls;
 using AvroKeyboardConfig.Core;
 using AvroKeyboardConfig.Services;
 using Microsoft.UI.Xaml;
@@ -17,8 +18,21 @@ public sealed partial class LanguagePage : SettingsPage
         LoadState();
         ApplyStrings();
         WireShell(PageScroll, PageColumn);
+        // Fold cue (#111): the scroll extent changes on resize, on language
+        // flip (re-wrap) and on the hidden-apps list rebuild.
+        PageScroll.SizeChanged += (_, _) => UpdateFoldCue();
+        UpdateFoldCue();
         IsLoading = false;
     }
+
+    void PageScroll_ViewChanged(object sender, ScrollViewerViewChangedEventArgs e) => UpdateFoldCue();
+
+    void UpdateFoldCue() => FoldCue.Update(PageScroll, MoreBelow);
+
+    // At the string-swap / list-rebuild sites the layout pass has not produced
+    // the new extent yet, so a synchronous measure reads the pre-change height.
+    // Re-run on the queue so the cue reflects the re-wrapped page.
+    void QueueFoldCueUpdate() => PageScroll.DispatcherQueue.TryEnqueue(UpdateFoldCue);
 
     protected override void ApplyStrings()
     {
@@ -55,12 +69,14 @@ public sealed partial class LanguagePage : SettingsPage
         PillAppsCard.Description = Strings.S("pill_apps_sub");
         PillAppsEmpty.Text = Strings.S("pill_apps_empty");
         RefreshPillApps();
+        QueueFoldCueUpdate();
         TkbCard.Header = Strings.S("tkb_title");
         TkbCard.Description = Strings.S("tkb_sub");
         AutomationProperties.SetName(TkbAwareToggle, Strings.S("tkb_title"));
         StartupCard.Header = Strings.S("startup_title");
         StartupCard.Description = Strings.S("startup_sub");
         AutomationProperties.SetName(StartupToggle, Strings.S("startup_title"));
+        QueueFoldCueUpdate();
     }
 
     void LoadState()
@@ -306,6 +322,7 @@ public sealed partial class LanguagePage : SettingsPage
             return;
         }
         RefreshPillApps();
+        QueueFoldCueUpdate();
         Reload.BumpSettingsVersion();
         App.Main?.Toast.ShowOk(Strings.S("msg_saved"));
     }
