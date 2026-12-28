@@ -91,7 +91,37 @@ public class HostStatusTests
         string hostStatus = File.ReadAllText(Path.Combine(root, "crates", "config", "src", "host_status.rs"));
         string single = File.ReadAllText(Path.Combine(root, "crates", "config", "src", "single.rs"));
         Assert.Equal(RustStrConst(hostStatus, "KEY_HOST_VERSION"), HostStatus.KeyHostVersion);
+        Assert.Equal(RustStrConst(hostStatus, "KEY_MODE_SWITCH_HOTKEY_STATUS"), HostStatus.KeyModeSwitchHotkeyStatus);
         Assert.Equal(RustStrConst(single, "MUTEX_NAME"), HostStatus.HostMutexName);
+    }
+
+    // Issue #115 verdict table for one just-saved combo (vk=123 mods=2 v=7).
+    [Theory]
+    [InlineData("123|2|1|7", true, HostStatus.HotkeyRegVerdict.Confirmed)]
+    [InlineData("123|2|0|7", true, HostStatus.HotkeyRegVerdict.Failed)]
+    [InlineData("124|2|0|7", true, HostStatus.HotkeyRegVerdict.Pending)]
+    [InlineData("123|3|0|7", true, HostStatus.HotkeyRegVerdict.Pending)]
+    [InlineData("123|2|0|8", true, HostStatus.HotkeyRegVerdict.Pending)]
+    [InlineData("123|2|0|7", false, HostStatus.HotkeyRegVerdict.Unknown)]
+    [InlineData(null, true, HostStatus.HotkeyRegVerdict.Pending)]
+    [InlineData("", true, HostStatus.HotkeyRegVerdict.Pending)]
+    [InlineData("1|2|3", true, HostStatus.HotkeyRegVerdict.Pending)]
+    [InlineData("1|2|2|3", true, HostStatus.HotkeyRegVerdict.Pending)]
+    [InlineData("1|2|1|3|4", true, HostStatus.HotkeyRegVerdict.Pending)]
+    public void Hotkey_registration_verdict(
+        string? published, bool hostRunning, HostStatus.HotkeyRegVerdict expected) =>
+        Assert.Equal(expected,
+            HostStatus.HotkeyRegistrationVerdict(published, 123, 2, 7, hostRunning));
+
+    [Fact]
+    public void TryParse_hotkey_status_round_trips()
+    {
+        Assert.True(HostStatus.TryParseHotkeyStatus("123|2|1|7", out var ok));
+        Assert.Equal(new HostStatus.ParsedHotkeyStatus(123, 2, true, 7), ok);
+        Assert.True(HostStatus.TryParseHotkeyStatus("0|0|0|0", out var zero));
+        Assert.Equal(new HostStatus.ParsedHotkeyStatus(0, 0, false, 0), zero);
+        Assert.False(HostStatus.TryParseHotkeyStatus("1|2|2|3", out _));
+        Assert.False(HostStatus.TryParseHotkeyStatus(null, out _));
     }
 
     static string TestMutexName() =>

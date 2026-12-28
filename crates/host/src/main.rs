@@ -1376,33 +1376,39 @@ impl Host {
     }
 
     // SAFETY: Register/UnregisterHotKey on our own message window with our own id; failures handled (logged, no panic).
-    fn set_hotkey(&mut self, vk: u32, mods: u32) {
+    fn set_hotkey(&mut self, vk: u32, mods: u32) -> bool {
         unsafe {
             let _ = UnregisterHotKey(Some(self.hwnd), HOTKEY_ID);
             match RegisterHotKey(Some(self.hwnd), HOTKEY_ID, HOT_KEY_MODIFIERS(mods), vk) {
                 Ok(()) => {
                     self.hotkey_vk = vk;
                     probe(&format!("host hotkey: registered VK 0x{vk:X} mods {mods}"));
+                    true
                 }
                 Err(e) => {
                     self.hotkey_vk = 0;
                     probe(&format!(
                         "host hotkey: registration FAILED ({e}) — no combo until it changes"
                     ));
+                    false
                 }
             }
         }
     }
 
     fn load_combo(&mut self) {
+        let version = reload::settings_version();
         let (vk_str, mods_str) = persist::load_mode_switch_key();
-        if let (Some(v), Some(m)) = (parse_vk(&vk_str), parse_mods(&mods_str)) {
-            self.set_hotkey(v, m);
-        } else {
-            probe(&format!(
-                "host hotkey: persisted combo unparsable ({vk_str} / {mods_str})"
-            ));
-        }
+        let (vk, mods, ok) = match (parse_vk(&vk_str), parse_mods(&mods_str)) {
+            (Some(v), Some(m)) => (v, m, self.set_hotkey(v, m)),
+            _ => {
+                probe(&format!(
+                    "host hotkey: persisted combo unparsable ({vk_str} / {mods_str})"
+                ));
+                (0, 0, false)
+            }
+        };
+        avro_keyboard_config::host_status::publish_hotkey_status(vk, mods, ok, version);
         // Reset-to-defaults deletes the whole subtree, BadgeHwnd included —
         // re-publish on every settings change so a reset on a running system
         // can't leave the DLL's badge announce silently dead until restart
@@ -1923,6 +1929,7 @@ impl Host {
         // without Exit leaves the value until the next start re-publishes.
         avro_keyboard_config::badge::unpublish_badge_hwnd();
         avro_keyboard_config::host_status::unpublish_host_version();
+        avro_keyboard_config::host_status::unpublish_hotkey_status();
         probe("host exit: tray removed, posting quit");
         // SAFETY: Shell_NotifyIconW with our own NOTIFYICONDATA (written by this object at NIM_ADD); handle values only.
         unsafe {
