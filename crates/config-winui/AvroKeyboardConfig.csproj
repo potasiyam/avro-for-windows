@@ -17,7 +17,7 @@
          [workspace.package].version in the root Cargo.toml; release.yml and
          tools/build-msi.ps1 override AvroVersion. VersionInfo.FileVersion
          reads this value. -->
-    <AvroVersion>0.0.1-alpha.9</AvroVersion>
+    <AvroVersion>0.0.1-alpha.10</AvroVersion>
     <Version>$(AvroVersion)</Version>
     <FileVersion>$(AvroVersion)</FileVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
