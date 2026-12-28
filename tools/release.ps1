@@ -54,36 +54,35 @@ $shaFile = "$msi.sha256"
 "$hash  $msiName" | Set-Content -NoNewline -Encoding ascii $shaFile
 Write-Host "SHA256: $hash"
 
-# 3. release notes (ASCII only - PS 5.1 re-encodes non-ASCII in text pipelines)
+# 3. release notes - tools\release-notes.ps1 owns the ENTIRE body: the
+#    changelog delta since the previous tag (computed from git) PREPENDED to
+#    the install/contents/limitations/licenses/SHA256 template that used to
+#    be hard-coded here. -NotesFile still overrides with a fully external
+#    file; the gh release create --notes-file step below is unchanged.
 if (-not $NotesFile) {
   $NotesFile = Join-Path $env:TEMP "avro-release-notes-$Version.md"
-  @"
-Avro Keyboard for Windows (Bangla phonetic IME) - Windows installer.
-
-**Install:** run the MSI (per-machine, needs admin). Windows 10 1809+ / Windows 11.
-Select "Avro Phonetic" in Win+Space, or press Ctrl+F12 to toggle. Close any other
-Avro/keyboard-translator app first.
-
-**Contents:** TSF text service (AvroKeyboard.dll), always-on tray host,
-Bangla word database + autocorrect dictionary, the LM pack (word completion,
-next-word prediction and SmartRank are OFF by default; enable them in
-Settings), and Kalpurush (OFL)
-+ Siyam Rupali (GPL-3.0) fonts.
-
-**Known limitations in this build:**
-- The binaries are NOT yet code-signed - SmartScreen shows "Windows protected
-  your PC" on first download. Verify the checksum below.
-- The WinUI settings app IS included in this MSI (NativeAOT, so it needs no
-  .NET runtime), but it needs the Windows App SDK runtime, which this MSI
-  does not install. On a machine without that runtime the settings app will
-  not start (typing is unaffected). The setup bundle that the release job builds and attaches to each release chains the sha256-pinned Windows App SDK 1.8 runtime, so use the bundle on a machine without that runtime.
-
-Licenses: MPL-2.0 (code), SIL OFL 1.1 (Kalpurush), GPL-3.0 (Siyam Rupali),
-CC-BY-4.0 (LM-pack counts derived from hishab/titulm-bangla-corpus, with
-modifications — see data\lm\ATTRIBUTION.txt after install).
-
-SHA256: $hash
-"@ | Set-Content -Encoding ascii $NotesFile
+  # The delta needs the previous tag: refresh tags first. Non-fatal - a
+  # failed fetch (offline) only warns and the notes fall back to locally
+  # known tags. GIT_TERMINAL_PROMPT=0 so a hidden credential prompt fails
+  # fast instead of hanging the release.
+  $env:GIT_TERMINAL_PROMPT = '0'
+  $eapFetch = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  & git -C $repoRoot fetch --tags --quiet *> $null
+  $fetchRc = $LASTEXITCODE
+  $ErrorActionPreference = $eapFetch
+  Remove-Item Env:GIT_TERMINAL_PROMPT -ErrorAction SilentlyContinue
+  if ($fetchRc -ne 0) {
+    Write-Warning 'git fetch --tags failed (offline?) - release notes use locally known tags only'
+  }
+  # Child process (not dot-sourced): release-notes.ps1 exits non-zero on
+  # failure and its stderr must not terminate this script (EAP=Stop trap).
+  $eapNotes = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'release-notes.ps1') -Tag $Tag -Sha256 $hash -ArtifactName $msiName -OutFile $NotesFile
+  $notesRc = $LASTEXITCODE
+  $ErrorActionPreference = $eapNotes
+  if ($notesRc -ne 0) { Write-Error "release-notes.ps1 failed with exit code $notesRc"; exit $notesRc }
 }
 
 # 4. create the release
