@@ -31,6 +31,6 @@ public static class StatusVisual
         Health.Status.Ok => Strings.S("doctor_status_ok"),
         Health.Status.Warn => Strings.S("doctor_status_warn"),
         Health.Status.Fail => Strings.S("doctor_status_fail"),
-        _ => "",
+        _ => Strings.S("doctor_status_unknown"),
     };
 }

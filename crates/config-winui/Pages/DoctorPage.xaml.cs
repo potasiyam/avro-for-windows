@@ -13,14 +13,22 @@ namespace AvroKeyboardConfig.Pages;
 public sealed partial class DoctorPage : Page
 {
     /// Last typing self-test row; kept across reprobes so it does not
-    /// vanish when the other rows refresh.
+    /// vanish when the other rows refresh. Rebuilt from scratch on a
+    /// language change - its text was resolved in the old language.
     DoctorRow? _typingRow;
 
     public DoctorPage()
     {
         InitializeComponent();
+        _typingRow = new DoctorRow("typing", Strings.S("doctor_row_typing"),
+            Health.Status.Unknown, Strings.S("doctor_typing_not_run"));
         ApplyStrings();
-        Strings.LangChanged += () => DispatcherQueue.TryEnqueue(ApplyStrings);
+        Strings.LangChanged += () => DispatcherQueue.TryEnqueue(() =>
+        {
+            _typingRow = new DoctorRow("typing", Strings.S("doctor_row_typing"),
+                Health.Status.Unknown, Strings.S("doctor_typing_not_run"));
+            ApplyStrings();
+        });
     }
 
     /// Static visibility helper for x:Bind (skill: prefer these over
@@ -66,6 +74,19 @@ public sealed partial class DoctorPage : Page
 
     // ---- typing self-test ------------------------------------------------------
 
+    /// Localized sentence for a NotApplicable reason code.
+    static string ReasonText(string reason) => string.Format(Strings.S("doctor_na_fmt"), reason switch
+    {
+        "no_bangla_hkl" => Strings.S("doctor_na_no_bangla_hkl"),
+        "no_notepad" => Strings.S("doctor_na_no_notepad"),
+        "notepad_running" => Strings.S("doctor_na_notepad_running"),
+        "foreground_refused" => Strings.S("doctor_na_foreground_refused"),
+        "hkl_not_taken" => Strings.S("doctor_na_hkl_not_taken"),
+        "post_refused" => Strings.S("doctor_na_post_refused"),
+        "english_mode" => Strings.S("doctor_na_english_mode"),
+        _ => reason,
+    });
+
     /// Async on purpose: the probe sleeps seconds by design; blocking the UI
     /// thread would freeze the page and the disabled button would never paint.
     async void TestTyping_Click(object sender, RoutedEventArgs e)
@@ -86,8 +107,15 @@ public sealed partial class DoctorPage : Page
                         string.IsNullOrEmpty(outcome.ReadBack) ? "-" : outcome.ReadBack)),
                 _ => new DoctorRow(
                     "typing", Strings.S("doctor_row_typing"), Health.Status.Unknown,
-                    $"{Strings.S("doctor_typing_na")} ({outcome.Reason})"),
+                    ReasonText(outcome.Reason)),
             };
+            Reprobe();
+        }
+        catch (Exception ex)
+        {
+            // async void: an escaping exception would take the whole app down.
+            _typingRow = new DoctorRow("typing", Strings.S("doctor_row_typing"),
+                Health.Status.Fail, string.Format(Strings.S("doctor_typing_error_fmt"), ex.Message));
             Reprobe();
         }
         finally

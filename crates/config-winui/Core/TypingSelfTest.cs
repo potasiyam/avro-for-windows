@@ -24,9 +24,17 @@ public static class TypingSelfTest
 
     public static Outcome Run()
     {
+        // English mode is passthrough BY DESIGN - a "fail" here would be a lie.
+        if (!Persist.ModeOpenOrBangla())
+            return new Outcome(Result.NotApplicable, "", "english_mode");
         var hkl = BanglaHkl();
         if (hkl == IntPtr.Zero)
             return new Outcome(Result.NotApplicable, "", "no_bangla_hkl");
+        // Win11 notepad.exe opens a TAB in the running process, so a fresh
+        // pid set would be empty and our keys would land in the user's own
+        // document. Refuse instead of guessing.
+        if (NotepadPids().Count > 0)
+            return new Outcome(Result.NotApplicable, "", "notepad_running");
         var (hwnd, pids) = LaunchAndFindNotepad();
         if (hwnd == IntPtr.Zero)
             return new Outcome(Result.NotApplicable, "", "no_notepad");
@@ -41,10 +49,16 @@ public static class TypingSelfTest
                 return new Outcome(Result.NotApplicable, "", "hkl_not_taken");
             SetForegroundWindow(hwnd);
             Thread.Sleep(250);
-            if (GetForegroundWindow() != hwnd)
-                return new Outcome(Result.NotApplicable, "", "foreground_refused");
             foreach (var ch in ProbeKeys.ToUpperInvariant())
+            {
+                // Focus can move mid-probe (notification, Alt+Tab) - re-check
+                // before EVERY key so AMI never lands in someone else's doc.
+                if (GetForegroundWindow() != hwnd)
+                    return new Outcome(Result.NotApplicable, "", "foreground_refused");
                 SendKey((ushort)ch);
+            }
+            // Space commits the composition - the title shows committed text.
+            SendKey(0x20);
             var readBack = WaitForReadBack(hwnd, 5000);
             return new Outcome(
                 DoctorChecks.TypingVerdict(readBack, Expected) == Health.Status.Ok
