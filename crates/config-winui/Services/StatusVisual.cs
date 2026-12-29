@@ -6,7 +6,7 @@ namespace AvroKeyboardConfig.Services;
 
 /// One source for how a probe status looks - glyph, brush and short label.
 /// Previously GlyphFor/BrushFor were copy-pasted per page and had already
-/// drifted (Home rendered Warn grey, Doctor amber); a single map makes a new
+/// drifted (Home rendered Warn grey, Troubleshoot amber); a single map makes a new
 /// status impossible to render differently on two surfaces. Fixed colors by
 /// design: code-side theme-brush lookup does not resolve ThemeDictionaries.
 public static class StatusVisual
@@ -28,9 +28,9 @@ public static class StatusVisual
 
     public static string LabelFor(Health.Status s) => s switch
     {
-        Health.Status.Ok => Strings.S("doctor_status_ok"),
-        Health.Status.Warn => Strings.S("doctor_status_warn"),
-        Health.Status.Fail => Strings.S("doctor_status_fail"),
-        _ => Strings.S("doctor_status_unknown"),
+        Health.Status.Ok => Strings.S("troubleshoot_status_ok"),
+        Health.Status.Warn => Strings.S("troubleshoot_status_warn"),
+        Health.Status.Fail => Strings.S("troubleshoot_status_fail"),
+        _ => Strings.S("troubleshoot_status_unknown"),
     };
 }

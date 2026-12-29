@@ -5,7 +5,7 @@ namespace AvroKeyboardConfig.Core;
 /// The registry half of the Rust twin (input_list.rs::disable_tip_for_tag):
 /// after TSF EnableLanguageProfile(FALSE) removes the LIVE entry, delete our
 /// TIP value under the tag's User Profile key and prune the key plus the
-/// Languages entry when it empties. The Doctor DETECTS the problem by reading
+/// Languages entry when it empties. The Troubleshoot DETECTS the problem by reading
 /// that value, so the repair must leave the same value gone - otherwise the
 /// row keeps warning after a successful TSF call.
 public static class InputListCleanup

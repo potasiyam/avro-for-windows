@@ -4,7 +4,7 @@ namespace AvroKeyboardConfig.Core;
 
 /// Mirror of crates/config/src/health.rs for the install-layer probes.
 /// The runtime rows (host, active service, legacy engine, other locale) live
-/// in DoctorChecks, which builds on these probes; the Home page shows only
+/// in TroubleshootChecks, which builds on these probes; the Home page shows only
 /// the summary hero.
 public static class Health
 {

@@ -2,18 +2,18 @@ using System.Diagnostics;
 
 namespace AvroKeyboardConfig.Core;
 
-/// Doctor page checks. Wraps the install-layer probes in Health and adds the
+/// Troubleshoot page checks. Wraps the install-layer probes in Health and adds the
 /// runtime rows the old Home page could not see: is the host alive, which
 /// text service is active, is the legacy engine competing, is the other
 /// locale still enabled. Every row carries an explicit status - an
 /// undeterminable state is Unknown, never a fake Ok. This is the SINGLE
 /// owner of check rows: the Home page only shows the summary hero.
-public static class DoctorChecks
+public static class TroubleshootChecks
 {
-    public static List<DoctorRow> RunAll(string localeTag)
+    public static List<TroubleshootRow> RunAll(string localeTag)
     {
         var probes = Health.RunAll(localeTag);
-        var rows = new List<DoctorRow>
+        var rows = new List<TroubleshootRow>
         {
             FromProbe(probes, Health.Kind.Registration, "registration"),
             FromProbe(probes, Health.Kind.InputList, "input_list"),
@@ -45,23 +45,23 @@ public static class DoctorChecks
         status is Health.Status.Fail or Health.Status.Warn
             ? key switch
             {
-                "registration" => Strings.S("doctor_next_registration"),
-                "input_list" => Strings.S("doctor_next_input_list"),
-                "dictionary" => Strings.S("doctor_next_dictionary"),
-                "user_dict" => Strings.S("doctor_next_user_dict"),
-                "host" => Strings.S("doctor_next_host"),
+                "registration" => Strings.S("troubleshoot_next_registration"),
+                "input_list" => Strings.S("troubleshoot_next_input_list"),
+                "dictionary" => Strings.S("troubleshoot_next_dictionary"),
+                "user_dict" => Strings.S("troubleshoot_next_user_dict"),
+                "host" => Strings.S("troubleshoot_next_host"),
                 _ => null,
             }
             : null;
 
     /// Selected by Kind, never by position - reordering Health.RunAll must not
     /// silently relabel the rows.
-    static DoctorRow FromProbe(List<Health.Probe> probes, Health.Kind kind, string key)
+    static TroubleshootRow FromProbe(List<Health.Probe> probes, Health.Kind kind, string key)
     {
         var p = probes.First(x => x.Kind == kind);
         // Localized title: Health's probe titles are English-only literals,
         // which would sit next to the Bangla UI strings.
-        return new DoctorRow(key, Strings.S($"doctor_row_{key}"), p.Status, p.Detail);
+        return new TroubleshootRow(key, Strings.S($"troubleshoot_row_{key}"), p.Status, p.Detail);
     }
 
     /// The repair verb for a row, mirroring the old Home actions.
@@ -77,7 +77,7 @@ public static class DoctorChecks
         _ => null,
     };
 
-    // ---- pure helpers (pinned by Tests/DoctorTests.cs) -----------------------
+    // ---- pure helpers (pinned by Tests/TroubleshootTests.cs) -----------------------
 
     /// The locale tag that is NOT selected. Trims first and defaults to bn-BD
     /// for anything unknown - the Rust twin (input_list.rs::other_tag) guards
@@ -97,7 +97,7 @@ public static class DoctorChecks
             : Health.Status.Fail;
 
     /// One line per row for the clipboard report.
-    public static string Report(IEnumerable<DoctorRow> rows) =>
+    public static string Report(IEnumerable<TroubleshootRow> rows) =>
         string.Join(Environment.NewLine,
             rows.Select(r => $"[{r.Status}] {r.Title}: {r.Detail}"));
 
@@ -105,73 +105,73 @@ public static class DoctorChecks
 
     /// Alert-only (null when clean): the other locale still enabled would
     /// show Avro twice in Win+Space.
-    static DoctorRow? OtherLocale(string localeTag)
+    static TroubleshootRow? OtherLocale(string localeTag)
     {
         var other = OtherTag(localeTag);
         using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
             $@"Control Panel\International\User Profile\{other}");
         var enabled = key?.GetValue(TipInterop.BanglaTipString(other)) is int v && v == 1;
         return enabled
-            ? new DoctorRow("other_locale", Strings.S("doctor_row_other"), Health.Status.Warn,
-                string.Format(Strings.S("doctor_other_present_fmt"), other))
+            ? new TroubleshootRow("other_locale", Strings.S("troubleshoot_row_other"), Health.Status.Warn,
+                string.Format(Strings.S("troubleshoot_other_present_fmt"), other))
             : null;
     }
 
     /// Liveness comes from the host's single-instance mutex (the canonical
     /// signal, HostStatus.HostRunning); the process scan only names pids.
-    static DoctorRow HostProcess()
+    static TroubleshootRow HostProcess()
     {
         var procs = Process.GetProcessesByName("AvroKeyboardHost");
         var pids = string.Join(", ", procs.Select(p => p.Id));
         foreach (var p in procs) p.Dispose();
         return HostStatus.HostRunning()
-            ? new DoctorRow("host", Strings.S("doctor_row_host"), Health.Status.Ok,
-                string.Format(Strings.S("doctor_host_running_fmt"), $"pid {pids}"))
-            : new DoctorRow("host", Strings.S("doctor_row_host"), Health.Status.Fail,
-                Strings.S("doctor_host_missing"));
+            ? new TroubleshootRow("host", Strings.S("troubleshoot_row_host"), Health.Status.Ok,
+                string.Format(Strings.S("troubleshoot_host_running_fmt"), $"pid {pids}"))
+            : new TroubleshootRow("host", Strings.S("troubleshoot_row_host"), Health.Status.Fail,
+                Strings.S("troubleshoot_host_missing"));
     }
 
     /// The session's active keyboard input via TSF GetActiveProfile - real
     /// cross-app truth (the row used to read this app's own foreground HKL
     /// and could never say Ok). The typing self-test remains the row that
     /// answers "can I type right now"; this one names who has the input.
-    static DoctorRow ActiveService() => ActiveRow(SwitchInterop.ActiveProfile());
+    static TroubleshootRow ActiveService() => ActiveRow(SwitchInterop.ActiveProfile());
 
     /// Pure mapper (pinned by tests): never a fake green and never a Warn on
     /// a healthy English default.
-    public static DoctorRow ActiveRow((int Hr, SwitchInterop.InputProfile P) r)
+    public static TroubleshootRow ActiveRow((int Hr, SwitchInterop.InputProfile P) r)
     {
-        var title = Strings.S("doctor_row_active");
+        var title = Strings.S("troubleshoot_row_active");
         // S_FALSE (1) = "no active profile" from GetActiveProfile - a valid
         // answer meaning the default English layout, not a query failure.
         if (r.Hr == 1)
-            return new DoctorRow("active", title, Health.Status.Ok, Strings.S("doctor_active_none"));
+            return new TroubleshootRow("active", title, Health.Status.Ok, Strings.S("troubleshoot_active_none"));
         if (r.Hr != 0)
-            return new DoctorRow("active", title, Health.Status.Unknown,
-                Strings.S("doctor_active_query_failed"));
+            return new TroubleshootRow("active", title, Health.Status.Unknown,
+                Strings.S("troubleshoot_active_query_failed"));
         if (r.P.Clsid == SwitchInterop.ClsidAvro)
         {
             var bangla = IsBanglaLangid(r.P.Langid);
-            return new DoctorRow("active", title, Health.Status.Ok,
-                bangla ? Strings.S("doctor_active_bangla") : Strings.S("doctor_active_english"),
+            return new TroubleshootRow("active", title, Health.Status.Ok,
+                bangla ? Strings.S("troubleshoot_active_bangla") : Strings.S("troubleshoot_active_english"),
                 // The one useful verb: Avro is selected in English mode.
                 bangla ? null : Strings.S("btn_switch_bangla"));
         }
         if (IsBanglaLangid(r.P.Langid))
-            return new DoctorRow("active", title, Health.Status.Warn,
-                Strings.S("doctor_active_competitor"));
-        return new DoctorRow("active", title, Health.Status.Ok,
-            Strings.S("doctor_active_none"));
+            return new TroubleshootRow("active", title, Health.Status.Warn,
+                Strings.S("troubleshoot_active_competitor"));
+        return new TroubleshootRow("active", title, Health.Status.Ok,
+            Strings.S("troubleshoot_active_none"));
     }
 
     /// Alert-only (null when absent): a running legacy engine steals keys.
-    static DoctorRow? LegacyEngine()
+    static TroubleshootRow? LegacyEngine()
     {
         var procs = Process.GetProcessesByName("AvroKeyboard");
         foreach (var p in procs) p.Dispose();
         return procs.Length > 0
-            ? new DoctorRow("legacy", Strings.S("doctor_row_legacy"), Health.Status.Warn,
-                Strings.S("doctor_legacy_running"))
+            ? new TroubleshootRow("legacy", Strings.S("troubleshoot_row_legacy"), Health.Status.Warn,
+                Strings.S("troubleshoot_legacy_running"))
             : null;
     }
 }

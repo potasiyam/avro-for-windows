@@ -61,7 +61,7 @@ public static class TypingSelfTest
             SendKey(0x20);
             var readBack = WaitForReadBack(hwnd, 5000);
             return new Outcome(
-                DoctorChecks.TypingVerdict(readBack, Expected) == Health.Status.Ok
+                TroubleshootChecks.TypingVerdict(readBack, Expected) == Health.Status.Ok
                     ? Result.Pass
                     : Result.Fail,
                 readBack);
@@ -85,7 +85,7 @@ public static class TypingSelfTest
     }
 
     /// Notepad shows the first line in its title ("*ami - Notepad"), so the
-    /// title is the read-back. Pure - pinned by Tests/DoctorTests.cs.
+    /// title is the read-back. Pure - pinned by Tests/TroubleshootTests.cs.
     public static string TitleAfterProbe(string title)
     {
         var idx = title.LastIndexOf(" - ", StringComparison.Ordinal);

@@ -73,8 +73,8 @@ public sealed partial class HomePage : Page
         ResetCard.Description = Strings.S("reset_sub");
 
         foreach (var b in _rerunButtons) b.Content = Strings.S("rerun_checks");
-        HeroDoctor.Content = Strings.S("nav_doctor");
-        HeroDoctorN.Content = Strings.S("nav_doctor");
+        HeroTroubleshoot.Content = Strings.S("nav_troubleshoot");
+        HeroTroubleshootN.Content = Strings.S("nav_troubleshoot");
         foreach (var b in _switchButtons) b.Content = Strings.S("btn_switch");
         ResetBtn.Content = Strings.S("btn_reset");
 
@@ -201,7 +201,7 @@ public sealed partial class HomePage : Page
         }
     }
 
-    void Doctor_Click(object sender, RoutedEventArgs e) => App.Main?.Navigate("doctor");
+    void Troubleshoot_Click(object sender, RoutedEventArgs e) => App.Main?.Navigate("troubleshoot");
 
     // ---- theme picker -------------------------------------------------------
 

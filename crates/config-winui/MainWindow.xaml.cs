@@ -35,7 +35,7 @@ public sealed partial class MainWindow : Window
     static readonly (string Tag, Type Page)[] Pages =
     {
         ("home", typeof(HomePage)),
-        ("doctor", typeof(DoctorPage)),
+        ("troubleshoot", typeof(TroubleshootPage)),
         ("typing", typeof(TypingPage)),
         ("dictionary", typeof(DictionaryPage)),
         ("language", typeof(LanguagePage)),
@@ -167,7 +167,7 @@ public sealed partial class MainWindow : Window
         AppTitleBar.Title = Strings.S("app_title");
         AppTitleBar.Subtitle = Strings.S("app_subtitle");
         NavHomeText.Text = Strings.S("nav_home");
-        NavDoctorText.Text = Strings.S("nav_doctor");
+        NavTroubleshootText.Text = Strings.S("nav_troubleshoot");
         NavTypingText.Text = Strings.S("nav_typing");
         NavDictionaryText.Text = Strings.S("nav_dictionary");
         NavLanguageText.Text = Strings.S("nav_language");

@@ -113,7 +113,7 @@
                                 TextWrapping="Wrap" />
                         </StackPanel>
                         <StackPanel Grid.Column="2" Spacing="8" VerticalAlignment="Center">
-                            <Button x:Name="HeroDoctor" Click="Doctor_Click" />
+                            <Button x:Name="HeroTroubleshoot" Click="Troubleshoot_Click" />
                             <Button x:Name="HeroReRun" Click="RerunChecks_Click" />
                         </StackPanel>
                     </Grid>
@@ -174,7 +174,7 @@
                                 TextWrapping="Wrap" />
                         </StackPanel>
                         <StackPanel Grid.Column="2" Spacing="8" VerticalAlignment="Center">
-                            <Button x:Name="HeroDoctorN" Click="Doctor_Click" />
+                            <Button x:Name="HeroTroubleshootN" Click="Troubleshoot_Click" />
                             <Button x:Name="HeroReRunN" Click="RerunChecks_Click" />
                         </StackPanel>
                     </Grid>

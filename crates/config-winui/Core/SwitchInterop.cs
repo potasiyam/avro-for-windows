@@ -279,7 +279,7 @@ public static class SwitchInterop
     }
 
     /// Every HKL the session has loaded - one source for HKL scans (the
-    /// English/Bangla layout pickers and the Doctor's typing probe).
+    /// English/Bangla layout pickers and the Troubleshoot's typing probe).
     internal static IntPtr[] LoadedLayouts()
     {
         int count = GetKeyboardLayoutList(0, null);
@@ -291,7 +291,7 @@ public static class SwitchInterop
     }
 
     /// Post WM_INPUTLANGCHANGEREQUEST to ONE window - the language-switch
-    /// primitive, shared with the Doctor's typing probe.
+    /// primitive, shared with the Troubleshoot's typing probe.
     internal static bool PostInputLangChange(IntPtr hwnd, IntPtr hkl) =>
         PostMessageW(hwnd, WM_INPUTLANGCHANGEREQUEST, UIntPtr.Zero, hkl);
 

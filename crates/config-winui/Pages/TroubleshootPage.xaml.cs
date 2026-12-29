@@ -6,38 +6,38 @@ using Windows.ApplicationModel.DataTransfer;
 
 namespace AvroKeyboardConfig.Pages;
 
-/// Doctor page: every install/runtime check with an explicit status, the
+/// Troubleshoot page: every install/runtime check with an explicit status, the
 /// repair actions the Home page used to carry, and the typing self-test -
 /// the only row that can prove Bangla actually composes. The single owner
 /// of check rows: Home shows just the summary hero and links here.
-public sealed partial class DoctorPage : Page
+public sealed partial class TroubleshootPage : Page
 {
     /// Last typing self-test row; kept across reprobes so it does not
     /// vanish when the other rows refresh. Rebuilt from scratch on a
     /// language change - its text was resolved in the old language.
-    DoctorRow? _typingRow;
+    TroubleshootRow? _typingRow;
 
     /// The probe sleeps seconds by design; a second click while it runs
     /// would launch a second scratch Notepad.
     bool _typingBusy;
 
-    public DoctorPage()
+    public TroubleshootPage()
     {
         InitializeComponent();
-        _typingRow = TypingRow(Health.Status.Unknown, Strings.S("doctor_typing_not_run"));
+        _typingRow = TypingRow(Health.Status.Unknown, Strings.S("troubleshoot_typing_not_run"));
         ApplyStrings();
         Strings.LangChanged += () => DispatcherQueue.TryEnqueue(() =>
         {
-            _typingRow = TypingRow(Health.Status.Unknown, Strings.S("doctor_typing_not_run"));
+            _typingRow = TypingRow(Health.Status.Unknown, Strings.S("troubleshoot_typing_not_run"));
             ApplyStrings();
         });
     }
 
     /// The typing row always carries its own verb - the same "Test typing"
     /// action, in the row it belongs to.
-    static DoctorRow TypingRow(Health.Status status, string detail) =>
-        new("typing", Strings.S("doctor_row_typing"), status, detail,
-            Strings.S("doctor_test_typing"));
+    static TroubleshootRow TypingRow(Health.Status status, string detail) =>
+        new("typing", Strings.S("troubleshoot_row_typing"), status, detail,
+            Strings.S("troubleshoot_test_typing"));
 
     /// Static visibility helper for x:Bind (skill: prefer these over
     /// converters).
@@ -46,19 +46,19 @@ public sealed partial class DoctorPage : Page
 
     void ApplyStrings()
     {
-        PageTitle.Text = Strings.S("nav_doctor");
-        PageSub.Text = Strings.S("doctor_subtitle");
-        CopyReportBtn.Content = Strings.S("doctor_copy_report");
-        FooterText.Text = Strings.S("doctor_footer");
-        AutomationProperties.SetName(CopyReportBtn, Strings.S("doctor_copy_report"));
+        PageTitle.Text = Strings.S("nav_troubleshoot");
+        PageSub.Text = Strings.S("troubleshoot_subtitle");
+        CopyReportBtn.Content = Strings.S("troubleshoot_copy_report");
+        FooterText.Text = Strings.S("troubleshoot_footer");
+        AutomationProperties.SetName(CopyReportBtn, Strings.S("troubleshoot_copy_report"));
         Reprobe();
     }
 
-    List<DoctorRow> CurrentRows => (RowsControl.ItemsSource as IEnumerable<DoctorRow> ?? []).ToList();
+    List<TroubleshootRow> CurrentRows => (RowsControl.ItemsSource as IEnumerable<TroubleshootRow> ?? []).ToList();
 
     void Reprobe()
     {
-        var rows = DoctorChecks.RunAll(Persist.LoadLocaleTag());
+        var rows = TroubleshootChecks.RunAll(Persist.LoadLocaleTag());
         if (_typingRow is not null)
             rows.Insert(0, _typingRow);
         RowsControl.ItemsSource = rows;
@@ -81,15 +81,15 @@ public sealed partial class DoctorPage : Page
     // ---- typing self-test ------------------------------------------------------
 
     /// Localized sentence for a NotApplicable reason code.
-    static string ReasonText(string reason) => string.Format(Strings.S("doctor_na_fmt"), reason switch
+    static string ReasonText(string reason) => string.Format(Strings.S("troubleshoot_na_fmt"), reason switch
     {
-        "no_bangla_hkl" => Strings.S("doctor_na_no_bangla_hkl"),
-        "no_notepad" => Strings.S("doctor_na_no_notepad"),
-        "notepad_running" => Strings.S("doctor_na_notepad_running"),
-        "foreground_refused" => Strings.S("doctor_na_foreground_refused"),
-        "hkl_not_taken" => Strings.S("doctor_na_hkl_not_taken"),
-        "post_refused" => Strings.S("doctor_na_post_refused"),
-        "english_mode" => Strings.S("doctor_na_english_mode"),
+        "no_bangla_hkl" => Strings.S("troubleshoot_na_no_bangla_hkl"),
+        "no_notepad" => Strings.S("troubleshoot_na_no_notepad"),
+        "notepad_running" => Strings.S("troubleshoot_na_notepad_running"),
+        "foreground_refused" => Strings.S("troubleshoot_na_foreground_refused"),
+        "hkl_not_taken" => Strings.S("troubleshoot_na_hkl_not_taken"),
+        "post_refused" => Strings.S("troubleshoot_na_post_refused"),
+        "english_mode" => Strings.S("troubleshoot_na_english_mode"),
         _ => reason,
     });
 
@@ -106,9 +106,9 @@ public sealed partial class DoctorPage : Page
             _typingRow = outcome.Result switch
             {
                 TypingSelfTest.Result.Pass => TypingRow(Health.Status.Ok,
-                    string.Format(Strings.S("doctor_typing_pass_fmt"), TypingSelfTest.Expected)),
+                    string.Format(Strings.S("troubleshoot_typing_pass_fmt"), TypingSelfTest.Expected)),
                 TypingSelfTest.Result.Fail => TypingRow(Health.Status.Fail,
-                    string.Format(Strings.S("doctor_typing_fail_fmt"),
+                    string.Format(Strings.S("troubleshoot_typing_fail_fmt"),
                         string.IsNullOrEmpty(outcome.ReadBack) ? "-" : outcome.ReadBack)),
                 _ => TypingRow(Health.Status.Unknown, ReasonText(outcome.Reason)),
             };
@@ -118,7 +118,7 @@ public sealed partial class DoctorPage : Page
         {
             // async void: an escaping exception would take the whole app down.
             _typingRow = TypingRow(Health.Status.Fail,
-                string.Format(Strings.S("doctor_typing_error_fmt"), ex.Message));
+                string.Format(Strings.S("troubleshoot_typing_error_fmt"), ex.Message));
             Reprobe();
         }
         finally
@@ -181,7 +181,7 @@ public sealed partial class DoctorPage : Page
             case "other_locale" when row.Status == Health.Status.Warn:
                 // TSF enable/disable for ONE profile - the Settings-app API -
                 // then the registry half, so the row's own detector agrees.
-                var other = DoctorChecks.OtherTag(Persist.LoadLocaleTag());
+                var other = TroubleshootChecks.OtherTag(Persist.LoadLocaleTag());
                 if (SwitchInterop.SetProfileEnabled(SwitchInterop.BanglaLangidFor(other), false)
                     && InputListCleanup.RemoveForTag(other))
                 {
@@ -232,8 +232,8 @@ public sealed partial class DoctorPage : Page
     void CopyReport_Click(object sender, RoutedEventArgs e)
     {
         var package = new DataPackage();
-        package.SetText(DoctorChecks.Report(CurrentRows));
+        package.SetText(TroubleshootChecks.Report(CurrentRows));
         Clipboard.SetContent(package);
-        App.Main?.Toast.ShowOk(Strings.S("doctor_report_copied"));
+        App.Main?.Toast.ShowOk(Strings.S("troubleshoot_report_copied"));
     }
 }
