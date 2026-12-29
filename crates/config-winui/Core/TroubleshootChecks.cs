@@ -24,7 +24,7 @@ public static class TroubleshootChecks
         };
         // Alert-only rows: an absent legacy engine or a clean locale list is
         // nothing to report - a green "not running" row is pure noise.
-        foreach (var optional in new[] { OtherLocale(localeTag), LegacyEngine() })
+        foreach (var optional in new[] { OtherLocale(localeTag), LegacyEngine(), HotkeyRow(), VersionSkewRow() })
             if (optional is not null)
                 rows.Add(optional);
         // Clear communication: a row that is not Ok carries what to do next,
@@ -74,6 +74,8 @@ public static class TroubleshootChecks
         ("host", Health.Status.Fail) => Strings.S("btn_start_host"),
         ("legacy", Health.Status.Warn) => Strings.S("btn_close_legacy"),
         ("other_locale", Health.Status.Warn) => Strings.S("btn_repair"),
+        ("hotkey", Health.Status.Fail) => Strings.S("btn_change_key"),
+        ("version", Health.Status.Warn) => Strings.S("btn_restart_host"),
         _ => null,
     };
 
@@ -174,4 +176,61 @@ public static class TroubleshootChecks
                 Strings.S("troubleshoot_legacy_running"))
             : null;
     }
+
+    /// Alert-only: the Ctrl+F12 mode switch failed to register (another app
+    /// owns the combo). Liveness-gated - a killed host leaves a stale value,
+    /// so it is trusted only while the host holds its mutex.
+    static TroubleshootRow? HotkeyRow()
+    {
+        if (!HostStatus.HostRunning())
+            return null;
+        return HotkeyConflict(HostStatus.PublishedHotkeyStatus())
+            ? new TroubleshootRow("hotkey", Strings.S("troubleshoot_row_hotkey"), Health.Status.Fail,
+                Strings.S("troubleshoot_hotkey_conflict"))
+            : null;
+    }
+
+    /// Pure: the published status is "{vk}|{mods}|{ok}|{settings_version}"
+    /// (decimal, ok 1/0); ok=0 means the registration failed. Anything
+    /// unparsable is no evidence of a problem.
+    public static bool HotkeyConflict(string? published)
+    {
+        var parts = published?.Split('|');
+        return parts is { Length: 4 } && parts[2] == "0";
+    }
+
+    /// Alert-only: the running host is an older build than the installed exe
+    /// (an update installed while the old host kept running). Restarting the
+    /// host loads the new one.
+    static TroubleshootRow? VersionSkewRow()
+    {
+        if (!HostStatus.HostRunning())
+            return null;
+        var published = HostStatus.PublishedHostVersion();
+        var dir = Path.GetDirectoryName(Health.TipDllPath(AppContext.BaseDirectory));
+        var exe = dir is null ? null : Path.Combine(dir, "AvroKeyboardHost.exe");
+        string? installed = null;
+        try
+        {
+            if (exe is not null && File.Exists(exe))
+                installed = FileVersionInfo.GetVersionInfo(exe).ProductVersion;
+        }
+        catch (Exception)
+        {
+            // unreadable PE metadata: no evidence either
+        }
+        return VersionSkew(published, installed)
+            ? new TroubleshootRow("version", Strings.S("troubleshoot_row_version"),
+                Health.Status.Warn,
+                string.Format(Strings.S("troubleshoot_version_skew_fmt"), published, installed),
+                Strings.S("btn_restart_host"))
+            : null;
+    }
+
+    /// Pure: skew only when BOTH versions are known and differ (trimmed,
+    /// ordinal - the published value is the full semver string).
+    public static bool VersionSkew(string? published, string? installed) =>
+        !string.IsNullOrWhiteSpace(published)
+        && !string.IsNullOrWhiteSpace(installed)
+        && !string.Equals(published!.Trim(), installed!.Trim(), StringComparison.Ordinal);
 }

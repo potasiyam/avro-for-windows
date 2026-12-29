@@ -123,6 +123,29 @@ public class TroubleshootChecksTests
     }
 
     [Fact]
+    public void Hotkey_conflict_only_from_a_well_formed_failed_status()
+    {
+        // "{vk}|{mods}|{ok}|{settings_version}"
+        Assert.True(TroubleshootChecks.HotkeyConflict("123|2|0|57"));
+        Assert.False(TroubleshootChecks.HotkeyConflict("123|2|1|57"));
+        // No evidence: absent, garbage, wrong field count.
+        Assert.False(TroubleshootChecks.HotkeyConflict(null));
+        Assert.False(TroubleshootChecks.HotkeyConflict(""));
+        Assert.False(TroubleshootChecks.HotkeyConflict("123|2|0"));
+        Assert.False(TroubleshootChecks.HotkeyConflict("x|y|z|w"));
+    }
+
+    [Fact]
+    public void Version_skew_needs_both_versions_and_a_difference()
+    {
+        Assert.True(TroubleshootChecks.VersionSkew("0.0.1-alpha.9", "0.0.1-alpha.10"));
+        Assert.False(TroubleshootChecks.VersionSkew("0.0.1-alpha.10", " 0.0.1-alpha.10 "));
+        // One side unknown is no evidence either way.
+        Assert.False(TroubleshootChecks.VersionSkew(null, "0.0.1-alpha.10"));
+        Assert.False(TroubleshootChecks.VersionSkew("0.0.1-alpha.10", ""));
+    }
+
+    [Fact]
     public void Report_is_one_line_per_row()
     {
         var rows = new[]

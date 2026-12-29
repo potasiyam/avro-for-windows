@@ -200,6 +200,14 @@ public sealed partial class TroubleshootPage : Page
                     App.Main?.Toast.ShowError(Strings.S("msg_bangla_activate_failed"));
                 Reprobe();
                 break;
+            case "hotkey":
+                App.Main?.Navigate("language");
+                break;
+            case "version":
+                RestartHost();
+                await Task.Delay(2000);
+                Reprobe();
+                break;
         }
     }
 
@@ -225,6 +233,21 @@ public sealed partial class TroubleshootPage : Page
             p.Dispose();
         }
         return closed;
+    }
+
+    /// Graceful host restart: close (it owns the tray), then start the
+    /// installed exe. A host that ignores WM_CLOSE is killed - a restart the
+    /// user asked for, not a background kill.
+    static void RestartHost()
+    {
+        foreach (var p in System.Diagnostics.Process.GetProcessesByName("AvroKeyboardHost"))
+        {
+            if (!p.CloseMainWindow())
+                try { p.Kill(); } catch { /* already gone */ }
+            p.Dispose();
+        }
+        Thread.Sleep(1200);
+        StartHost();
     }
 
     // ---- report ----------------------------------------------------------------
