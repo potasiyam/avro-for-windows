@@ -43,6 +43,12 @@
                     </NavigationViewItem.Icon>
                     <TextBlock x:Name="NavHomeText" Text="Home" VerticalAlignment="Center" />
                 </NavigationViewItem>
+                <NavigationViewItem x:Name="NavDoctor" Tag="doctor">
+                    <NavigationViewItem.Icon>
+                        <SymbolIcon Symbol="Repair" />
+                    </NavigationViewItem.Icon>
+                    <TextBlock x:Name="NavDoctorText" Text="Doctor" VerticalAlignment="Center" />
+                </NavigationViewItem>
                 <NavigationViewItem x:Name="NavTyping" Tag="typing">
                     <NavigationViewItem.Icon>
                         <SymbolIcon Symbol="Keyboard" />

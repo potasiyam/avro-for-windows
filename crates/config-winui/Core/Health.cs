@@ -2,10 +2,10 @@ using Microsoft.Win32;
 
 namespace AvroKeyboardConfig.Core;
 
-/// Mirror of crates/config/src/health.rs for the install-layer probes shown
-/// on the Home page. Knowingly incomplete: the Rust side still carries the
-/// session row ("Active input") and its SwitchToBangla repair, which this UI
-/// no longer shows. Launch/on-demand snapshots only (never polled).
+/// Mirror of crates/config/src/health.rs for the install-layer probes.
+/// The runtime rows (host, active service, legacy engine, other locale) live
+/// in DoctorChecks, which builds on these probes; the Home page shows only
+/// the summary hero.
 public static class Health
 {
     public enum Status { Ok, Warn, Fail, Unknown }
@@ -110,7 +110,10 @@ public static class Health
     /// (input_list.rs::tip_enabled_for_user); the CTF\TIP enable key can lie.
     static Probe ProbeInputList(string localeTag)
     {
-        string valueName = $"{LangidHexFor(localeTag)}:{TipClsid}{TipProfile}";
+        // One builder for the TIP value name - TipInterop.BanglaTipString is
+        // the single C# source (Rust twin: input_list.rs::bangla_tip_string);
+        // drift here would mean the detector and the installer disagree.
+        string valueName = TipInterop.BanglaTipString(localeTag);
         using var key = Registry.CurrentUser.OpenSubKey(
             $@"Control Panel\International\User Profile\{localeTag}");
         var enabled = key?.GetValue(valueName) is int v && v == 1;

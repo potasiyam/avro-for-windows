@@ -60,12 +60,7 @@ public static class SwitchInterop
     /// works without a US layout.
     static (IntPtr Hkl, ushort Langid) EnglishLayout()
     {
-        int count = GetKeyboardLayoutList(0, null);
-        if (count <= 0)
-            return (IntPtr.Zero, 0);
-        var buf = new IntPtr[count];
-        GetKeyboardLayoutList(count, buf);
-        foreach (var hkl in buf)
+        foreach (var hkl in LoadedLayouts())
         {
             ushort langid = (ushort)((long)hkl & 0xFFFF);
             if (IsEnglishLangid(langid))
@@ -192,6 +187,23 @@ public static class SwitchInterop
         if (fg != IntPtr.Zero)
             PostMessageW(fg, WM_INPUTLANGCHANGEREQUEST, UIntPtr.Zero, (IntPtr)(long)hkl);
     }
+
+    /// Every HKL the session has loaded - one source for HKL scans (the
+    /// English/Bangla layout pickers and the Doctor's typing probe).
+    internal static IntPtr[] LoadedLayouts()
+    {
+        int count = GetKeyboardLayoutList(0, null);
+        if (count <= 0)
+            return [];
+        var buf = new IntPtr[count];
+        GetKeyboardLayoutList(count, buf);
+        return buf;
+    }
+
+    /// Post WM_INPUTLANGCHANGEREQUEST to ONE window - the language-switch
+    /// primitive, shared with the Doctor's typing probe.
+    internal static bool PostInputLangChange(IntPtr hwnd, IntPtr hkl) =>
+        PostMessageW(hwnd, WM_INPUTLANGCHANGEREQUEST, UIntPtr.Zero, hkl);
 
     [DllImport("ole32.dll")]
     static extern int CoCreateInstance(in Guid rclsid, IntPtr pUnkOuter,

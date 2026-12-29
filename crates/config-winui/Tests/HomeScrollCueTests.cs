@@ -82,7 +82,7 @@ public class HomeScrollCueTests
         Assert.Equal(1, Count(code,
             @"Reprobe\(\);\s*\r?\n\s*UpdateScrollAffordance\(\);"));
         Assert.Equal(1, Count(code,
-            @"UpdateHealthHero\(probes\);\s*\r?\n\s*UpdateScrollAffordance\(\);"));
+            @"UpdateHealthHero\(DoctorChecks\.RunAll\(Persist\.LoadLocaleTag\(\)\)\);\s+UpdateScrollAffordance\(\);"));
     }
 
     [Fact]
