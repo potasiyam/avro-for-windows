@@ -236,7 +236,10 @@ public static class SwitchInterop
         }
         finally
         {
-            Marshal.Release(mgr);
+            // Marshal.Release(0) throws ArgumentNullException('pUnk') and
+            // would mask the real answer - release only a live pointer.
+            if (mgr != IntPtr.Zero)
+                Marshal.Release(mgr);
         }
     }
 
