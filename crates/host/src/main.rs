@@ -3489,7 +3489,9 @@ fn main() {
         "input list: reconcile = {}",
         match reconciled {
             Some(true) => "other locale disabled",
-            Some(false) => "nothing to disable",
+            // Some(false) is ALSO a failed disable - say what happened,
+            // not "nothing to disable", which would hide a duplicate row.
+            Some(false) => "other locale not disabled",
             None => "unavailable",
         }
     ));

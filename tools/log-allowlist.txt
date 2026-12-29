@@ -169,7 +169,7 @@ loading user autocorrect from {:?}
 mode pill: created
 mode pill: destroyed
 no text input — keep achieved
-nothing to disable
+other locale not disabled
 open
 openclose compartment: {}
 openclose: advised (initial {})
