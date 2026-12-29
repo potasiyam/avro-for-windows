@@ -794,25 +794,34 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                             .map(|v| variant_i32(&v) != Some(0))
                             .unwrap_or(true),
                     );
+                    let initial_open = self.compartment_open.get();
                     // Tray-mode mirror: publish the initial state so the
                     // tray badge is correct from the first activation.
                     crate::settings::publish_mode_open(self.compartment_open.get());
-                    let _ = comp.SetValue(0, &windows::Win32::System::Variant::VARIANT::from(1i32));
+                    // Advise BEFORE forcing the compartment open: the sink
+                    // must see the very change we make next. A sink advised
+                    // after SetValue misses that event, the in-memory mirror
+                    // keeps the initial `closed`, and eat_key then fails
+                    // OPEN for the whole life of the process (no key is
+                    // ever eaten, the IME silently types Latin).
                     if let Ok(source) = comp.cast::<ITfSource>() {
                         if let Ok(cookie) = source
                             .AdviseSink(&ITfCompartmentEventSink::IID, self.as_interface_ref())
                         {
-                            *self.openclose.borrow_mut() = Some(comp);
+                            *self.openclose.borrow_mut() = Some(comp.clone());
                             self.openclose_cookie.set(cookie);
                         }
                     }
+                    let _ = comp.SetValue(0, &windows::Win32::System::Variant::VARIANT::from(1i32));
+                    // Belt and braces: the forced value IS open even if the
+                    // sink event is not delivered synchronously.
+                    if !self.compartment_open.get() {
+                        self.compartment_open.set(true);
+                        crate::settings::publish_mode_open(true);
+                    }
                     crate::alog!(
                         "openclose: advised (initial {})",
-                        if self.compartment_open.get() {
-                            "open"
-                        } else {
-                            "closed"
-                        }
+                        if initial_open { "open" } else { "closed" }
                     );
                 }
             }
