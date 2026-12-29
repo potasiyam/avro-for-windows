@@ -137,6 +137,8 @@ hotkey: re-armed
 hotkey: repeat while held ignored (release-gate)
 hotkey: WM_HOTKEY received (armed={armed})
 hotkey: worker started vk=0x{vk:X} mods={mods} registered={}
+input list: ensure = {}
+input list: reconcile = {}
 input scope: dwStaticFlags=0x{:08X} transitory={} tkb_autocorrect={} tkb_prediction={}
 input scope: edit session refused hr={:?} — fail open
 input scope: password scope suppresses (vk=0x{:02X})
@@ -167,11 +169,13 @@ loading user autocorrect from {:?}
 mode pill: created
 mode pill: destroyed
 no text input — keep achieved
+other locale not disabled
 open
 openclose compartment: {}
 openclose: advised (initial {})
 openclose: force-open failed, mirror stays closed
 Opened
+other locale disabled
 pill gate: edit session not granted hr=0x{:08X} editable={:?} - hidden
 pill gate: edit session refused hr={:?} - hidden
 pill gate: granted, read-only decided in phrSession editable={:?}
@@ -250,6 +254,7 @@ uiless: OnKeyDown VK_UP
 uiless: SetIntegrationStyle searchbox={}
 uiless: SetSelection({nindex})
 uiless: UpdateUIElement id={id} ok={}
+unavailable
 WM_INPUTLANGCHANGEREQUEST hkl=0x{:X} -> focus window {:?}: {}
 WM_INPUTLANGCHANGEREQUEST hkl=0x{:X} -> target {:?}: {} (targets {targets})
 WM_INPUTLANGCHANGEREQUEST: no target window

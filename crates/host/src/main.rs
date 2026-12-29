@@ -1012,6 +1012,16 @@ struct Host {
     first_run_armed: bool,
 }
 
+/// One-line form of an [`EnsureResult`] for the launch-time probe log.
+fn ensure_word(r: &avro_keyboard_config::input_list::EnsureResult) -> &str {
+    use avro_keyboard_config::input_list::EnsureResult;
+    match r {
+        EnsureResult::AlreadyEnabled => "already enabled",
+        EnsureResult::Added => "added",
+        EnsureResult::Failed(m) => m.as_str(),
+    }
+}
+
 /// The badge truth for one foreground reading — pure, unit-testable. The
 /// HKL langid leg serves classic thread-per-window apps; the tid leg serves
 /// TSF-aware apps, where typing activates the TIP on the focused thread.
@@ -3603,10 +3613,23 @@ fn main() {
         return;
     }
     // Launch self-heal: idempotently repair the per-user input list and
-    // prune the non-selected locale's TIP from the session.
-    let _ = avro_keyboard_config::input_list::ensure_tip_enabled();
-    let _ =
+    // prune the non-selected locale's TIP from the session. Log the outcome
+    // of each step - a silent `let _ =` here is exactly why an earlier
+    // input-list loss left no evidence behind.
+    let ensured = avro_keyboard_config::input_list::ensure_tip_enabled();
+    probe(&format!("input list: ensure = {}", ensure_word(&ensured)));
+    let reconciled =
         avro_keyboard_config::input_list::reconcile_locale_selection(&persist::load_locale_tag());
+    probe(&format!(
+        "input list: reconcile = {}",
+        match reconciled {
+            Some(true) => "other locale disabled",
+            // Some(false) is ALSO a failed disable - say what happened,
+            // not a vague nothing-to-disable, which would hide a duplicate row.
+            Some(false) => "other locale not disabled",
+            None => "unavailable",
+        }
+    ));
     // Holder rule: the show-settings event handle lives for the process
     // lifetime (the tray worker used to hold it).
     single::hold_show_event();
