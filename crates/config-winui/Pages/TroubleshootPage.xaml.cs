@@ -17,6 +17,10 @@ public sealed partial class TroubleshootPage : Page
     /// language change - its text was resolved in the old language.
     TroubleshootRow? _typingRow;
 
+    /// Static LangChanged subscription, released on Unloaded (AboutPage
+    /// pattern: an uncached page must not leak one handler per visit).
+    readonly Action _onLangChanged;
+
     /// The probe sleeps seconds by design; a second click while it runs
     /// would launch a second scratch Notepad.
     bool _typingBusy;
@@ -26,11 +30,20 @@ public sealed partial class TroubleshootPage : Page
         InitializeComponent();
         _typingRow = TypingRow(Health.Status.Unknown, Strings.S("troubleshoot_typing_not_run"));
         ApplyStrings();
-        Strings.LangChanged += () => DispatcherQueue.TryEnqueue(() =>
+        _onLangChanged = () => DispatcherQueue.TryEnqueue(() =>
         {
             _typingRow = TypingRow(Health.Status.Unknown, Strings.S("troubleshoot_typing_not_run"));
             ApplyStrings();
         });
+        // This page is NOT cached: every visit builds a new instance, so the
+        // static subscription must be released on Unloaded or it keeps this
+        // page and its XAML tree alive forever (the AboutPage pattern).
+        Loaded += (_, _) =>
+        {
+            Strings.LangChanged -= _onLangChanged;
+            Strings.LangChanged += _onLangChanged;
+        };
+        Unloaded += (_, _) => Strings.LangChanged -= _onLangChanged;
     }
 
     /// The typing row always carries its own verb - the same "Test typing"

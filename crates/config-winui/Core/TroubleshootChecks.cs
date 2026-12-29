@@ -55,13 +55,17 @@ public static class TroubleshootChecks
             : null;
 
     /// Selected by Kind, never by position - reordering Health.RunAll must not
-    /// silently relabel the rows.
+    /// silently relabel the rows. A missing probe is an Unknown row, never a
+    /// crash in the settings UI (First would throw).
     static TroubleshootRow FromProbe(List<Health.Probe> probes, Health.Kind kind, string key)
     {
-        var p = probes.First(x => x.Kind == kind);
         // Localized title: Health's probe titles are English-only literals,
         // which would sit next to the Bangla UI strings.
-        return new TroubleshootRow(key, Strings.S($"troubleshoot_row_{key}"), p.Status, p.Detail);
+        var title = Strings.S($"troubleshoot_row_{key}");
+        var p = probes.FirstOrDefault(x => x.Kind == kind);
+        return p is null
+            ? new TroubleshootRow(key, title, Health.Status.Unknown, Strings.S("troubleshoot_probe_missing"))
+            : new TroubleshootRow(key, title, p.Status, p.Detail);
     }
 
     /// The repair verb for a row, mirroring the old Home actions.
