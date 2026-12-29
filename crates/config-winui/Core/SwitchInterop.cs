@@ -42,8 +42,8 @@ public static class SwitchInterop
     /// [9] UnregisterProfile, [10] GetActiveProfile. Slots 4–9 are never
     /// called here but the indices still encode the verified order — NEVER
     /// renumber: a reordered draft segfaulted the host.
-    const int SlotActivateProfile = 3;
-    const int SlotGetActiveProfile = 10;
+    internal const int SlotActivateProfile = 3;
+    internal const int SlotGetActiveProfile = 10;
     /// ITfInputProcessorProfiles slot (metadata-verified order: Register,
     /// Unregister, AddLanguageProfile, RemoveLanguageProfile,
     /// EnumInputProcessorInfo, GetDefaultLanguageProfile,
@@ -51,7 +51,7 @@ public static class SwitchInterop
     /// GetActiveLanguageProfile, GetLanguageProfileDescription,
     /// GetCurrentLanguage, ChangeCurrentLanguage, GetLanguageList,
     /// EnumLanguageProfiles, EnableLanguageProfile).
-    const int SlotEnableLanguageProfile = 17;
+    internal const int SlotEnableLanguageProfile = 17;
 
     /// GUID_TFCAT_TIP_KEYBOARD (msctf.h) - the category GetActiveProfile
     /// reports: the active keyboard input, not a mouse/other TIP category.
