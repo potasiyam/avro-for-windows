@@ -1035,6 +1035,24 @@ fn badge_truth(
     (langid & 0xFF) == 0x45 || (active_tids.contains_key(&fg_tid) && session_ours.unwrap_or(true))
 }
 
+/// Trust order for one reading: the TIP's own published composed mode while it
+/// is announced alive on the thread (that IS what the next keystroke does),
+/// else the HKL/announce combination. Pure - pinned by tests.
+fn observed_truth(
+    active_tids: &std::collections::HashMap<u32, u32>,
+    fg_tid: u32,
+    langid: u16,
+    session_ours: Option<bool>,
+    composed: Option<bool>,
+) -> bool {
+    if active_tids.contains_key(&fg_tid) {
+        if let Some(c) = composed {
+            return c;
+        }
+    }
+    badge_truth(active_tids, fg_tid, langid, session_ours)
+}
+
 /// #114: a switch leaving the Avro TIP invalidates announce truth for the
 /// targeted thread — the HKL post moves the thread off the TIP while its
 /// Deactivate announce can lag the whole retry window; the HKL leg still
@@ -1323,11 +1341,17 @@ impl Host {
     /// HKL leg + TIP announce are combined by `badge_truth`.
     fn observed_bangla(&self) -> Option<bool> {
         let state = switch::input_state(self.last_text_target.as_ref())?;
-        Some(badge_truth(
+        let composed = if self.active_tids.contains_key(&state.tid) {
+            avro_keyboard_config::persist::composed_mode_for_tid(state.tid)
+        } else {
+            None
+        };
+        Some(observed_truth(
             &self.active_tids,
             state.tid,
             state.langid,
             avro_keyboard_config::input_list::active_tip_is_avro(),
+            composed,
         ))
     }
 
@@ -1467,7 +1491,18 @@ impl Host {
             move || {
                 let observe = || {
                     let st = switch::input_state(target.as_ref())?;
-                    Some(badge_truth(&tids, st.tid, st.langid, session_ours))
+                    let composed = if tids.contains_key(&st.tid) {
+                        avro_keyboard_config::persist::composed_mode_for_tid(st.tid)
+                    } else {
+                        None
+                    };
+                    Some(observed_truth(
+                        &tids,
+                        st.tid,
+                        st.langid,
+                        session_ours,
+                        composed,
+                    ))
                 };
                 switch::toggle(target.as_ref(), current, observe)
             },
@@ -2768,6 +2803,22 @@ mod wait_branch_tests {
         // #114 FLIP: the old pid leg made a sibling thread (999 ≠ 7) of the
         // same process read Bangla; per-THREAD truth says that is false.
         assert!(!badge_truth(&tids, 999, 0x0409, Some(true)));
+    }
+
+    /// §badge-announce: the TIP's own published composed mode wins while it is
+    /// announced alive on the thread - it is what typing does.
+    #[test]
+    fn observed_truth_prefers_the_tips_composed_mode() {
+        let mut tids = std::collections::HashMap::new();
+        tids.insert(7, 42);
+        // Announced + composed says off, even over a Bangla HKL: trust it.
+        assert!(!observed_truth(&tids, 7, 0x0845, Some(true), Some(false)));
+        // Announced + composed says on, even over an en-US HKL (en-avro).
+        assert!(observed_truth(&tids, 7, 0x0409, Some(true), Some(true)));
+        // Not announced: a leftover composed value is not trusted.
+        assert!(!observed_truth(&tids, 999, 0x0409, Some(true), Some(true)));
+        // No published value: the HKL/announce combination decides.
+        assert!(observed_truth(&tids, 7, 0x0845, Some(false), None));
     }
 
     /// #114: a switch away from Bangla prunes announce truth for the targeted

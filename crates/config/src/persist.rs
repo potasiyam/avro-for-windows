@@ -511,6 +511,22 @@ pub fn mode_open() -> Option<bool> {
     key.get_u32("ModeOpen").ok().map(|v| v != 0)
 }
 
+/// Per-thread composed-mode value name. The WRITER is the TSF service
+/// (`crates/tsf/src/settings.rs::publish_composed_mode`), which publishes what
+/// the next keystroke in that thread will do; this crate owns the READER the
+/// host uses, so the name format is pinned by tests on BOTH sides.
+pub fn composed_mode_value_name(tid: u32) -> String {
+    format!("ModeOpen.{tid}")
+}
+
+/// A thread's published composed mode, or None when it never published.
+pub fn composed_mode_for_tid(tid: u32) -> Option<bool> {
+    let key = CURRENT_USER.open(APP_KEY).ok()?;
+    key.get_u32(&composed_mode_value_name(tid))
+        .ok()
+        .map(|v| v != 0)
+}
+
 /// Load the global preedit presentation. Default is shaped Bengali inline.
 pub fn load_latin_preedit() -> bool {
     let key = CURRENT_USER.open(APP_KEY).ok();
@@ -913,6 +929,14 @@ pub fn set_per_app_input(on: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn composed_mode_value_name_is_the_tsf_writer_contract() {
+        // The WRITER is crates/tsf/src/settings.rs::publish_composed_mode and
+        // it pins the same literal - drift would silently split writer and
+        // reader (the host would always read None).
+        assert_eq!(composed_mode_value_name(0xDEAD_BEEF), "ModeOpen.3735928559");
+    }
 
     fn getter_of<'a>(v: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |name| {

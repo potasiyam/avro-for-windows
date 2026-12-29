@@ -170,6 +170,7 @@ impl ITfCompartmentEventSink_Impl for TextService_Impl {
         self.compartment_open.set(open);
         // Tray-mode mirror: the config exe's tray badge polls this value.
         crate::settings::publish_mode_open(open);
+        self.sync_composed_mode();
         crate::alog!(
             "openclose compartment: {}",
             if open { "open" } else { "closed" }
@@ -453,6 +454,9 @@ pub struct TextService {
     /// nonzero ends the in-flight word and suppresses keys until re-enabled
     /// (#133 fix 4; no notify toast — the host owns the messaging).
     keyboard_disabled: Cell<bool>,
+    /// Last per-thread composed mode this process published (see
+    /// `sync_composed_mode`) - a change check, not state.
+    last_composed: Cell<Option<bool>>,
     /// Live touch-keyboard screen rect (`IFrameworkInputPane`
     /// Showing/Hiding), consulted by candidate placement. None = hidden /
     /// no touch hardware.
@@ -590,6 +594,7 @@ impl TextService {
             kb_disabled: RefCell::new(None),
             kb_disabled_cookie: Cell::new(0),
             keyboard_disabled: Cell::new(false),
+            last_composed: Cell::new(None),
             tkb_rect: RefCell::new(None),
             uia_pending_select: std::sync::atomic::AtomicUsize::new(usize::MAX),
             langbar_button: RefCell::new(None),
@@ -846,6 +851,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                     // Tray-mode mirror: publish ONCE, after the force, so the
                     // badge cannot flicker closed->open on every activation.
                     crate::settings::publish_mode_open(forced_open);
+                    self.sync_composed_mode();
                     if !forced_open {
                         crate::alog!("openclose: force-open failed, mirror stays closed");
                     }
@@ -903,6 +909,13 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         crate::badge::tip_deactivated(unsafe {
             windows::Win32::System::Threading::GetCurrentThreadId()
         });
+        // This thread no longer hosts us - its published composed mode would
+        // be stale from this moment (the host trusts it while the announce
+        // says we are alive here).
+        // SAFETY: pointerless Win32 thread/state query; nothing to violate.
+        let tid = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+        crate::settings::clear_composed_mode(tid);
+        self.last_composed.set(None);
         let thread_mgr = self.thread_mgr.take();
         let cookies = self.sink_cookies.take();
         self.engine.borrow_mut().reset();
@@ -1370,6 +1383,9 @@ impl TextService_Impl {
     /// The per-key `pfEaten` decision, shared verbatim by `OnTestKeyDown`
     /// and `OnKeyDown`. App shortcuts (Ctrl/Alt/Win) always pass through.
     fn eat_key(&self, vk: u32, ch: char) -> BOOL {
+        // Keep the published per-thread mode in step with reality: the tray,
+        // pill and footer read it and must never show a stale on/off.
+        self.sync_composed_mode();
         // Fail-safes first (#133 fix 4): a host-disabled keyboard or a
         // closed OPENCLOSE means the host wants no claims — claim nothing,
         // fail-open. (The password input-scope suppression runs after this
@@ -1446,8 +1462,31 @@ impl TextService_Impl {
                 self.was_session_us.get()
             );
             self.was_session_us.set(session_us);
+            // The gate flipped: the published composed mode is stale until
+            // the next key re-syncs - force that sync to re-publish.
+            self.last_composed.set(None);
         }
         session_us
+    }
+
+    /// Publish what the NEXT keystroke in this thread will do, when it
+    /// CHANGES: `ModeOpen.<tid>` = gate AND openclose AND not-disabled. This
+    /// is the one value that equals "typing produces Bangla", so the tray
+    /// badge, the pill and the settings footer can all read it instead of
+    /// guessing from HKL or the compartment. Transition-driven: the registry
+    /// write happens only when the answer flips, never per keystroke.
+    fn sync_composed_mode(&self) {
+        // SAFETY: pointerless Win32 thread/state query; nothing to violate.
+        let tid = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+        let composed = !self.keyboard_disabled.get()
+            && self.compartment_open.get()
+            && self.session_gate_passes();
+        if self.last_composed.get() == Some(composed) {
+            return;
+        }
+        self.last_composed.set(Some(composed));
+        crate::settings::publish_composed_mode(tid, composed);
+        crate::alog!("composed mode: {composed} (thread {tid})");
     }
 
     /// The shared composition sink (created lazily, kept for the service
