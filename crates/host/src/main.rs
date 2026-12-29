@@ -1045,7 +1045,12 @@ fn observed_truth(
     session_ours: Option<bool>,
     composed: Option<bool>,
 ) -> bool {
-    if active_tids.contains_key(&fg_tid) {
+    // The composed value is only trusted while the announce is: a thread that
+    // still announces us after the session moved away (Win+Space never fires
+    // Deactivate) has a stale ModeOpen.<tid> too, so a KNOWN moved-away
+    // session disqualifies both legs. Unknown (None) keeps the packaged-app
+    // path alive - there the HKL never moves and only the announce knows.
+    if active_tids.contains_key(&fg_tid) && session_ours != Some(false) {
         if let Some(c) = composed {
             return c;
         }
@@ -2821,6 +2826,10 @@ mod wait_branch_tests {
         assert!(observed_truth(&tids, 7, 0x0409, Some(true), Some(true)));
         // Not announced: a leftover composed value is not trusted.
         assert!(!observed_truth(&tids, 999, 0x0409, Some(true), Some(true)));
+        // Announced BUT the session is known to have moved away: both the
+        // announce and its composed value are stale (Win+Space never fires
+        // Deactivate) - the live en-US HKL wins.
+        assert!(!observed_truth(&tids, 7, 0x0409, Some(false), Some(true)));
         // No published value: the HKL/announce combination decides.
         assert!(observed_truth(&tids, 7, 0x0845, Some(false), None));
     }
