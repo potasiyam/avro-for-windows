@@ -3490,7 +3490,7 @@ fn main() {
         match reconciled {
             Some(true) => "other locale disabled",
             // Some(false) is ALSO a failed disable - say what happened,
-            // not "nothing to disable", which would hide a duplicate row.
+            // not a vague nothing-to-disable, which would hide a duplicate row.
             Some(false) => "other locale not disabled",
             None => "unavailable",
         }
