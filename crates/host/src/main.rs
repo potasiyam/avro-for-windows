@@ -151,7 +151,17 @@ const UPDATE_PROGRESS_BALLOON_TEXT: &str = "Downloading update...";
 /// Tray Exit confirmation. User-initiated Exit only: the post-install exit and
 /// the WM_CLOSE teardown keep their silent, deterministic path.
 const EXIT_CONFIRM_TITLE: &str = "Exit Avro Keyboard?";
-const EXIT_CONFIRM_TEXT: &str = "The keyboard will stop and the tray icon will disappear.";
+/// The engine lives in the TSF text service (in every app's process), so
+/// exiting the HOST never stops Bangla typing - the old "The keyboard will
+/// stop" claimed otherwise. What really ends: the tray icon, the mode-switch
+/// hotkey (user-configurable, so the caller passes its label), the badge and
+/// the update check, until the host starts again. The parenthesised form
+/// keeps the unparsable-pair fallback ("the Avro shortcut") grammatical.
+fn exit_confirm_text(shortcut: &str) -> String {
+    format!(
+        "Bangla typing keeps working, but the tray icon and the mode switch ({shortcut}) stop until Avro starts again."
+    )
+}
 
 /// Failure codes a finished install worker reports back (wparam of
 /// `WM_APP_UPDATE_INSTALL_FAILED`); the UI thread maps them to text.
@@ -2234,7 +2244,8 @@ fn with_host<R>(f: impl FnOnce(&mut Host) -> R) -> Option<R> {
 /// messages, so a re-entrant wndproc path could alias the `&mut Host` a
 /// `with_host` borrow would hold for the duration of the prompt.
 fn confirm_exit(owner: HWND) -> bool {
-    let text = wide(EXIT_CONFIRM_TEXT);
+    let (vk, mods) = persist::load_mode_switch_key();
+    let text = wide(&exit_confirm_text(&shortcut_label(&vk, &mods)));
     let title = wide(EXIT_CONFIRM_TITLE);
     // SAFETY: MessageBoxW with local wide buffers and a window handle owned
     // by this process; a declined prompt is a no-op. MB_DEFBUTTON2 keeps
@@ -3378,15 +3389,33 @@ mod tray_extras_tests {
 
     /// The Exit prompt is user copy: sentence case, no en/em dash, the
     /// TITLE carries the question and the body names both consequences so
-    /// "Yes" is never a surprise.
+    /// "Yes" is never a surprise - and no consequence it does NOT have:
+    /// Bangla typing survives a host exit (the engine lives in the TIP).
     #[test]
     fn exit_confirmation_copy_is_plain_and_complete() {
         assert_eq!(EXIT_CONFIRM_TITLE, "Exit Avro Keyboard?");
-        assert!(EXIT_CONFIRM_TEXT.contains("keyboard will stop"));
-        assert!(EXIT_CONFIRM_TEXT.contains("tray icon will disappear"));
+        let text = exit_confirm_text("Ctrl+F12");
+        assert!(text.contains("Bangla typing keeps working"));
+        assert!(text.contains("tray icon"));
+        assert!(text.contains("Ctrl+F12"));
+        // The old copy claimed the keyboard stops - it does not.
+        assert!(!text.contains("keyboard will stop"));
         assert!(!EXIT_CONFIRM_TITLE.contains('—'));
-        assert!(!EXIT_CONFIRM_TEXT.contains('—'));
-        assert!(!EXIT_CONFIRM_TEXT.contains('–'));
+        assert!(!text.contains('—'));
+        assert!(!text.contains('–'));
+    }
+
+    /// The Exit prompt names the user's OWN mode-switch combo, not the
+    /// Ctrl+F12 default: the host reads it from settings like the
+    /// switch-failure balloon does.
+    #[test]
+    fn exit_confirmation_copy_names_the_configured_hotkey() {
+        let custom = exit_confirm_text(&shortcut_label("0x7A", "2"));
+        assert!(custom.contains("Ctrl+F11"), "{custom}");
+        assert!(!custom.contains("Ctrl+F12"), "{custom}");
+        // An unparsable persisted pair still reads as a sentence.
+        let fallback = exit_confirm_text(&shortcut_label("nonsense", "2"));
+        assert!(fallback.contains("(the Avro shortcut)"), "{fallback}");
     }
 
     /// The first-run balloon must teach the left-click toggle in one line.
