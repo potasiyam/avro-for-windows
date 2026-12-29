@@ -308,6 +308,44 @@ public class RegistryMirrorParsingTests
         Assert.Null(Persist.ParseModeOpen(raw));
     }
 
+    // ---- #148: per-thread composed mode ---------------------------------
+
+    [Fact]
+    public void Composed_mode_value_name_matches_the_rust_writer_contract()
+    {
+        // crates/config/src/persist.rs::composed_mode_value_name pins the
+        // same vector ("ModeOpen.3735928559"); drift on either side breaks
+        // the DLL's per-thread publication invisibly.
+        Assert.Equal("ModeOpen.3735928559", Persist.ComposedModeValueName(0xDEAD_BEEF));
+        Assert.Equal("ModeOpen.4051", Persist.ComposedModeValueName(4051));
+    }
+
+    [Fact]
+    public void Composed_per_thread_value_reads_the_thread_value_name()
+    {
+        var hive = new Dictionary<string, object?> { ["ModeOpen.4051"] = 0 };
+        Assert.False(Persist.ComposedModeFromGetter(n => hive.GetValueOrDefault(n), 4051));
+        // A different thread's value is not this thread's answer.
+        Assert.Null(Persist.ComposedModeFromGetter(n => hive.GetValueOrDefault(n), 7));
+    }
+
+    [Fact]
+    public void Footer_truth_prefers_the_thread_composed_value_over_the_scalar()
+    {
+        var hive = new Dictionary<string, object?>
+        {
+            ["ModeOpen.4051"] = 1, // this thread hosts the TIP: composed says Bangla
+            ["ModeOpen"] = 0,      // a stale scalar another app's switch left behind
+        };
+        Assert.True(Persist.InputModeFromGetter(n => hive.GetValueOrDefault(n), 4051));
+
+        // This thread never hosted the TIP: the legacy scalar mirror answers.
+        Assert.False(Persist.InputModeFromGetter(n => hive.GetValueOrDefault(n), 7));
+
+        // Nothing published anywhere: unknown.
+        Assert.Null(Persist.InputModeFromGetter(_ => null, 4051));
+    }
+
     [Theory]
     [InlineData(1, true)]
     [InlineData(0, false)]

@@ -1171,6 +1171,23 @@ fn switch_failure_message(shortcut: &str) -> String {
     )
 }
 
+/// Whether a switch attempt achieved its target as far as the screen can
+/// tell. The worker judges with a SNAPSHOT of the announce map taken before
+/// the switch started; an announce landing mid-toggle makes that verdict a
+/// false negative (#148). The caller passes the SAME observation the badge
+/// reconciles from (`after.or(outcome.observed)` - the worker's final read
+/// can only carry live HKL/langid evidence, never the stale snapshot), so
+/// when it agrees with the target the switch ACHIEVED it and ballooning a
+/// failure would contradict the badge shown from the same value.
+fn switch_achieved(
+    ok: bool,
+    announce_lag: bool,
+    live_after: Option<bool>,
+    target_bangla: bool,
+) -> bool {
+    ok || announce_lag || live_after == Some(target_bangla)
+}
+
 /// One balloon per failure episode: true when the caller should show it.
 /// A success re-arms the latch, so a stuck user gets one balloon per
 /// episode instead of one per click.
@@ -1268,6 +1285,24 @@ mod tray_feedback_tests {
         // Failure: keep whatever truth the badge has (nothing when unreadable).
         assert_eq!(badge_after_switch(false, true, Some(false)), Some(false));
         assert_eq!(badge_after_switch(false, true, None), None);
+    }
+
+    #[test]
+    fn switch_achieved_trusts_live_truth_over_the_worker_snapshot() {
+        // Plain success, and the announce lag the verdict machinery already
+        // knew about: achieved, the balloon stays off.
+        assert!(switch_achieved(true, false, None, true));
+        assert!(switch_achieved(false, true, None, false));
+        // #148: the worker's announce-map snapshot missed an announce that
+        // landed mid-toggle, so its verdict says failed - but the observation
+        // the caller passes (the badge's exact input, live legs only) agrees
+        // with the target. Achieved: no balloon that contradicts the badge.
+        assert!(switch_achieved(false, false, Some(true), true));
+        assert!(switch_achieved(false, false, Some(false), false));
+        // Genuine failure: the observation disagrees with the target (or is
+        // unreadable). The user gets their one episode balloon.
+        assert!(!switch_achieved(false, false, Some(false), true));
+        assert!(!switch_achieved(false, false, None, true));
     }
 
     #[test]
@@ -1551,10 +1586,18 @@ impl Host {
         // A swallowed switch used to die in the log; tell the user ONCE per
         // failure episode, naming their own shortcut. An announce lag (the
         // HKL already reads the target) is not a failure episode: suppress
-        // the balloon and re-arm the latch as a success would.
+        // the balloon and re-arm the latch as a success would. The same
+        // grace covers the worker's stale announce-map snapshot (#148): the
+        // balloon judges the SAME observation the badge above shows, so a
+        // failure balloon may only fire when it disagrees with the target.
         if should_balloon_switch_failure(
             &mut self.switch_failure_ballooned,
-            status.ok || outcome.announce_lag,
+            switch_achieved(
+                status.ok,
+                outcome.announce_lag,
+                after.or(outcome.observed),
+                status.target_bangla,
+            ),
         ) {
             let (vk, mods) = persist::load_mode_switch_key();
             let message = switch_failure_message(&shortcut_label(&vk, &mods));

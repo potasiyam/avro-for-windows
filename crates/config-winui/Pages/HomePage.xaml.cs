@@ -21,9 +21,10 @@ public sealed record StatusRow(
 
 public sealed partial class HomePage : Page
 {
-    /// Session view of the active input. Starts as the DLL's ModeOpen mirror;
-    /// an explicit switch here updates it (ModeOpen itself only changes when
-    /// the DLL next toggles).
+    /// Session view of the active input. Starts as this thread's composed
+    /// per-thread truth (#148) - the scalar mirror only when this thread
+    /// never hosted the TIP; an explicit switch here updates it (the
+    /// registry values change only when the DLL next publishes).
     bool? _active;
 
     // The hero exists twice (wide side-by-side / narrow stacked) with paired
@@ -46,7 +47,7 @@ public sealed partial class HomePage : Page
         _switchButtons = new[] { SwitchInput, SwitchInputN };
         _rerunButtons = new[] { HeroReRun, HeroReRunN };
 
-        _active = Persist.ModeOpen();
+        _active = Persist.InputModeNow();
         // ApplyStrings() also refreshes the input hero and reprobes, so the
         // initial render is a single pass.
         ApplyStrings();

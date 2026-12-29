@@ -225,6 +225,45 @@ public static class Persist
     /// published). Internal: pure, unit-tested.
     internal static bool? ParseModeOpen(object? raw) => raw is int v ? v != 0 : null;
 
+    // ---- per-thread composed mode (#148) ------------------------------------
+    // The TIP publishes what the NEXT keystroke on a thread would produce as
+    // ModeOpen.<tid> on every transition and clears it on Deactivate (the
+    // writer is tsf/settings.rs::publish_composed_mode; the Rust reader is
+    // config/persist.rs::composed_mode_value_name - one contract, two sides).
+
+    /// Value name the TSF service publishes per thread. Internal: pinned
+    /// against the Rust writer contract by the same test vector on both
+    /// sides (0xDEAD_BEEF = 3735928559).
+    internal static string ComposedModeValueName(uint tid) => $"ModeOpen.{tid}";
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
+    /// Internal: pure, unit-tested against in-memory dictionaries - never
+    /// the live hive.
+    internal static bool? ComposedModeFromGetter(Func<string, object?> get, uint tid) =>
+        ParseModeOpen(get(ComposedModeValueName(tid)));
+
+    /// This app's own UI thread published composed mode: what typing HERE
+    /// would produce. The TIP publishes it when this thread activates (gets
+    /// focus) and prunes it on Deactivate; null when this thread never
+    /// hosted the TIP.
+    public static bool? ComposedModeForCurrentThread()
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(AppKey);
+        return ParseModeOpen(key?.GetValue(ComposedModeValueName(GetCurrentThreadId())));
+    }
+
+    /// The footer's input-mode truth (#148): this thread's composed value
+    /// when the TIP hosts it (a password field in another app can no longer
+    /// overwrite what the footer shows), else the legacy scalar mirror.
+    /// Internal: pure, unit-tested.
+    internal static bool? InputModeFromGetter(Func<string, object?> get, uint tid) =>
+        ComposedModeFromGetter(get, tid) ?? ParseModeOpen(get("ModeOpen"));
+
+    /// Live-hive twin of InputModeFromGetter for the current UI thread.
+    public static bool? InputModeNow() => ComposedModeForCurrentThread() ?? ModeOpen();
+
     // ---- Latin preedit / hotkey / touch pill --------------------------------
 
     public static bool LoadLatinPreedit() => YesParse(GetString, KeyLatinPreedit, false);

@@ -101,11 +101,12 @@ public class MainWindowPaneWiringTests
     public void Footer_hint_fields_initialize_from_the_persisted_mode()
     {
         var code = Code();
-        // Both fields derive the startup state from the same persisted mirror
-        // (field initializers cannot reference each other — CS0236).
-        Assert.Equal(1, Count(code, @"bool\?\s+_banglaActive\s*=\s*Persist\.ModeOpen\(\)"));
+        // Both fields derive the startup state from the same #148 composed
+        // truth (per-thread value, scalar fallback) - field initializers
+        // cannot reference each other (CS0236).
+        Assert.Equal(1, Count(code, @"bool\?\s+_banglaActive\s*=\s*Persist\.InputModeNow\(\)"));
         Assert.Equal(1, Count(code,
-            @"_footerHint\s*=\s*global::AvroKeyboardConfig\.Core\.FooterHint\.For\(CurrentCombo\(\),\s*Persist\.ModeOpen\(\)\)"));
+            @"_footerHint\s*=\s*global::AvroKeyboardConfig\.Core\.FooterHint\.For\(CurrentCombo\(\),\s*Persist\.InputModeNow\(\)\)"));
     }
 
     [Fact]

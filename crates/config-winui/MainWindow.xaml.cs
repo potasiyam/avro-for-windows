@@ -67,7 +67,7 @@ public sealed partial class MainWindow : Window
 
         // Publish the pane-footer input state: pages are constructed while
         // App.Main is still null, so the initial value must come from here.
-        SetFooterState(Persist.ModeOpen());
+        SetFooterState(Persist.InputModeNow());
 
         ContentFrame.Navigate(typeof(HomePage));
         ((NavigationViewItem)Nav.MenuItems[0]).IsSelected = true;
@@ -188,12 +188,12 @@ public sealed partial class MainWindow : Window
 
     // The hint must reflect the PERSISTED hotkey: a machine with a captured
     // custom combo otherwise shows the Ctrl+F12 default until the Language
-    // page is opened (2026-11-30 clean-machine click-through finding — the
+    // page is opened (2026-11-30 clean-machine click-through finding - the
     // registry carried Shift+K while the footer advertised Ctrl+F12).
-    bool? _banglaActive = Persist.ModeOpen();
+    bool? _banglaActive = Persist.InputModeNow();
     // Field initializers cannot reference _banglaActive (CS0236), so the
-    // first format re-reads ModeOpen — the same value until SetFooterState.
-    string _footerHint = global::AvroKeyboardConfig.Core.FooterHint.For(CurrentCombo(), Persist.ModeOpen());
+    // first format re-reads InputModeNow - the same value until SetFooterState.
+    string _footerHint = global::AvroKeyboardConfig.Core.FooterHint.For(CurrentCombo(), Persist.InputModeNow());
 
     static string CurrentCombo()
     {
