@@ -32,7 +32,9 @@ public static class DoctorChecks
     static DoctorRow FromProbe(List<Health.Probe> probes, Health.Kind kind, string key)
     {
         var p = probes.First(x => x.Kind == kind);
-        return new DoctorRow(key, p.Title, p.Status, p.Detail);
+        // Localized title: Health's probe titles are English-only literals,
+        // which would sit next to the Bangla UI strings.
+        return new DoctorRow(key, Strings.S($"doctor_row_{key}"), p.Status, p.Detail);
     }
 
     /// The repair verb for a row, mirroring the old Home actions.
