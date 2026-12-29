@@ -170,18 +170,16 @@ impl ITfCompartmentEventSink_Impl for TextService_Impl {
         self.compartment_open.set(open);
         // Tray-mode mirror: the config exe's tray badge polls this value.
         crate::settings::publish_mode_open(open);
+        self.sync_composed_mode();
         crate::alog!(
             "openclose compartment: {}",
             if open { "open" } else { "closed" }
         );
         self.refresh_langbar_icon();
-        // #133 Ruling C: the pill mirrors the mode state (accent open, slate
-        // closed) — it is the touch-discoverable way back into Bangla, so it
-        // stays visible in BOTH states.
-        let pill = *self.mode_pill.borrow();
-        if let Some(pill) = pill {
-            pill.set_open(open);
-        }
+        // #133 Ruling C: the pill mirrors the MODE state (accent open, slate
+        // closed) - set by sync_composed_mode above from the composed truth,
+        // not from the compartment alone: it stays visible in BOTH states as
+        // the touch-discoverable way back into Bangla.
         if !open {
             // Closing mid-word: finalize (never lose the word), then the
             // pass-through gate in eat_key takes over.
@@ -453,6 +451,9 @@ pub struct TextService {
     /// nonzero ends the in-flight word and suppresses keys until re-enabled
     /// (#133 fix 4; no notify toast — the host owns the messaging).
     keyboard_disabled: Cell<bool>,
+    /// Last per-thread composed mode this process published (see
+    /// `sync_composed_mode`) - a change check, not state.
+    last_composed: Cell<Option<bool>>,
     /// Live touch-keyboard screen rect (`IFrameworkInputPane`
     /// Showing/Hiding), consulted by candidate placement. None = hidden /
     /// no touch hardware.
@@ -590,6 +591,7 @@ impl TextService {
             kb_disabled: RefCell::new(None),
             kb_disabled_cookie: Cell::new(0),
             keyboard_disabled: Cell::new(false),
+            last_composed: Cell::new(None),
             tkb_rect: RefCell::new(None),
             uia_pending_select: std::sync::atomic::AtomicUsize::new(usize::MAX),
             langbar_button: RefCell::new(None),
@@ -846,6 +848,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                     // Tray-mode mirror: publish ONCE, after the force, so the
                     // badge cannot flicker closed->open on every activation.
                     crate::settings::publish_mode_open(forced_open);
+                    self.sync_composed_mode();
                     if !forced_open {
                         crate::alog!("openclose: force-open failed, mirror stays closed");
                     }
@@ -903,6 +906,13 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         crate::badge::tip_deactivated(unsafe {
             windows::Win32::System::Threading::GetCurrentThreadId()
         });
+        // This thread no longer hosts us - its published composed mode would
+        // be stale from this moment (the host trusts it while the announce
+        // says we are alive here).
+        // SAFETY: pointerless Win32 thread/state query; nothing to violate.
+        let tid = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+        crate::settings::clear_composed_mode(tid);
+        self.last_composed.set(None);
         let thread_mgr = self.thread_mgr.take();
         let cookies = self.sink_cookies.take();
         self.engine.borrow_mut().reset();
@@ -1375,6 +1385,7 @@ impl TextService_Impl {
         // fail-open. (The password input-scope suppression runs after this
         // gate in process_key; it needs the focused context to decide.)
         if self.keyboard_disabled.get() || !self.compartment_open.get() {
+            self.publish_composed_value(false);
             return BOOL(0);
         }
         if modifiers_pressed() {
@@ -1400,7 +1411,14 @@ impl TextService_Impl {
             }
         }
         // Session gate (see `session_gate_passes`).
-        if !self.session_gate_passes() {
+        let gate = self.session_gate_passes();
+        // Publish what this key proves - the tray, pill and footer must never
+        // show a stale on/off. Transition-driven and reusing the gate answer
+        // just computed, so it costs nothing per key.
+        self.publish_composed_value(
+            !self.keyboard_disabled.get() && self.compartment_open.get() && gate,
+        );
+        if !gate {
             return BOOL(0);
         }
         // VK_PACKET (software keyboards / SendInput unicode): the char comes
@@ -1446,8 +1464,44 @@ impl TextService_Impl {
                 self.was_session_us.get()
             );
             self.was_session_us.set(session_us);
+            // The gate flipped: the published composed mode is stale until
+            // the next key re-syncs - force that sync to re-publish.
+            self.last_composed.set(None);
         }
         session_us
+    }
+
+    /// Publish what the NEXT keystroke in this thread will do, when it
+    /// CHANGES: `ModeOpen.<tid>` = gate AND openclose AND not-disabled. This
+    /// is the one value that equals "typing produces Bangla", so the tray
+    /// badge, the pill and the settings footer can all read it instead of
+    /// guessing from HKL or the compartment. Transition-driven: the registry
+    /// write happens only when the answer flips, never per keystroke.
+    fn sync_composed_mode(&self) {
+        let composed = !self.keyboard_disabled.get()
+            && self.compartment_open.get()
+            && self.session_gate_passes();
+        self.publish_composed_value(composed);
+    }
+
+    /// The write half of [`sync_composed_mode`], for callers that already
+    /// hold the gate answer (the per-key path must not run the gate twice).
+    fn publish_composed_value(&self, composed: bool) {
+        if self.last_composed.get() == Some(composed) {
+            return;
+        }
+        self.last_composed.set(Some(composed));
+        // SAFETY: pointerless Win32 thread/state query; nothing to violate.
+        let tid = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+        // The pill is a MODE indicator, not a compartment indicator: its
+        // face follows what typing will actually do, or it claims Bangla
+        // while the gate passes keys through as Latin.
+        let pill = *self.mode_pill.borrow();
+        if let Some(pill) = pill {
+            pill.set_open(composed);
+        }
+        crate::settings::publish_composed_mode(tid, composed);
+        crate::alog!("composed mode: {composed} (thread {tid})");
     }
 
     /// The shared composition sink (created lazily, kept for the service
@@ -2191,6 +2245,7 @@ impl TextService_Impl {
             let open = !self.compartment_open.get();
             self.compartment_open.set(open);
             crate::settings::publish_mode_open(open);
+            self.sync_composed_mode();
             return;
         };
         let open = !self.compartment_open.get();
@@ -2235,6 +2290,9 @@ impl TextService_Impl {
                 return;
             };
             *self.mode_pill.borrow_mut() = Some(pill);
+            // A fresh pill starts at its default face: force the next sync
+            // to set it even when the composed value did not change.
+            self.last_composed.set(None);
             crate::alog!("mode pill: created");
         }
         // S1: every refresh re-evaluates visibility — the pill shows ONLY
@@ -2242,6 +2300,7 @@ impl TextService_Impl {
         // each keep their own pill object, but only the foreground thread's
         // is on screen (the QA S1 finding: pills were per-TIP-thread and
         // always visible).
+        self.sync_composed_mode();
         self.sync_mode_pill_visibility();
     }
 

@@ -1022,8 +1022,40 @@ fn badge_truth(
     active_tids: &std::collections::HashMap<u32, u32>,
     fg_tid: u32,
     langid: u16,
+    session_ours: Option<bool>,
 ) -> bool {
-    (langid & 0xFF) == 0x45 || active_tids.contains_key(&fg_tid)
+    // The announce leg is a LIVENESS hint, not Bangla truth: a per-thread TSF
+    // activation outlives a session-default move (Win+Space away), and the
+    // Deactivate announce can never arrive (host restarted, no replay), so a
+    // stale entry once made the badge claim Bangla over a live en-US HKL -
+    // and the toggle, reading the same lie, could only ever "switch to
+    // English". The announce counts only while the session default is still
+    // our TIP (or when that query is unavailable - packaged apps legitimately
+    // need the leg because their HKL never moves).
+    (langid & 0xFF) == 0x45 || (active_tids.contains_key(&fg_tid) && session_ours.unwrap_or(true))
+}
+
+/// Trust order for one reading: the TIP's own published composed mode while it
+/// is announced alive on the thread (that IS what the next keystroke does),
+/// else the HKL/announce combination. Pure - pinned by tests.
+fn observed_truth(
+    active_tids: &std::collections::HashMap<u32, u32>,
+    fg_tid: u32,
+    langid: u16,
+    session_ours: Option<bool>,
+    composed: Option<bool>,
+) -> bool {
+    // The composed value is only trusted while the announce is: a thread that
+    // still announces us after the session moved away (Win+Space never fires
+    // Deactivate) has a stale ModeOpen.<tid> too, so a KNOWN moved-away
+    // session disqualifies both legs. Unknown (None) keeps the packaged-app
+    // path alive - there the HKL never moves and only the announce knows.
+    if active_tids.contains_key(&fg_tid) && session_ours != Some(false) {
+        if let Some(c) = composed {
+            return c;
+        }
+    }
+    badge_truth(active_tids, fg_tid, langid, session_ours)
 }
 
 /// #114: a switch leaving the Avro TIP invalidates announce truth for the
@@ -1314,7 +1346,18 @@ impl Host {
     /// HKL leg + TIP announce are combined by `badge_truth`.
     fn observed_bangla(&self) -> Option<bool> {
         let state = switch::input_state(self.last_text_target.as_ref())?;
-        Some(badge_truth(&self.active_tids, state.tid, state.langid))
+        let composed = if self.active_tids.contains_key(&state.tid) {
+            avro_keyboard_config::persist::composed_mode_for_tid(state.tid)
+        } else {
+            None
+        };
+        Some(observed_truth(
+            &self.active_tids,
+            state.tid,
+            state.langid,
+            avro_keyboard_config::input_list::active_tip_is_avro(),
+            composed,
+        ))
     }
 
     /// The ONE reconciliation shared by the badge and the toggle
@@ -1443,13 +1486,28 @@ impl Host {
             probe("host toggle: pruned active_tids for the thread the switch leaves");
         }
         let tids = self.active_tids.clone();
+        // Session truth, read once on this thread before the worker starts:
+        // it keeps the announce leg from resurrecting a moved-away thread
+        // during the retries (the retry window is a few hundred ms).
+        let session_ours = avro_keyboard_config::input_list::active_tip_is_avro();
         let hwnd = self.hwnd.0 as usize;
         self.switching += 1;
         spawn_off_thread(
             move || {
                 let observe = || {
                     let st = switch::input_state(target.as_ref())?;
-                    Some(badge_truth(&tids, st.tid, st.langid))
+                    let composed = if tids.contains_key(&st.tid) {
+                        avro_keyboard_config::persist::composed_mode_for_tid(st.tid)
+                    } else {
+                        None
+                    };
+                    Some(observed_truth(
+                        &tids,
+                        st.tid,
+                        st.langid,
+                        session_ours,
+                        composed,
+                    ))
                 };
                 switch::toggle(target.as_ref(), current, observe)
             },
@@ -2392,8 +2450,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         // Language sink: Win+Space moves the HKL with NO
                         // foreground event, so the achieved cache is stale.
                         // The sink only INVALIDATES; the live read below is
-                        // the truth.
+                        // the truth. It is also the only wake that sees the
+                        // user's picker choice: keep the toggle-back memory
+                        // current, or Ctrl+F12 would restore a days-old
+                        // snapshot instead of the language just chosen.
                         switch::invalidate_achieved();
+                        switch::remember_current_if_not_avro();
                     }
                     3 => {
                         h.active_tids.insert(tid, pid);
@@ -2727,19 +2789,49 @@ mod wait_branch_tests {
     /// §badge-announce: every badge-flipping path must use the SAME truth —
     /// the HKL leg alone misreads packaged apps (TIP on a TSF worker thread,
     /// HKL never moves) as EN; #114 drops the pid leg (sibling-thread truth).
+    /// The announce leg is a liveness hint: it counts only while the session
+    /// default is still our TIP (or when that query is unavailable).
     #[test]
     fn badge_truth_covers_hkl_and_window_tid_legs() {
         let mut tids = std::collections::HashMap::new();
-        // HKL leg: a Bengali langid (…45 — 0x0445 bn-IN, 0x0845 bn-BD) alone.
-        assert!(badge_truth(&tids, 999, 0x0445));
-        assert!(badge_truth(&tids, 999, 0x0845));
-        assert!(!badge_truth(&tids, 999, 0x0409));
+        // HKL leg: a Bengali langid (…45 — 0x0445 bn-IN, 0x0845 bn-BD) alone,
+        // whatever the session says.
+        assert!(badge_truth(&tids, 999, 0x0445, None));
+        assert!(badge_truth(&tids, 999, 0x0845, Some(false)));
+        assert!(!badge_truth(&tids, 999, 0x0409, None));
         // tid leg: classic thread-per-window app announcing activation.
         tids.insert(7, 42);
-        assert!(badge_truth(&tids, 7, 0x0409));
+        assert!(badge_truth(&tids, 7, 0x0409, Some(true)));
+        // Unknown session (query failed): keep the packaged-app behaviour.
+        assert!(badge_truth(&tids, 7, 0x0409, None));
+        // The stale-announce lie the owner hit: TIP announced on the thread
+        // but the SESSION default moved away (Win+Space) - a live en-US HKL
+        // must win over the announce, or the badge says BN while typing is
+        // Latin and the toggle can only ever 'switch to English'.
+        assert!(!badge_truth(&tids, 7, 0x0409, Some(false)));
         // #114 FLIP: the old pid leg made a sibling thread (999 ≠ 7) of the
         // same process read Bangla; per-THREAD truth says that is false.
-        assert!(!badge_truth(&tids, 999, 0x0409));
+        assert!(!badge_truth(&tids, 999, 0x0409, Some(true)));
+    }
+
+    /// §badge-announce: the TIP's own published composed mode wins while it is
+    /// announced alive on the thread - it is what typing does.
+    #[test]
+    fn observed_truth_prefers_the_tips_composed_mode() {
+        let mut tids = std::collections::HashMap::new();
+        tids.insert(7, 42);
+        // Announced + composed says off, even over a Bangla HKL: trust it.
+        assert!(!observed_truth(&tids, 7, 0x0845, Some(true), Some(false)));
+        // Announced + composed says on, even over an en-US HKL (en-avro).
+        assert!(observed_truth(&tids, 7, 0x0409, Some(true), Some(true)));
+        // Not announced: a leftover composed value is not trusted.
+        assert!(!observed_truth(&tids, 999, 0x0409, Some(true), Some(true)));
+        // Announced BUT the session is known to have moved away: both the
+        // announce and its composed value are stale (Win+Space never fires
+        // Deactivate) - the live en-US HKL wins.
+        assert!(!observed_truth(&tids, 7, 0x0409, Some(false), Some(true)));
+        // No published value: the HKL/announce combination decides.
+        assert!(observed_truth(&tids, 7, 0x0845, Some(false), None));
     }
 
     /// #114: a switch away from Bangla prunes announce truth for the targeted

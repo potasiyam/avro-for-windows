@@ -254,6 +254,7 @@ WM_INPUTLANGCHANGEREQUEST hkl=0x{:X} -> focus window {:?}: {}
 WM_INPUTLANGCHANGEREQUEST hkl=0x{:X} -> target {:?}: {} (targets {targets})
 WM_INPUTLANGCHANGEREQUEST: no target window
 WM_INPUTLANGCHANGEREQUEST: shell foreground is not a target
+composed mode: {composed} (thread {tid})
 word db attached: {:?} (open+suffix load {:?})
 word db not found near {:?} (installed or dev layout); dictionary candidates inactive
 word db open FAILED: {:?}

@@ -130,6 +130,37 @@ pub fn publish_mode_open(open: bool) {
     }
 }
 
+/// Per-thread composed-mode value: `ModeOpen.<tid>` = REG_DWORD 1/0 - what
+/// the NEXT keystroke in that thread will do (gate AND openclose AND not
+/// disabled). Unlike the scalar above it is attributable to one thread, so
+/// a password field in one app can no longer overwrite another app's state.
+/// The TIP publishes it only when it CHANGES and clears it on Deactivate.
+pub fn composed_mode_value_name(tid: u32) -> String {
+    format!("ModeOpen.{tid}")
+}
+
+/// Publish one thread's composed mode (see [`composed_mode_value_name`]).
+pub fn publish_composed_mode(tid: u32, bangla: bool) {
+    if let Ok(key) = CURRENT_USER.create(APP_KEY) {
+        let _ = key.set_u32(&composed_mode_value_name(tid), u32::from(bangla));
+    }
+}
+
+/// Forget a thread's composed mode (it no longer hosts the TIP).
+pub fn clear_composed_mode(tid: u32) {
+    if let Ok(key) = CURRENT_USER.create(APP_KEY) {
+        let _ = key.remove_value(&composed_mode_value_name(tid));
+    }
+}
+
+/// A thread's published composed mode, or None when it never published.
+pub fn composed_mode_for_tid(tid: u32) -> Option<bool> {
+    let key = CURRENT_USER.open(APP_KEY).ok()?;
+    key.get_u32(&composed_mode_value_name(tid))
+        .ok()
+        .map(|v| v != 0)
+}
+
 /// Test reader for the published value (the config exe polls its own copy).
 #[cfg(test)]
 pub(crate) fn read_mode_open() -> Option<u32> {
@@ -679,6 +710,24 @@ mod tests {
         assert_eq!(read_mode_open(), Some(1));
         publish_mode_open(false);
         assert_eq!(read_mode_open(), Some(0));
+    }
+
+    #[test]
+    fn composed_mode_round_trips_per_thread() {
+        // Per-thread mirror: published on transitions, cleared on Deactivate.
+        // A fake tid keeps it away from any real thread's value. The NAME
+        // format is a cross-crate contract with config::persist (the host's
+        // reader) - pinned literally here and there.
+        let tid = 0xDEAD_BEEF;
+        assert_eq!(composed_mode_value_name(tid), "ModeOpen.3735928559");
+        clear_composed_mode(tid);
+        assert_eq!(composed_mode_for_tid(tid), None);
+        publish_composed_mode(tid, true);
+        assert_eq!(composed_mode_for_tid(tid), Some(true));
+        publish_composed_mode(tid, false);
+        assert_eq!(composed_mode_for_tid(tid), Some(false));
+        clear_composed_mode(tid);
+        assert_eq!(composed_mode_for_tid(tid), None);
     }
 
     #[test]

@@ -40,13 +40,13 @@ unsafe fn tsf_enable_profile(tag: &str, fenable: bool) -> windows::core::Result<
 }
 
 /// Is OUR TIP the session's active input right now? Win+Space switches
-/// bypass our hotkey path, so the tray worker polls this to arbitrate the
+/// bypass our hotkey path, so every host wake consults this to arbitrate the
 /// badge. `None` = indeterminate (COM failed) — the caller keeps the last
 /// state.
 // SAFETY: COM activation of the TSF profiles manager with a balanced CoInitializeEx/CoUninitialize per call (the guard); failures map to None.
 pub fn active_tip_is_avro() -> Option<bool> {
-    // Balance init/uninit per call: the 500 ms poll must not grow the
-    // thread's apartment reference count. The guard covers S_FALSE too
+    // Balance init/uninit per call: the event-driven host loop must not grow
+    // the thread's apartment reference count. The guard covers S_FALSE too
     // (already initialized still increments) and skips RPC_E_CHANGED_MODE
     // (a failed call owns no reference).
     let _apartment = crate::com::init_com();
