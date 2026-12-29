@@ -19,11 +19,14 @@ public static class DoctorChecks
             FromProbe(probes, Health.Kind.InputList, "input_list"),
             FromProbe(probes, Health.Kind.Dictionary, "dictionary"),
             FromProbe(probes, Health.Kind.UserDict, "user_dict"),
-            OtherLocale(localeTag),
             HostProcess(),
             ActiveService(),
-            LegacyEngine(),
         };
+        // Alert-only rows: an absent legacy engine or a clean locale list is
+        // nothing to report - a green "not running" row is pure noise.
+        foreach (var optional in new[] { OtherLocale(localeTag), LegacyEngine() })
+            if (optional is not null)
+                rows.Add(optional);
         return rows.Select(r => r with { ActionLabel = ActionFor(r.Key, r.Status) }).ToList();
     }
 
@@ -72,7 +75,9 @@ public static class DoctorChecks
 
     // ---- live rows ------------------------------------------------------------
 
-    static DoctorRow OtherLocale(string localeTag)
+    /// Alert-only (null when clean): the other locale still enabled would
+    /// show Avro twice in Win+Space.
+    static DoctorRow? OtherLocale(string localeTag)
     {
         var other = OtherTag(localeTag);
         using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
@@ -81,8 +86,7 @@ public static class DoctorChecks
         return enabled
             ? new DoctorRow("other_locale", Strings.S("doctor_row_other"), Health.Status.Warn,
                 string.Format(Strings.S("doctor_other_present_fmt"), other))
-            : new DoctorRow("other_locale", Strings.S("doctor_row_other"), Health.Status.Ok,
-                Strings.S("doctor_other_absent"));
+            : null;
     }
 
     /// Liveness comes from the host's single-instance mutex (the canonical
@@ -125,14 +129,14 @@ public static class DoctorChecks
             Strings.S("doctor_active_none"));
     }
 
-    static DoctorRow LegacyEngine()
+    /// Alert-only (null when absent): a running legacy engine steals keys.
+    static DoctorRow? LegacyEngine()
     {
         var procs = Process.GetProcessesByName("AvroKeyboard");
         foreach (var p in procs) p.Dispose();
         return procs.Length > 0
             ? new DoctorRow("legacy", Strings.S("doctor_row_legacy"), Health.Status.Warn,
                 Strings.S("doctor_legacy_running"))
-            : new DoctorRow("legacy", Strings.S("doctor_row_legacy"), Health.Status.Ok,
-                Strings.S("doctor_legacy_absent"));
+            : null;
     }
 }
