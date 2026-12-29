@@ -164,12 +164,15 @@ public sealed partial class HomePage : Page
     {
         int fails = probes.Count(p => p.Status == Health.Status.Fail);
         int unknowns = probes.Count(p => p.Status == Health.Status.Unknown);
-        var roundel = new SolidColorBrush(fails > 0
-            ? Color.FromArgb(0xFF, 0xC4, 0x2B, 0x1C)
+        // One visual source for every status surface (Services/StatusVisual):
+        // the hero used to hardcode the same ARGBs a second time.
+        var summary = fails > 0
+            ? Health.Status.Fail
             : unknowns > 0
-                ? Color.FromArgb(0xFF, 0x8A, 0x8A, 0x8A)
-                : Color.FromArgb(0xFF, 0x0F, 0x7B, 0x0F));
-        string glyph = fails > 0 ? "\uE711" : unknowns > 0 ? "\uE7BA" : "\uE73E";
+                ? Health.Status.Unknown
+                : Health.Status.Ok;
+        var roundel = StatusVisual.BrushFor(summary);
+        string glyph = StatusVisual.GlyphFor(summary);
         string title = fails > 0
             ? string.Format(
                 Strings.S(fails == 1 ? "health_fail_one_fmt" : "health_fail_many_fmt"),
