@@ -90,6 +90,11 @@ public class DoctorChecksTests
         // Query failure: Unknown, never Ok.
         r = DoctorChecks.ActiveRow((unchecked((int)0x80004005), default));
         Assert.Equal(Health.Status.Unknown, r.Status);
+
+        // S_FALSE = "no active profile" - a valid answer, not a failure.
+        r = DoctorChecks.ActiveRow((1, default));
+        Assert.Equal(Health.Status.Ok, r.Status);
+        Assert.Equal(Strings.S("doctor_active_none"), r.Detail);
     }
 
     [Fact]
@@ -102,6 +107,19 @@ public class DoctorChecksTests
         Assert.NotNull(DoctorChecks.NextStep("host", Health.Status.Fail));
         // Rows without a repair guidance stay silent even when they fail.
         Assert.Null(DoctorChecks.NextStep("legacy", Health.Status.Warn));
+    }
+
+    [Fact]
+    public void Languages_prune_drops_the_tag_and_empty_entries()
+    {
+        // The REG_MULTI_SZ terminator comes back as trailing empty strings;
+        // writing them back once appends empties to the user's list forever.
+        Assert.Equal(new[] { "en-US" },
+            InputListCleanup.LanguagesWithout(new[] { "en-US", "bn-BD", "", "" }, "bn-BD"));
+        Assert.Empty(InputListCleanup.LanguagesWithout(new[] { "bn-BD", "" }, "bn-BD"));
+        // A different tag is never dropped.
+        Assert.Equal(new[] { "en-US", "bn-BD" },
+            InputListCleanup.LanguagesWithout(new[] { "en-US", "bn-BD" }, "bn-IN"));
     }
 
     [Fact]

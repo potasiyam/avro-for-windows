@@ -129,7 +129,7 @@ public sealed partial class DoctorPage : Page
 
     // ---- row actions (moved from the Home page) --------------------------------
 
-    void RowAction_Click(object sender, RoutedEventArgs e)
+    async void RowAction_Click(object sender, RoutedEventArgs e)
     {
         if ((sender as Button)?.Tag is not string key) return;
         var row = CurrentRows.FirstOrDefault(r => r.Key == key);
@@ -169,18 +169,23 @@ public sealed partial class DoctorPage : Page
                 break;
             case "host" when row.Status == Health.Status.Fail:
                 StartHost();
+                await Task.Delay(1500);
+                Reprobe();
                 break;
             case "legacy" when row.Status == Health.Status.Warn:
-                CloseLegacy();
+                if (!CloseLegacy())
+                    App.Main?.Toast.ShowError(Strings.S("msg_close_legacy_failed"));
+                await Task.Delay(1500);
+                Reprobe();
                 break;
             case "other_locale" when row.Status == Health.Status.Warn:
-                // TSF enable/disable for ONE profile - the Settings-app API
-                // (the Rust self-heal uses the same call on uninstall).
+                // TSF enable/disable for ONE profile - the Settings-app API -
+                // then the registry half, so the row's own detector agrees.
                 var other = DoctorChecks.OtherTag(Persist.LoadLocaleTag());
-                var langid = other == "bn-IN" ? (ushort)0x0445 : (ushort)0x0845;
-                if (SwitchInterop.SetProfileEnabled(langid, false))
+                if (SwitchInterop.SetProfileEnabled(SwitchInterop.BanglaLangidFor(other), false)
+                    && InputListCleanup.RemoveForTag(other))
                 {
-                    App.Main?.Toast.ShowOk(Strings.S("repair_added"));
+                    App.Main?.Toast.ShowOk(Strings.S("msg_repair_removed"));
                     Reprobe();
                 }
                 else
@@ -209,13 +214,17 @@ public sealed partial class DoctorPage : Page
     }
 
     /// Ask the legacy Avro 5.6 engine to close - gracefully, it owns hooks.
-    static void CloseLegacy()
+    /// CloseMainWindow is false for a windowless tray engine; the caller
+    /// tells the user instead of silently doing nothing.
+    static bool CloseLegacy()
     {
+        var closed = false;
         foreach (var p in System.Diagnostics.Process.GetProcessesByName("AvroKeyboard"))
         {
-            p.CloseMainWindow();
+            closed |= p.CloseMainWindow();
             p.Dispose();
         }
+        return closed;
     }
 
     // ---- report ----------------------------------------------------------------

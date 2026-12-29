@@ -142,6 +142,10 @@ public static class DoctorChecks
     public static DoctorRow ActiveRow((int Hr, SwitchInterop.InputProfile P) r)
     {
         var title = Strings.S("doctor_row_active");
+        // S_FALSE (1) = "no active profile" from GetActiveProfile - a valid
+        // answer meaning the default English layout, not a query failure.
+        if (r.Hr == 1)
+            return new DoctorRow("active", title, Health.Status.Ok, Strings.S("doctor_active_none"));
         if (r.Hr != 0)
             return new DoctorRow("active", title, Health.Status.Unknown,
                 Strings.S("doctor_active_query_failed"));
