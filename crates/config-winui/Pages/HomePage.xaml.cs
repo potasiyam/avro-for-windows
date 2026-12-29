@@ -155,31 +155,29 @@ public sealed partial class HomePage : Page
 
     void Reprobe()
     {
-        UpdateHealthHero(DoctorChecks.RunAll(Persist.LoadLocaleTag()));
+        var probes = Health.RunAll(Persist.LoadLocaleTag()).ToList();
+        UpdateHealthHero(probes);
         UpdateScrollAffordance();
     }
 
-    void UpdateHealthHero(List<DoctorRow> rows)
+    void UpdateHealthHero(List<Health.Probe> probes)
     {
-        int fails = rows.Count(r => r.Status == Health.Status.Fail);
-        int soft = rows.Count(r => r.Status is Health.Status.Warn or Health.Status.Unknown);
+        int fails = probes.Count(p => p.Status == Health.Status.Fail);
+        int unknowns = probes.Count(p => p.Status == Health.Status.Unknown);
         var roundel = new SolidColorBrush(fails > 0
             ? Color.FromArgb(0xFF, 0xC4, 0x2B, 0x1C)
-            : soft > 0
+            : unknowns > 0
                 ? Color.FromArgb(0xFF, 0x8A, 0x8A, 0x8A)
                 : Color.FromArgb(0xFF, 0x0F, 0x7B, 0x0F));
-        string glyph = fails > 0 ? "\uE711" : soft > 0 ? "\uE7BA" : "\uE73E";
-        // One template for the whole summary; the count substituted into it
-        // is the same count the template is chosen by.
-        int attention = fails + soft;
-        string title = attention > 0
+        string glyph = fails > 0 ? "\uE711" : unknowns > 0 ? "\uE7BA" : "\uE73E";
+        string title = fails > 0
             ? string.Format(
-                Strings.S(attention == 1 ? "health_fail_one_fmt" : "health_fail_many_fmt"),
-                Strings.Current.Digits(attention.ToString()))
+                Strings.S(fails == 1 ? "health_fail_one_fmt" : "health_fail_many_fmt"),
+                Strings.Current.Digits(fails.ToString()))
             : Strings.S("health_ok_title");
         string sub = fails > 0
             ? Strings.S("health_fail_sub")
-            : soft > 0
+            : unknowns > 0
                 ? Strings.S("health_unknown_sub")
                 : Strings.S("health_ok_sub");
 
@@ -188,7 +186,7 @@ public sealed partial class HomePage : Page
             card.Background = roundel;
             // All-pass gets the animated accept draw-in; fail/warn keep the
             // static FontIcon glyphs (the accept source has no cross variants).
-            bool allPass = fails == 0 && soft == 0;
+            bool allPass = fails == 0 && unknowns == 0;
             icon.Visibility = allPass ? Visibility.Collapsed : Visibility.Visible;
             check.Visibility = allPass ? Visibility.Visible : Visibility.Collapsed;
             if (!allPass)
