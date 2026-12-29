@@ -114,10 +114,20 @@ public class FindersTests
             string ownData = Path.Combine(root, "data");
             Directory.CreateDirectory(ownData);
             File.WriteAllText(Path.Combine(ownData, "autodict.dct"), "x");
+            // The payload-repo sibling layout: <dir>\avro-for-windows\data\.
+            string siblingData = Path.Combine(root, "avro-for-windows", "data");
+            Directory.CreateDirectory(siblingData);
+            File.WriteAllText(Path.Combine(siblingData, "Database.db3"), "x");
 
             Assert.Equal(Path.Combine(ownData, "autodict.dct"),
                 ParserEngine.FindData(root, "autodict.dct"));
-            Assert.Null(ParserEngine.FindData(root, "Database.db3"));
+            Assert.Equal(Path.Combine(siblingData, "Database.db3"),
+                ParserEngine.FindData(root, "Database.db3"));
+            // A name that exists in NO layout - asserting null on a REAL file
+            // name is not hermetic: when the temp dir happens to sit inside a
+            // checkout (TEMP redirected under the repo), the upward walk finds
+            // the repo's own data\ and the test fails for the wrong reason.
+            Assert.Null(ParserEngine.FindData(root, "avro-missing-probe.db3"));
         }
         finally { Directory.Delete(root, recursive: true); }
     }

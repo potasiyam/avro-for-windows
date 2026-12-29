@@ -21,6 +21,9 @@ public static class SwitchInterop
     static readonly Guid ClsidTfInputProcessorProfiles = new("33C53A50-F456-4884-B049-85FD643ECFED");
     /// ITfInputProcessorProfileMgr IID {71C6E74C-0F28-11D8-A82A-00065B84435C}.
     static readonly Guid IidTfInputProcessorProfileMgr = new("71C6E74C-0F28-11D8-A82A-00065B84435C");
+    /// ITfInputProcessorProfiles IID {1F02B6C5-7842-4EE6-8A0B-9A24183A95CA} -
+    /// same object, the OLDER interface that owns EnableLanguageProfile.
+    static readonly Guid IidTfInputProcessorProfiles = new("1F02B6C5-7842-4EE6-8A0B-9A24183A95CA");
 
     const uint TfProfileTypeInputProcessor = 1;
     const uint TfProfileTypeKeyboardLayout = 2;
@@ -39,11 +42,46 @@ public static class SwitchInterop
     /// [9] UnregisterProfile, [10] GetActiveProfile. Slots 4–9 are never
     /// called here but the indices still encode the verified order — NEVER
     /// renumber: a reordered draft segfaulted the host.
-    const int SlotActivateProfile = 3;
+    internal const int SlotActivateProfile = 3;
+    internal const int SlotGetActiveProfile = 10;
+    /// ITfInputProcessorProfiles slot (metadata-verified order: Register,
+    /// Unregister, AddLanguageProfile, RemoveLanguageProfile,
+    /// EnumInputProcessorInfo, GetDefaultLanguageProfile,
+    /// SetDefaultLanguageProfile, ActivateLanguageProfile,
+    /// GetActiveLanguageProfile, GetLanguageProfileDescription,
+    /// GetCurrentLanguage, ChangeCurrentLanguage, GetLanguageList,
+    /// EnumLanguageProfiles, EnableLanguageProfile).
+    internal const int SlotEnableLanguageProfile = 17;
+
+    /// GUID_TFCAT_TIP_KEYBOARD (msctf.h) - the category GetActiveProfile
+    /// reports: the active keyboard input, not a mouse/other TIP category.
+    static readonly Guid CatidKeyboard = new("34745C63-B2F0-4784-8B67-5E12C8701A31");
+
+    /// TF_INPUTPROCESSORPROFILE (msctf.h), field order exact:
+    /// dwProfileType, langid, clsid, guidProfile, catid, hkl. Sequential
+    /// layout gives the native padding (2 bytes after langid, hkl 8-aligned
+    /// on x64) - 64 bytes total, pinned by a test.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct InputProfile
+    {
+        public uint ProfileType;
+        public ushort Langid;
+        public Guid Clsid;
+        public Guid GuidProfile;
+        public Guid Catid;
+        public IntPtr Hkl;
+    }
 
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     delegate int ActivateProfileFn(IntPtr self, uint dwProfileType, ushort langid,
         IntPtr pClsid, IntPtr pGuidProfile, IntPtr hkl, uint dwFlags);
+
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    delegate int GetActiveProfileFn(IntPtr self, IntPtr pCatid, out InputProfile profile);
+
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    delegate int EnableLanguageProfileFn(IntPtr self, IntPtr pclsid, ushort langid,
+        IntPtr pguidProfile, int fEnable);
 
     public static ushort BanglaLangid() => BanglaLangidFor(Persist.LoadLocaleTag());
 
@@ -60,12 +98,7 @@ public static class SwitchInterop
     /// works without a US layout.
     static (IntPtr Hkl, ushort Langid) EnglishLayout()
     {
-        int count = GetKeyboardLayoutList(0, null);
-        if (count <= 0)
-            return (IntPtr.Zero, 0);
-        var buf = new IntPtr[count];
-        GetKeyboardLayoutList(count, buf);
-        foreach (var hkl in buf)
+        foreach (var hkl in LoadedLayouts())
         {
             ushort langid = (ushort)((long)hkl & 0xFFFF);
             if (IsEnglishLangid(langid))
@@ -148,11 +181,15 @@ public static class SwitchInterop
     /// Raw in-proc creation of the TSF profile manager. Returns the interface
     /// pointer; the CALLER releases it (try/finally) — mirrors the Rust
     /// twin's drop semantics where the old RCW relied on finalizers.
-    static IntPtr CreateMgr()
+    static IntPtr CreateMgr() => CreateCom(IidTfInputProcessorProfileMgr);
+
+    /// Raw in-proc creation of the TSF object for ONE interface id; the
+    /// CALLER releases it (try/finally).
+    static IntPtr CreateCom(Guid iid)
     {
         InitCom();
         int hr = CoCreateInstance(ClsidTfInputProcessorProfiles, IntPtr.Zero,
-            ClsctxInprocServer, IidTfInputProcessorProfileMgr, out IntPtr obj);
+            ClsctxInprocServer, iid, out IntPtr obj);
         if (hr != 0)
             Marshal.ThrowExceptionForHR(hr);
         return obj;
@@ -180,6 +217,54 @@ public static class SwitchInterop
             hkl, TfIppmfForSession);
     }
 
+    /// Slot 10 - GetActiveProfile for the keyboard category. Returns the raw
+    /// hr plus the profile; a non-zero hr (e.g. no active profile in odd
+    /// session states) is the caller's Unknown, never a silent Ok.
+    public static unsafe (int Hr, InputProfile Profile) ActiveProfile()
+    {
+        IntPtr mgr = CreateMgr();
+        try
+        {
+            Guid catid = CatidKeyboard;
+            IntPtr vtbl = Marshal.ReadIntPtr(mgr);
+            IntPtr slot = Marshal.ReadIntPtr(vtbl, SlotGetActiveProfile * IntPtr.Size);
+            var fn = (GetActiveProfileFn)Marshal.GetDelegateForFunctionPointer(
+                slot, typeof(GetActiveProfileFn));
+            int hr = fn(mgr, (IntPtr)(&catid), out InputProfile p);
+            Log($"ActiveProfile: hr=0x{hr:X8} langid=0x{p.Langid:X} clsid={p.Clsid}");
+            return (hr, p);
+        }
+        finally
+        {
+            Marshal.Release(mgr);
+        }
+    }
+
+    /// Enable or disable ONE language profile for this user. This is the
+    /// Settings-app API: it updates the persisted list AND the live switcher
+    /// (ILOT_UNINSTALL is a silent no-op for input processors; raw registry
+    /// edits are ignored by ctfmon's cache). Rust twin:
+    /// input_list.rs::tsf_enable_profile, used by disable_tip_for_tag.
+    public static unsafe bool SetProfileEnabled(ushort langid, bool enable)
+    {
+        IntPtr obj = CreateCom(IidTfInputProcessorProfiles);
+        try
+        {
+            IntPtr vtbl = Marshal.ReadIntPtr(obj);
+            IntPtr slot = Marshal.ReadIntPtr(vtbl, SlotEnableLanguageProfile * IntPtr.Size);
+            var fn = (EnableLanguageProfileFn)Marshal.GetDelegateForFunctionPointer(
+                slot, typeof(EnableLanguageProfileFn));
+            Guid clsid = ClsidAvro, profile = ProfileAvro;
+            int hr = fn(obj, (IntPtr)(&clsid), langid, (IntPtr)(&profile), enable ? 1 : 0);
+            Log($"SetProfileEnabled: langid=0x{langid:X} enable={enable} hr=0x{hr:X8}");
+            return hr == 0;
+        }
+        finally
+        {
+            Marshal.Release(obj);
+        }
+    }
+
     /// QA diagnostics for the switch paths (same capped file as App's error
     /// hook - Core/DebugLog.cs, gate #66 criterion 3).
     static void Log(string text) => DebugLog.Append(text, "switch");
@@ -192,6 +277,23 @@ public static class SwitchInterop
         if (fg != IntPtr.Zero)
             PostMessageW(fg, WM_INPUTLANGCHANGEREQUEST, UIntPtr.Zero, (IntPtr)(long)hkl);
     }
+
+    /// Every HKL the session has loaded - one source for HKL scans (the
+    /// English/Bangla layout pickers and the Troubleshoot's typing probe).
+    internal static IntPtr[] LoadedLayouts()
+    {
+        int count = GetKeyboardLayoutList(0, null);
+        if (count <= 0)
+            return [];
+        var buf = new IntPtr[count];
+        GetKeyboardLayoutList(count, buf);
+        return buf;
+    }
+
+    /// Post WM_INPUTLANGCHANGEREQUEST to ONE window - the language-switch
+    /// primitive, shared with the Troubleshoot's typing probe.
+    internal static bool PostInputLangChange(IntPtr hwnd, IntPtr hkl) =>
+        PostMessageW(hwnd, WM_INPUTLANGCHANGEREQUEST, UIntPtr.Zero, hkl);
 
     [DllImport("ole32.dll")]
     static extern int CoCreateInstance(in Guid rclsid, IntPtr pUnkOuter,

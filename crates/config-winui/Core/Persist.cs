@@ -221,6 +221,10 @@ public static class Persist
         return ParseModeOpen(key?.GetValue("ModeOpen"));
     }
 
+    /// The one default for "is Bangla mode on": an unreadable mirror means
+    /// Bangla (the product's input method), shared by every caller.
+    public static bool ModeOpenOrBangla() => ModeOpen() ?? true;
+
     /// REG_DWORD 1/0; absent or non-numeric → null (the DLL has never
     /// published). Internal: pure, unit-tested.
     internal static bool? ParseModeOpen(object? raw) => raw is int v ? v != 0 : null;

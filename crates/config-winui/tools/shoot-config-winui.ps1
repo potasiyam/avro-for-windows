@@ -63,6 +63,7 @@ function Shoot($page, $out) {
 }
 
 Shoot 'home'       (Join-Path $outdir 'home.png')
+Shoot 'troubleshoot'     (Join-Path $outdir 'doctor.png')
 Shoot 'typing'     (Join-Path $outdir 'typing.png')
 Shoot 'dictionary' (Join-Path $outdir 'dictionary.png')
 Shoot 'language'   (Join-Path $outdir 'language.png')

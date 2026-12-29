@@ -9,16 +9,6 @@ using Windows.UI;
 
 namespace AvroKeyboardConfig.Pages;
 
-/// Status row view-model for the templated ItemsControl (static-function
-/// visibility per the winui-design skill — no IValueConverter). Rows are
-/// rebuilt wholesale on every reprobe, so their x:Bind stays OneTime.
-public sealed record StatusRow(
-    string Key,
-    Health.Status State,
-    string Title,
-    string Detail,
-    string? ActionLabel);
-
 public sealed partial class HomePage : Page
 {
     /// Session view of the active input. Starts as this thread's composed
@@ -63,31 +53,15 @@ public sealed partial class HomePage : Page
         App.Main?.SetFooterState(_active);
     }
 
-    // Static visibility/icon functions for x:Bind (skill: prefer these over
-    // converters). Fixed colors — code-side theme-brush lookup would not
-    // resolve ThemeDictionaries.
+    // Static visibility helper for x:Bind (skill: prefer these over
+    // converters).
     public static Visibility HasAction(string? label) =>
         string.IsNullOrEmpty(label) ? Visibility.Collapsed : Visibility.Visible;
-
-    public static string GlyphFor(Health.Status s) => s switch
-    {
-        Health.Status.Ok => "\uE73E",
-        Health.Status.Fail => "\uE711",
-        _ => "\uE7BA",
-    };
-
-    public static Brush BrushFor(Health.Status s) => new SolidColorBrush(s switch
-    {
-        Health.Status.Ok => Color.FromArgb(0xFF, 0x0F, 0x7B, 0x0F),
-        Health.Status.Fail => Color.FromArgb(0xFF, 0xC4, 0x2B, 0x1C),
-        _ => Color.FromArgb(0xFF, 0x8A, 0x8A, 0x8A),
-    });
 
     void ApplyStrings()
     {
         PageTitle.Text = Strings.S("nav_home");
         GoToHeader.Text = UiText.Section("quick_title");
-        StatusHeader.Text = UiText.Section("section_status");
         DisplayHeader.Text = UiText.Section("section_display");
         DangerHeader.Text = UiText.Section("section_recovery");
 
@@ -100,6 +74,8 @@ public sealed partial class HomePage : Page
         ResetCard.Description = Strings.S("reset_sub");
 
         foreach (var b in _rerunButtons) b.Content = Strings.S("rerun_checks");
+        HeroTroubleshoot.Content = Strings.S("nav_troubleshoot");
+        HeroTroubleshootN.Content = Strings.S("nav_troubleshoot");
         foreach (var b in _switchButtons) b.Content = Strings.S("btn_switch");
         ResetBtn.Content = Strings.S("btn_reset");
 
@@ -181,14 +157,6 @@ public sealed partial class HomePage : Page
     void Reprobe()
     {
         var probes = Health.RunAll(Persist.LoadLocaleTag()).ToList();
-        StatusRows.ItemsSource = probes
-            .Select(p => new StatusRow(
-                p.Kind.ToString(),
-                p.Status,
-                p.Title,
-                p.Detail,
-                ActionLabelFor(p)))
-            .ToList();
         UpdateHealthHero(probes);
         UpdateScrollAffordance();
     }
@@ -197,12 +165,15 @@ public sealed partial class HomePage : Page
     {
         int fails = probes.Count(p => p.Status == Health.Status.Fail);
         int unknowns = probes.Count(p => p.Status == Health.Status.Unknown);
-        var roundel = new SolidColorBrush(fails > 0
-            ? Color.FromArgb(0xFF, 0xC4, 0x2B, 0x1C)
+        // One visual source for every status surface (Services/StatusVisual):
+        // the hero used to hardcode the same ARGBs a second time.
+        var summary = fails > 0
+            ? Health.Status.Fail
             : unknowns > 0
-                ? Color.FromArgb(0xFF, 0x8A, 0x8A, 0x8A)
-                : Color.FromArgb(0xFF, 0x0F, 0x7B, 0x0F));
-        string glyph = fails > 0 ? "\uE711" : unknowns > 0 ? "\uE7BA" : "\uE73E";
+                ? Health.Status.Unknown
+                : Health.Status.Ok;
+        var roundel = StatusVisual.BrushFor(summary);
+        string glyph = StatusVisual.GlyphFor(summary);
         string title = fails > 0
             ? string.Format(
                 Strings.S(fails == 1 ? "health_fail_one_fmt" : "health_fail_many_fmt"),
@@ -234,46 +205,7 @@ public sealed partial class HomePage : Page
         }
     }
 
-    static string? ActionLabelFor(Health.Probe probe) => probe.Kind switch
-    {
-        Health.Kind.Registration when probe.Status == Health.Status.Fail => Strings.S("btn_copy_fix"),
-        Health.Kind.InputList when probe.Status == Health.Status.Fail => Strings.S("btn_repair"),
-        Health.Kind.Dictionary when probe.Status == Health.Status.Ok => Strings.S("btn_open"),
-        _ => null,
-    };
-
-    void StatusAction_Click(object sender, RoutedEventArgs e)
-    {
-        if ((sender as Button)?.Tag is not string key) return;
-        var probe = Health.RunAll(Persist.LoadLocaleTag()).First(p => p.Kind.ToString() == key);
-        switch (probe.Kind)
-        {
-            case Health.Kind.Registration when probe.Status == Health.Status.Fail:
-                // The repair target is the DLL beside this app, not the
-                // (possibly missing) registered path — and a valid HKCU
-                // registration reads Ok, so no repair is offered for it.
-                var package = new DataPackage();
-                package.SetText(Health.RepairCommand());
-                Clipboard.SetContent(package);
-                App.Main?.Toast.ShowOk(Strings.S("msg_repair_copied"));
-                break;
-            case Health.Kind.InputList when probe.Status == Health.Status.Fail:
-                if (TipInterop.EnsureTipEnabled(Persist.LoadLocaleTag()))
-                {
-                    App.Main?.Toast.ShowOk(Strings.S("repair_added"));
-                    Reprobe();
-                }
-                else
-                {
-                    App.Main?.Toast.ShowError(Strings.S("msg_repair_failed"));
-                }
-                break;
-            case Health.Kind.Dictionary when probe.Status == Health.Status.Ok:
-                if (File.Exists(probe.Detail))
-                    System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{probe.Detail}\"");
-                break;
-        }
-    }
+    void Troubleshoot_Click(object sender, RoutedEventArgs e) => App.Main?.Navigate("troubleshoot");
 
     // ---- theme picker -------------------------------------------------------
 

@@ -112,11 +112,10 @@
                                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                 TextWrapping="Wrap" />
                         </StackPanel>
-                        <Button
-                            Grid.Column="2"
-                            x:Name="HeroReRun"
-                            Click="RerunChecks_Click"
-                            VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="2" Spacing="8" VerticalAlignment="Center">
+                            <Button x:Name="HeroTroubleshoot" Click="Troubleshoot_Click" />
+                            <Button x:Name="HeroReRun" Click="RerunChecks_Click" />
+                        </StackPanel>
                     </Grid>
                 </Border>
             </Grid>
@@ -174,11 +173,10 @@
                                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                 TextWrapping="Wrap" />
                         </StackPanel>
-                        <Button
-                            Grid.Column="2"
-                            x:Name="HeroReRunN"
-                            Click="RerunChecks_Click"
-                            VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="2" Spacing="8" VerticalAlignment="Center">
+                            <Button x:Name="HeroTroubleshootN" Click="Troubleshoot_Click" />
+                            <Button x:Name="HeroReRunN" Click="RerunChecks_Click" />
+                        </StackPanel>
                     </Grid>
                 </Border>
             </StackPanel>
@@ -199,28 +197,6 @@
                     <SymbolIcon Symbol="Play" />
                 </settings:SettingsCard.HeaderIcon>
             </settings:SettingsCard>
-
-            <TextBlock x:Name="StatusHeader" Style="{StaticResource SectionHeader}" />
-            <ItemsControl x:Name="StatusRows">
-                <ItemsControl.ItemTemplate>
-                    <DataTemplate x:DataType="local:StatusRow">
-                        <settings:SettingsCard Margin="0,0,0,8" Header="{x:Bind Title}" Description="{x:Bind Detail}">
-                            <settings:SettingsCard.HeaderIcon>
-                                <FontIcon
-                                    Glyph="{x:Bind local:HomePage.GlyphFor(State)}"
-                                    Foreground="{x:Bind local:HomePage.BrushFor(State)}" />
-                            </settings:SettingsCard.HeaderIcon>
-                            <Button
-                                Content="{x:Bind ActionLabel}"
-                                Visibility="{x:Bind local:HomePage.HasAction(ActionLabel)}"
-                                Click="StatusAction_Click"
-                                Tag="{x:Bind Key}"
-                                AutomationProperties.Name="{x:Bind ActionLabel}"
-                                VerticalAlignment="Center" />
-                        </settings:SettingsCard>
-                    </DataTemplate>
-                </ItemsControl.ItemTemplate>
-            </ItemsControl>
 
             <TextBlock x:Name="DisplayHeader" Style="{StaticResource SectionHeader}" />
             <settings:SettingsCard x:Name="ThemeCard">
