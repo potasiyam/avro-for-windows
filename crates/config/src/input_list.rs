@@ -122,15 +122,37 @@ fn other_tag(tag: &str) -> &'static str {
     }
 }
 
-/// Idempotent locale reconcile: disable + registry-prune the non-selected
-/// tag, then re-assert the selected tag in the live session. Runs on every
-/// save and launch so a stale entry for the other locale cannot survive;
-/// every step is a harmless no-op when already reconciled.
+/// Idempotent locale reconcile: re-assert the selected tag in the live
+/// session, and disable + registry-prune the non-selected tag only once the
+/// selected one is really in place. The order matters: the old code
+/// disabled first, so an ILOT failure on the re-add left the user with NO
+/// Avro entry at all (one silent loss then looked like "Avro vanished").
+/// Every step is a harmless no-op when already reconciled.
 pub fn reconcile_locale_selection(selected: &str) -> Option<bool> {
     let other = other_tag(selected);
-    let disabled = disable_tip_for_tag(other);
-    apply_tip_to_session(selected);
-    disabled
+    let applied = apply_tip_to_session(selected);
+    let disabling = plan_disable_other(applied, tip_enabled_for_user());
+    match disabling {
+        DisableOther::No => Some(false),
+        DisableOther::Yes => disable_tip_for_tag(other),
+    }
+}
+
+/// Reconcile decision (pure, pinned by tests): may the non-selected locale be
+/// removed? Only when the selected tag is present for this user - either ILOT
+/// re-asserted it just now (Some(true)) or it was already in the list.
+#[derive(Debug, PartialEq, Eq)]
+enum DisableOther {
+    Yes,
+    No,
+}
+
+fn plan_disable_other(applied: Option<bool>, selected_present: bool) -> DisableOther {
+    if selected_present || applied == Some(true) {
+        DisableOther::Yes
+    } else {
+        DisableOther::No
+    }
 }
 
 /// Outcome of [`ensure_tip_enabled`].
@@ -155,8 +177,17 @@ pub fn ensure_tip_enabled() -> EnsureResult {
         return EnsureResult::AlreadyEnabled;
     }
     let tag = crate::persist::load_locale_tag();
-    match install_layout_or_tip(&bangla_tip_string(&tag)) {
-        Some(true) if tip_enabled_for_user() => EnsureResult::Added,
+    // Two attempts: ILOT can race ctfmon's cache right after a fresh logon
+    // or an uninstall/reinstall - one silent miss must not leave the user
+    // without a keyboard until the next manual visit to Settings.
+    let mut last = None;
+    for _ in 0..2 {
+        last = install_layout_or_tip(&bangla_tip_string(&tag));
+        if last == Some(true) && tip_enabled_for_user() {
+            return EnsureResult::Added;
+        }
+    }
+    match last {
         Some(true) => EnsureResult::Failed(
             "Added, but the keyboard is not in the input list yet. Add Avro in Settings > Time & language > Language."
                 .into(),
@@ -284,7 +315,11 @@ const AVRO_CLSID_STR: &str = "{48E0917F-240B-4786-B6DF-9C20736E73E8}";
 const AVRO_PROFILE_STR: &str = "{9A808248-44DC-43D6-B384-0005C5626714}";
 /// The latin-mode profile, `crates/tsf/src/lib.rs::PROFILE_AVROKEYBOARD_EN`
 /// (cannot be shared across crates without a dependency cycle; the TSF side
-/// is the source of truth).
+/// is the source of truth). Registered machine-wide by the MSI and swept by
+/// the uninstall cleanup like the Bangla profile, but deliberately NEVER
+/// auto-enabled per-user by [`ensure_tip_enabled`]: Bangla is the product's
+/// input method, and a latin row under en-US only confused the Win+Space
+/// picker on real machines.
 const AVRO_PROFILE_EN_STR: &str = "{5F7B3C1D-9E42-4A81-8C0D-6A2B4E5F7C90}";
 const NULL_GUID: &str = "{00000000-0000-0000-0000-000000000000}";
 
@@ -587,6 +622,19 @@ mod tests {
                 .set_multi_string("Languages", &refs)
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn reconcile_never_disables_the_other_locale_before_the_selected_one_is_in() {
+        // Selected tag already in the list: pruning the other is safe.
+        assert_eq!(plan_disable_other(Some(false), true), DisableOther::Yes);
+        // ILOT just re-asserted it: safe.
+        assert_eq!(plan_disable_other(Some(true), false), DisableOther::Yes);
+        // ILOT failed or is unavailable AND the entry is missing: keep the
+        // other locale - one silent loss must never leave the user with no
+        // Avro entry at all.
+        assert_eq!(plan_disable_other(Some(false), false), DisableOther::No);
+        assert_eq!(plan_disable_other(None, false), DisableOther::No);
     }
 
     #[test]
