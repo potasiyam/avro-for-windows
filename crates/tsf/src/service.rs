@@ -280,6 +280,24 @@ impl ITfFunction_Impl for TextService_Impl {
     }
 }
 
+/// Advise the openclose sink, THEN force the compartment open, and decide the
+/// mirror state to adopt: the forced `open` counts only when the write
+/// succeeded. After a FAILED write the initial state is kept, so `eat_key`
+/// keeps failing OPEN (plain Latin passthrough) instead of eating keys while
+/// the host still reports the compartment closed.
+fn advise_then_force_open(
+    advise: impl FnOnce(),
+    force: impl FnOnce() -> bool,
+    initial_open: bool,
+) -> bool {
+    advise();
+    if force() {
+        true
+    } else {
+        initial_open
+    }
+}
+
 /// VT_I4 extraction for compartment values (VT_EMPTY = unset -> None).
 fn variant_i32(v: &windows::Win32::System::Variant::VARIANT) -> Option<i32> {
     use windows::Win32::System::Variant::{VARENUM, VT_I4};
@@ -794,25 +812,46 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                             .map(|v| variant_i32(&v) != Some(0))
                             .unwrap_or(true),
                     );
-                    // Tray-mode mirror: publish the initial state so the
-                    // tray badge is correct from the first activation.
-                    crate::settings::publish_mode_open(self.compartment_open.get());
-                    let _ = comp.SetValue(0, &windows::Win32::System::Variant::VARIANT::from(1i32));
-                    if let Ok(source) = comp.cast::<ITfSource>() {
-                        if let Ok(cookie) = source
-                            .AdviseSink(&ITfCompartmentEventSink::IID, self.as_interface_ref())
-                        {
-                            *self.openclose.borrow_mut() = Some(comp);
-                            self.openclose_cookie.set(cookie);
-                        }
+                    let initial_open = self.compartment_open.get();
+                    // Advise BEFORE forcing the compartment open: the sink
+                    // must see the very change we make next. A sink advised
+                    // after SetValue misses that event, the in-memory mirror
+                    // keeps the initial `closed`, and eat_key then fails
+                    // OPEN for the whole life of the process (no key is
+                    // ever eaten, the IME silently types Latin).
+                    //
+                    // The force result decides the mirror: adopting `open`
+                    // after a FAILED write would eat keys while the host
+                    // still reports the compartment closed (worse than the
+                    // Latin passthrough a kept `closed` mirror gives).
+                    let forced_open = advise_then_force_open(
+                        || {
+                            if let Ok(source) = comp.cast::<ITfSource>() {
+                                if let Ok(cookie) = source.AdviseSink(
+                                    &ITfCompartmentEventSink::IID,
+                                    self.as_interface_ref(),
+                                ) {
+                                    *self.openclose.borrow_mut() = Some(comp.clone());
+                                    self.openclose_cookie.set(cookie);
+                                }
+                            }
+                        },
+                        || {
+                            comp.SetValue(0, &windows::Win32::System::Variant::VARIANT::from(1i32))
+                                .is_ok()
+                        },
+                        initial_open,
+                    );
+                    self.compartment_open.set(forced_open);
+                    // Tray-mode mirror: publish ONCE, after the force, so the
+                    // badge cannot flicker closed->open on every activation.
+                    crate::settings::publish_mode_open(forced_open);
+                    if !forced_open {
+                        crate::alog!("openclose: force-open failed, mirror stays closed");
                     }
                     crate::alog!(
                         "openclose: advised (initial {})",
-                        if self.compartment_open.get() {
-                            "open"
-                        } else {
-                            "closed"
-                        }
+                        if initial_open { "open" } else { "closed" }
                     );
                 }
             }
@@ -2970,6 +3009,32 @@ mod tests {
         LOGICAL_SHIFT_OVERRIDE.with(|c| c.set(Some(false)));
         assert_eq!(vk_to_char(0x41), 'a');
         LOGICAL_SHIFT_OVERRIDE.with(|c| c.set(None));
+    }
+
+    // #140 review SHOULD: the openclose sink is advised BEFORE the forced
+    // SetValue (a sink advised after it misses the 0 -> 1 change and the
+    // mirror stays `closed` forever), and a FAILED write must not adopt
+    // `open` in the mirror (that would eat keys while the host reports the
+    // compartment closed). Mutating the helper to force-first, or to return
+    // `true` unconditionally, turns this red.
+    #[test]
+    fn openclose_advises_before_forcing_and_keeps_initial_on_write_failure() {
+        let order = std::cell::RefCell::new(Vec::new());
+        let adopted = advise_then_force_open(
+            || order.borrow_mut().push("advise"),
+            || {
+                order.borrow_mut().push("force");
+                true
+            },
+            false,
+        );
+        assert_eq!(*order.borrow(), vec!["advise", "force"]);
+        assert!(adopted);
+        // Failed write: keep what the compartment reported initially.
+        assert!(!advise_then_force_open(|| {}, || false, false));
+        assert!(advise_then_force_open(|| {}, || false, true));
+        // Successful write: the forced value wins even from closed.
+        assert!(advise_then_force_open(|| {}, || true, false));
     }
 
     #[test]

@@ -170,6 +170,7 @@ no text input — keep achieved
 open
 openclose compartment: {}
 openclose: advised (initial {})
+openclose: force-open failed, mirror stays closed
 Opened
 pill gate: edit session not granted hr=0x{:08X} editable={:?} - hidden
 pill gate: edit session refused hr={:?} - hidden
