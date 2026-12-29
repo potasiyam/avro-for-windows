@@ -167,6 +167,21 @@ public sealed partial class DoctorPage : Page
             case "legacy" when row.Status == Health.Status.Warn:
                 CloseLegacy();
                 break;
+            case "other_locale" when row.Status == Health.Status.Warn:
+                // TSF enable/disable for ONE profile - the Settings-app API
+                // (the Rust self-heal uses the same call on uninstall).
+                var other = DoctorChecks.OtherTag(Persist.LoadLocaleTag());
+                var langid = other == "bn-IN" ? (ushort)0x0445 : (ushort)0x0845;
+                if (SwitchInterop.SetProfileEnabled(langid, false))
+                {
+                    App.Main?.Toast.ShowOk(Strings.S("repair_added"));
+                    Reprobe();
+                }
+                else
+                {
+                    App.Main?.Toast.ShowError(Strings.S("msg_repair_failed"));
+                }
+                break;
             case "active" when row.ActionLabel is not null:
                 if (SwitchInterop.SwitchToBangla())
                     App.Main?.Toast.ShowOk(Strings.S("msg_bangla_active"));

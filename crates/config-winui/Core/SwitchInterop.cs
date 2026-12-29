@@ -21,6 +21,9 @@ public static class SwitchInterop
     static readonly Guid ClsidTfInputProcessorProfiles = new("33C53A50-F456-4884-B049-85FD643ECFED");
     /// ITfInputProcessorProfileMgr IID {71C6E74C-0F28-11D8-A82A-00065B84435C}.
     static readonly Guid IidTfInputProcessorProfileMgr = new("71C6E74C-0F28-11D8-A82A-00065B84435C");
+    /// ITfInputProcessorProfiles IID {1F02B6C5-7842-4EE6-8A0B-9A24183A95CA} -
+    /// same object, the OLDER interface that owns EnableLanguageProfile.
+    static readonly Guid IidTfInputProcessorProfiles = new("1F02B6C5-7842-4EE6-8A0B-9A24183A95CA");
 
     const uint TfProfileTypeInputProcessor = 1;
     const uint TfProfileTypeKeyboardLayout = 2;
@@ -41,6 +44,14 @@ public static class SwitchInterop
     /// renumber: a reordered draft segfaulted the host.
     const int SlotActivateProfile = 3;
     const int SlotGetActiveProfile = 10;
+    /// ITfInputProcessorProfiles slot (metadata-verified order: Register,
+    /// Unregister, AddLanguageProfile, RemoveLanguageProfile,
+    /// EnumInputProcessorInfo, GetDefaultLanguageProfile,
+    /// SetDefaultLanguageProfile, ActivateLanguageProfile,
+    /// GetActiveLanguageProfile, GetLanguageProfileDescription,
+    /// GetCurrentLanguage, ChangeCurrentLanguage, GetLanguageList,
+    /// EnumLanguageProfiles, EnableLanguageProfile).
+    const int SlotEnableLanguageProfile = 17;
 
     /// GUID_TFCAT_TIP_KEYBOARD (msctf.h) - the category GetActiveProfile
     /// reports: the active keyboard input, not a mouse/other TIP category.
@@ -67,6 +78,10 @@ public static class SwitchInterop
 
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     delegate int GetActiveProfileFn(IntPtr self, IntPtr pCatid, out InputProfile profile);
+
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    delegate int EnableLanguageProfileFn(IntPtr self, IntPtr pclsid, ushort langid,
+        IntPtr pguidProfile, int fEnable);
 
     public static ushort BanglaLangid() => BanglaLangidFor(Persist.LoadLocaleTag());
 
@@ -166,11 +181,15 @@ public static class SwitchInterop
     /// Raw in-proc creation of the TSF profile manager. Returns the interface
     /// pointer; the CALLER releases it (try/finally) — mirrors the Rust
     /// twin's drop semantics where the old RCW relied on finalizers.
-    static IntPtr CreateMgr()
+    static IntPtr CreateMgr() => CreateCom(IidTfInputProcessorProfileMgr);
+
+    /// Raw in-proc creation of the TSF object for ONE interface id; the
+    /// CALLER releases it (try/finally).
+    static IntPtr CreateCom(Guid iid)
     {
         InitCom();
         int hr = CoCreateInstance(ClsidTfInputProcessorProfiles, IntPtr.Zero,
-            ClsctxInprocServer, IidTfInputProcessorProfileMgr, out IntPtr obj);
+            ClsctxInprocServer, iid, out IntPtr obj);
         if (hr != 0)
             Marshal.ThrowExceptionForHR(hr);
         return obj;
@@ -218,6 +237,31 @@ public static class SwitchInterop
         finally
         {
             Marshal.Release(mgr);
+        }
+    }
+
+    /// Enable or disable ONE language profile for this user. This is the
+    /// Settings-app API: it updates the persisted list AND the live switcher
+    /// (ILOT_UNINSTALL is a silent no-op for input processors; raw registry
+    /// edits are ignored by ctfmon's cache). Rust twin:
+    /// input_list.rs::tsf_enable_profile, used by disable_tip_for_tag.
+    public static unsafe bool SetProfileEnabled(ushort langid, bool enable)
+    {
+        IntPtr obj = CreateCom(IidTfInputProcessorProfiles);
+        try
+        {
+            IntPtr vtbl = Marshal.ReadIntPtr(obj);
+            IntPtr slot = Marshal.ReadIntPtr(vtbl, SlotEnableLanguageProfile * IntPtr.Size);
+            var fn = (EnableLanguageProfileFn)Marshal.GetDelegateForFunctionPointer(
+                slot, typeof(EnableLanguageProfileFn));
+            Guid clsid = ClsidAvro, profile = ProfileAvro;
+            int hr = fn(obj, (IntPtr)(&clsid), langid, (IntPtr)(&profile), enable ? 1 : 0);
+            Log($"SetProfileEnabled: langid=0x{langid:X} enable={enable} hr=0x{hr:X8}");
+            return hr == 0;
+        }
+        finally
+        {
+            Marshal.Release(obj);
         }
     }
 

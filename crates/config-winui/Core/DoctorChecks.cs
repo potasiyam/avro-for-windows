@@ -73,6 +73,7 @@ public static class DoctorChecks
         ("user_dict", Health.Status.Fail) => Strings.S("btn_open_folder"),
         ("host", Health.Status.Fail) => Strings.S("btn_start_host"),
         ("legacy", Health.Status.Warn) => Strings.S("btn_close_legacy"),
+        ("other_locale", Health.Status.Warn) => Strings.S("btn_repair"),
         _ => null,
     };
 
