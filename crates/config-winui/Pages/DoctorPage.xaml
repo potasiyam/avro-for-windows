@@ -24,11 +24,6 @@
 
                 <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,12,0,4">
                     <Button
-                        x:Name="TestTypingBtn"
-                        AutomationProperties.AutomationId="DoctorTestTyping"
-                        Style="{StaticResource AccentButtonStyle}"
-                        Click="TestTyping_Click" />
-                    <Button
                         x:Name="CopyReportBtn"
                         AutomationProperties.AutomationId="DoctorCopyReport"
                         Click="CopyReport_Click" />

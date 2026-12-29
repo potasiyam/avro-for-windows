@@ -17,19 +17,27 @@ public sealed partial class DoctorPage : Page
     /// language change - its text was resolved in the old language.
     DoctorRow? _typingRow;
 
+    /// The probe sleeps seconds by design; a second click while it runs
+    /// would launch a second scratch Notepad.
+    bool _typingBusy;
+
     public DoctorPage()
     {
         InitializeComponent();
-        _typingRow = new DoctorRow("typing", Strings.S("doctor_row_typing"),
-            Health.Status.Unknown, Strings.S("doctor_typing_not_run"));
+        _typingRow = TypingRow(Health.Status.Unknown, Strings.S("doctor_typing_not_run"));
         ApplyStrings();
         Strings.LangChanged += () => DispatcherQueue.TryEnqueue(() =>
         {
-            _typingRow = new DoctorRow("typing", Strings.S("doctor_row_typing"),
-                Health.Status.Unknown, Strings.S("doctor_typing_not_run"));
+            _typingRow = TypingRow(Health.Status.Unknown, Strings.S("doctor_typing_not_run"));
             ApplyStrings();
         });
     }
+
+    /// The typing row always carries its own verb - the same "Test typing"
+    /// action, in the row it belongs to.
+    static DoctorRow TypingRow(Health.Status status, string detail) =>
+        new("typing", Strings.S("doctor_row_typing"), status, detail,
+            Strings.S("doctor_test_typing"));
 
     /// Static visibility helper for x:Bind (skill: prefer these over
     /// converters).
@@ -40,10 +48,8 @@ public sealed partial class DoctorPage : Page
     {
         PageTitle.Text = Strings.S("nav_doctor");
         PageSub.Text = Strings.S("doctor_subtitle");
-        TestTypingBtn.Content = Strings.S("doctor_test_typing");
         CopyReportBtn.Content = Strings.S("doctor_copy_report");
         FooterText.Text = Strings.S("doctor_footer");
-        AutomationProperties.SetName(TestTypingBtn, Strings.S("doctor_test_typing"));
         AutomationProperties.SetName(CopyReportBtn, Strings.S("doctor_copy_report"));
         Reprobe();
     }
@@ -88,39 +94,36 @@ public sealed partial class DoctorPage : Page
     });
 
     /// Async on purpose: the probe sleeps seconds by design; blocking the UI
-    /// thread would freeze the page and the disabled button would never paint.
-    async void TestTyping_Click(object sender, RoutedEventArgs e)
+    /// thread would freeze the page. Guarded against a second click while it
+    /// runs (that would launch a second scratch Notepad).
+    async void RunTypingTest()
     {
-        TestTypingBtn.IsEnabled = false;
-        await Task.Yield();
+        if (_typingBusy) return;
+        _typingBusy = true;
         try
         {
             var outcome = await Task.Run(TypingSelfTest.Run);
             _typingRow = outcome.Result switch
             {
-                TypingSelfTest.Result.Pass => new DoctorRow(
-                    "typing", Strings.S("doctor_row_typing"), Health.Status.Ok,
+                TypingSelfTest.Result.Pass => TypingRow(Health.Status.Ok,
                     string.Format(Strings.S("doctor_typing_pass_fmt"), TypingSelfTest.Expected)),
-                TypingSelfTest.Result.Fail => new DoctorRow(
-                    "typing", Strings.S("doctor_row_typing"), Health.Status.Fail,
+                TypingSelfTest.Result.Fail => TypingRow(Health.Status.Fail,
                     string.Format(Strings.S("doctor_typing_fail_fmt"),
                         string.IsNullOrEmpty(outcome.ReadBack) ? "-" : outcome.ReadBack)),
-                _ => new DoctorRow(
-                    "typing", Strings.S("doctor_row_typing"), Health.Status.Unknown,
-                    ReasonText(outcome.Reason)),
+                _ => TypingRow(Health.Status.Unknown, ReasonText(outcome.Reason)),
             };
             Reprobe();
         }
         catch (Exception ex)
         {
             // async void: an escaping exception would take the whole app down.
-            _typingRow = new DoctorRow("typing", Strings.S("doctor_row_typing"),
-                Health.Status.Fail, string.Format(Strings.S("doctor_typing_error_fmt"), ex.Message));
+            _typingRow = TypingRow(Health.Status.Fail,
+                string.Format(Strings.S("doctor_typing_error_fmt"), ex.Message));
             Reprobe();
         }
         finally
         {
-            TestTypingBtn.IsEnabled = true;
+            _typingBusy = false;
         }
     }
 
@@ -133,6 +136,9 @@ public sealed partial class DoctorPage : Page
         if (row is null) return;
         switch (key)
         {
+            case "typing":
+                RunTypingTest();
+                break;
             case "registration" when row.Status == Health.Status.Fail:
                 // The repair target is the DLL beside this app, not the
                 // (possibly missing) registered path - and a valid HKCU
