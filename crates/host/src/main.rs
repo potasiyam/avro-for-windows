@@ -1022,8 +1022,17 @@ fn badge_truth(
     active_tids: &std::collections::HashMap<u32, u32>,
     fg_tid: u32,
     langid: u16,
+    session_ours: Option<bool>,
 ) -> bool {
-    (langid & 0xFF) == 0x45 || active_tids.contains_key(&fg_tid)
+    // The announce leg is a LIVENESS hint, not Bangla truth: a per-thread TSF
+    // activation outlives a session-default move (Win+Space away), and the
+    // Deactivate announce can never arrive (host restarted, no replay), so a
+    // stale entry once made the badge claim Bangla over a live en-US HKL -
+    // and the toggle, reading the same lie, could only ever "switch to
+    // English". The announce counts only while the session default is still
+    // our TIP (or when that query is unavailable - packaged apps legitimately
+    // need the leg because their HKL never moves).
+    (langid & 0xFF) == 0x45 || (active_tids.contains_key(&fg_tid) && session_ours.unwrap_or(true))
 }
 
 /// #114: a switch leaving the Avro TIP invalidates announce truth for the
@@ -1314,7 +1323,12 @@ impl Host {
     /// HKL leg + TIP announce are combined by `badge_truth`.
     fn observed_bangla(&self) -> Option<bool> {
         let state = switch::input_state(self.last_text_target.as_ref())?;
-        Some(badge_truth(&self.active_tids, state.tid, state.langid))
+        Some(badge_truth(
+            &self.active_tids,
+            state.tid,
+            state.langid,
+            avro_keyboard_config::input_list::active_tip_is_avro(),
+        ))
     }
 
     /// The ONE reconciliation shared by the badge and the toggle
@@ -1443,13 +1457,17 @@ impl Host {
             probe("host toggle: pruned active_tids for the thread the switch leaves");
         }
         let tids = self.active_tids.clone();
+        // Session truth, read once on this thread before the worker starts:
+        // it keeps the announce leg from resurrecting a moved-away thread
+        // during the retries (the retry window is a few hundred ms).
+        let session_ours = avro_keyboard_config::input_list::active_tip_is_avro();
         let hwnd = self.hwnd.0 as usize;
         self.switching += 1;
         spawn_off_thread(
             move || {
                 let observe = || {
                     let st = switch::input_state(target.as_ref())?;
-                    Some(badge_truth(&tids, st.tid, st.langid))
+                    Some(badge_truth(&tids, st.tid, st.langid, session_ours))
                 };
                 switch::toggle(target.as_ref(), current, observe)
             },
@@ -2727,19 +2745,29 @@ mod wait_branch_tests {
     /// §badge-announce: every badge-flipping path must use the SAME truth —
     /// the HKL leg alone misreads packaged apps (TIP on a TSF worker thread,
     /// HKL never moves) as EN; #114 drops the pid leg (sibling-thread truth).
+    /// The announce leg is a liveness hint: it counts only while the session
+    /// default is still our TIP (or when that query is unavailable).
     #[test]
     fn badge_truth_covers_hkl_and_window_tid_legs() {
         let mut tids = std::collections::HashMap::new();
-        // HKL leg: a Bengali langid (…45 — 0x0445 bn-IN, 0x0845 bn-BD) alone.
-        assert!(badge_truth(&tids, 999, 0x0445));
-        assert!(badge_truth(&tids, 999, 0x0845));
-        assert!(!badge_truth(&tids, 999, 0x0409));
+        // HKL leg: a Bengali langid (…45 — 0x0445 bn-IN, 0x0845 bn-BD) alone,
+        // whatever the session says.
+        assert!(badge_truth(&tids, 999, 0x0445, None));
+        assert!(badge_truth(&tids, 999, 0x0845, Some(false)));
+        assert!(!badge_truth(&tids, 999, 0x0409, None));
         // tid leg: classic thread-per-window app announcing activation.
         tids.insert(7, 42);
-        assert!(badge_truth(&tids, 7, 0x0409));
+        assert!(badge_truth(&tids, 7, 0x0409, Some(true)));
+        // Unknown session (query failed): keep the packaged-app behaviour.
+        assert!(badge_truth(&tids, 7, 0x0409, None));
+        // The stale-announce lie the owner hit: TIP announced on the thread
+        // but the SESSION default moved away (Win+Space) - a live en-US HKL
+        // must win over the announce, or the badge says BN while typing is
+        // Latin and the toggle can only ever 'switch to English'.
+        assert!(!badge_truth(&tids, 7, 0x0409, Some(false)));
         // #114 FLIP: the old pid leg made a sibling thread (999 ≠ 7) of the
         // same process read Bangla; per-THREAD truth says that is false.
-        assert!(!badge_truth(&tids, 999, 0x0409));
+        assert!(!badge_truth(&tids, 999, 0x0409, Some(true)));
     }
 
     /// #114: a switch away from Bangla prunes announce truth for the targeted
