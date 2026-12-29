@@ -93,6 +93,18 @@ public class DoctorChecksTests
     }
 
     [Fact]
+    public void NextStep_only_for_rows_that_need_attention()
+    {
+        // Ok and Unknown stay silent; Fail/Warn on a known row names the step.
+        Assert.Null(DoctorChecks.NextStep("input_list", Health.Status.Ok));
+        Assert.Null(DoctorChecks.NextStep("input_list", Health.Status.Unknown));
+        Assert.NotNull(DoctorChecks.NextStep("input_list", Health.Status.Fail));
+        Assert.NotNull(DoctorChecks.NextStep("host", Health.Status.Fail));
+        // Rows without a repair guidance stay silent even when they fail.
+        Assert.Null(DoctorChecks.NextStep("legacy", Health.Status.Warn));
+    }
+
+    [Fact]
     public void Report_is_one_line_per_row()
     {
         var rows = new[]

@@ -27,8 +27,31 @@ public static class DoctorChecks
         foreach (var optional in new[] { OtherLocale(localeTag), LegacyEngine() })
             if (optional is not null)
                 rows.Add(optional);
-        return rows.Select(r => r with { ActionLabel = ActionFor(r.Key, r.Status) }).ToList();
+        // Clear communication: a row that is not Ok carries what to do next,
+        // not only what is wrong.
+        return rows
+            .Select(r => r with
+            {
+                Detail = NextStep(r.Key, r.Status) is { } next ? $"{r.Detail} {next}" : r.Detail,
+                ActionLabel = ActionFor(r.Key, r.Status),
+            })
+            .ToList();
     }
+
+    /// The next step for a failing/warning row - empty for Ok/Unknown (an
+    /// Unknown already explains why it could not determine the state).
+    public static string? NextStep(string key, Health.Status status) =>
+        status is Health.Status.Fail or Health.Status.Warn
+            ? key switch
+            {
+                "registration" => Strings.S("doctor_next_registration"),
+                "input_list" => Strings.S("doctor_next_input_list"),
+                "dictionary" => Strings.S("doctor_next_dictionary"),
+                "user_dict" => Strings.S("doctor_next_user_dict"),
+                "host" => Strings.S("doctor_next_host"),
+                _ => null,
+            }
+            : null;
 
     /// Selected by Kind, never by position - reordering Health.RunAll must not
     /// silently relabel the rows.

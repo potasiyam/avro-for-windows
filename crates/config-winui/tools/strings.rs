@@ -65,6 +65,11 @@ pub struct Strs {
     pub doctor_na_hkl_not_taken: &'static str,
     pub doctor_na_post_refused: &'static str,
     pub doctor_na_english_mode: &'static str,
+    pub doctor_next_registration: &'static str,
+    pub doctor_next_input_list: &'static str,
+    pub doctor_next_dictionary: &'static str,
+    pub doctor_next_user_dict: &'static str,
+    pub doctor_next_host: &'static str,
 
     // Header actions.
     pub rerun_checks: &'static str,
@@ -355,6 +360,11 @@ pub static EN: Strs = Strs {
     doctor_na_hkl_not_taken: "The Bangla input method did not activate.",
     doctor_na_post_refused: "The language switch was refused.",
     doctor_na_english_mode: "Avro is in English mode. Press Ctrl+F12 first.",
+    doctor_next_registration: "Reinstall Avro Keyboard as administrator.",
+    doctor_next_input_list: "Press Repair to add it.",
+    doctor_next_dictionary: "Reinstall Avro Keyboard.",
+    doctor_next_user_dict: "Open the folder and check the file.",
+    doctor_next_host: "Start Avro Keyboard from the Start menu.",
 
     rerun_checks: "Re-run checks",
     checks_rerun: "Checks done.",
@@ -629,6 +639,11 @@ pub static BN: Strs = Strs {
     doctor_na_hkl_not_taken: "বাংলা ইনপুট মেথড সক্রিয় হয়নি।",
     doctor_na_post_refused: "ভাষা পরিবর্তনের অনুরোধ গ্রহণ হয়নি।",
     doctor_na_english_mode: "অভ্র ইংরেজি মোডে আছে। আগে Ctrl+F12 চাপুন।",
+    doctor_next_registration: "অ্যাডমিনিস্ট্রেটর হিসেবে অভ্র পুনরায় ইনস্টল করুন।",
+    doctor_next_input_list: "যোগ করতে Repair চাপুন।",
+    doctor_next_dictionary: "অভ্র পুনরায় ইনস্টল করুন।",
+    doctor_next_user_dict: "ফোল্ডার খুলে ফাইলটি দেখুন।",
+    doctor_next_host: "স্টার্ট মেনু থেকে Avro Keyboard চালু করুন।",
 
     rerun_checks: "আবার চেক করুন",
     checks_rerun: "চেক আবার চালানো হয়েছে।",
