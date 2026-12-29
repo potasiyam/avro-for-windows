@@ -33,7 +33,8 @@ public static class DoctorChecks
             .Select(r => r with
             {
                 Detail = NextStep(r.Key, r.Status) is { } next ? $"{r.Detail} {next}" : r.Detail,
-                ActionLabel = ActionFor(r.Key, r.Status),
+                // A row can carry its own verb (the active row knows the mode).
+                ActionLabel = r.ActionLabel ?? ActionFor(r.Key, r.Status),
             })
             .ToList();
     }
@@ -69,6 +70,9 @@ public static class DoctorChecks
         ("registration", Health.Status.Fail) => Strings.S("btn_copy_fix"),
         ("input_list", Health.Status.Fail) => Strings.S("btn_repair"),
         ("dictionary", Health.Status.Ok) => Strings.S("btn_open"),
+        ("user_dict", Health.Status.Fail) => Strings.S("btn_open_folder"),
+        ("host", Health.Status.Fail) => Strings.S("btn_start_host"),
+        ("legacy", Health.Status.Warn) => Strings.S("btn_close_legacy"),
         _ => null,
     };
 
@@ -141,10 +145,13 @@ public static class DoctorChecks
             return new DoctorRow("active", title, Health.Status.Unknown,
                 Strings.S("doctor_active_query_failed"));
         if (r.P.Clsid == SwitchInterop.ClsidAvro)
+        {
+            var bangla = IsBanglaLangid(r.P.Langid);
             return new DoctorRow("active", title, Health.Status.Ok,
-                IsBanglaLangid(r.P.Langid)
-                    ? Strings.S("doctor_active_bangla")
-                    : Strings.S("doctor_active_english"));
+                bangla ? Strings.S("doctor_active_bangla") : Strings.S("doctor_active_english"),
+                // The one useful verb: Avro is selected in English mode.
+                bangla ? null : Strings.S("btn_switch_bangla"));
+        }
         if (IsBanglaLangid(r.P.Langid))
             return new DoctorRow("active", title, Health.Status.Warn,
                 Strings.S("doctor_active_competitor"));

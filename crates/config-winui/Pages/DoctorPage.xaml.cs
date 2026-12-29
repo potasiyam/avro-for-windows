@@ -157,6 +157,43 @@ public sealed partial class DoctorPage : Page
                 if (File.Exists(row.Detail))
                     System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{row.Detail}\"");
                 break;
+            case "user_dict" when row.Status == Health.Status.Fail:
+                System.Diagnostics.Process.Start("explorer.exe",
+                    $"/select,\"{UserDict.DefaultPath}\"");
+                break;
+            case "host" when row.Status == Health.Status.Fail:
+                StartHost();
+                break;
+            case "legacy" when row.Status == Health.Status.Warn:
+                CloseLegacy();
+                break;
+            case "active" when row.ActionLabel is not null:
+                if (SwitchInterop.SwitchToBangla())
+                    App.Main?.Toast.ShowOk(Strings.S("msg_bangla_active"));
+                else
+                    App.Main?.Toast.ShowError(Strings.S("msg_bangla_activate_failed"));
+                Reprobe();
+                break;
+        }
+    }
+
+    /// Start the tray host from the installed folder (beside the TIP DLL) so
+    /// the engine has its process back. No wait: the row re-probes.
+    static void StartHost()
+    {
+        var dir = Path.GetDirectoryName(Health.TipDllPath(AppContext.BaseDirectory));
+        var exe = dir is null ? null : Path.Combine(dir, "AvroKeyboardHost.exe");
+        if (exe is not null && File.Exists(exe))
+            System.Diagnostics.Process.Start(exe);
+    }
+
+    /// Ask the legacy Avro 5.6 engine to close - gracefully, it owns hooks.
+    static void CloseLegacy()
+    {
+        foreach (var p in System.Diagnostics.Process.GetProcessesByName("AvroKeyboard"))
+        {
+            p.CloseMainWindow();
+            p.Dispose();
         }
     }
 

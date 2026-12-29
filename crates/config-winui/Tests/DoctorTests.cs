@@ -124,8 +124,12 @@ public class DoctorChecksTests
         Assert.Equal(Strings.S("btn_copy_fix"), DoctorChecks.ActionFor("registration", Health.Status.Fail));
         Assert.Equal(Strings.S("btn_repair"), DoctorChecks.ActionFor("input_list", Health.Status.Fail));
         Assert.Equal(Strings.S("btn_open"), DoctorChecks.ActionFor("dictionary", Health.Status.Ok));
-        // No action when the row is healthy or informational.
+        // The runtime rows the app can fix itself.
+        Assert.Equal(Strings.S("btn_start_host"), DoctorChecks.ActionFor("host", Health.Status.Fail));
+        Assert.Equal(Strings.S("btn_close_legacy"), DoctorChecks.ActionFor("legacy", Health.Status.Warn));
+        Assert.Equal(Strings.S("btn_open_folder"), DoctorChecks.ActionFor("user_dict", Health.Status.Fail));
+        // No action when the row is healthy.
         Assert.Null(DoctorChecks.ActionFor("registration", Health.Status.Ok));
-        Assert.Null(DoctorChecks.ActionFor("host", Health.Status.Fail));
+        Assert.Null(DoctorChecks.ActionFor("host", Health.Status.Ok));
     }
 }
