@@ -99,23 +99,30 @@ public static class DoctorChecks
                 Strings.S("doctor_host_missing"));
     }
 
-    /// Foreground thread's keyboard layout - read via its thread id, because
-    /// GetKeyboardLayout(0) on this UI thread would only describe the
-    /// settings app itself. The Bangla/English mode comes from the persisted
-    /// tray mirror.
-    static DoctorRow ActiveService()
+    /// The session's active keyboard input via TSF GetActiveProfile - real
+    /// cross-app truth (the row used to read this app's own foreground HKL
+    /// and could never say Ok). The typing self-test remains the row that
+    /// answers "can I type right now"; this one names who has the input.
+    static DoctorRow ActiveService() => ActiveRow(SwitchInterop.ActiveProfile());
+
+    /// Pure mapper (pinned by tests): never a fake green and never a Warn on
+    /// a healthy English default.
+    public static DoctorRow ActiveRow((int Hr, SwitchInterop.InputProfile P) r)
     {
         var title = Strings.S("doctor_row_active");
-        var fg = GetForegroundWindow();
-        if (fg == IntPtr.Zero)
-            return new DoctorRow("active", title, Health.Status.Unknown, Strings.S("doctor_active_none"));
-        var tid = GetWindowThreadProcessId(fg, out _);
-        var langid = (ushort)((long)GetKeyboardLayout(tid) & 0xFFFF);
-        if (!IsBanglaLangid(langid))
-            return new DoctorRow("active", title, Health.Status.Unknown, Strings.S("doctor_active_none"));
-        return Persist.ModeOpenOrBangla()
-            ? new DoctorRow("active", title, Health.Status.Ok, Strings.S("doctor_active_bangla"))
-            : new DoctorRow("active", title, Health.Status.Warn, Strings.S("doctor_active_english"));
+        if (r.Hr != 0)
+            return new DoctorRow("active", title, Health.Status.Unknown,
+                Strings.S("doctor_active_query_failed"));
+        if (r.P.Clsid == SwitchInterop.ClsidAvro)
+            return new DoctorRow("active", title, Health.Status.Ok,
+                IsBanglaLangid(r.P.Langid)
+                    ? Strings.S("doctor_active_bangla")
+                    : Strings.S("doctor_active_english"));
+        if (IsBanglaLangid(r.P.Langid))
+            return new DoctorRow("active", title, Health.Status.Warn,
+                Strings.S("doctor_active_competitor"));
+        return new DoctorRow("active", title, Health.Status.Ok,
+            Strings.S("doctor_active_none"));
     }
 
     static DoctorRow LegacyEngine()
@@ -128,13 +135,4 @@ public static class DoctorChecks
             : new DoctorRow("legacy", Strings.S("doctor_row_legacy"), Health.Status.Ok,
                 Strings.S("doctor_legacy_absent"));
     }
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    static extern IntPtr GetForegroundWindow();
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    static extern IntPtr GetKeyboardLayout(uint idThread);
 }

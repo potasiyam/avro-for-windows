@@ -40,10 +40,33 @@ public static class SwitchInterop
     /// called here but the indices still encode the verified order — NEVER
     /// renumber: a reordered draft segfaulted the host.
     const int SlotActivateProfile = 3;
+    const int SlotGetActiveProfile = 10;
+
+    /// GUID_TFCAT_TIP_KEYBOARD (msctf.h) - the category GetActiveProfile
+    /// reports: the active keyboard input, not a mouse/other TIP category.
+    static readonly Guid CatidKeyboard = new("34745C63-B2F0-4784-8B67-5E12C8701A31");
+
+    /// TF_INPUTPROCESSORPROFILE (msctf.h), field order exact:
+    /// dwProfileType, langid, clsid, guidProfile, catid, hkl. Sequential
+    /// layout gives the native padding (2 bytes after langid, hkl 8-aligned
+    /// on x64) - 64 bytes total, pinned by a test.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct InputProfile
+    {
+        public uint ProfileType;
+        public ushort Langid;
+        public Guid Clsid;
+        public Guid GuidProfile;
+        public Guid Catid;
+        public IntPtr Hkl;
+    }
 
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     delegate int ActivateProfileFn(IntPtr self, uint dwProfileType, ushort langid,
         IntPtr pClsid, IntPtr pGuidProfile, IntPtr hkl, uint dwFlags);
+
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    delegate int GetActiveProfileFn(IntPtr self, IntPtr pCatid, out InputProfile profile);
 
     public static ushort BanglaLangid() => BanglaLangidFor(Persist.LoadLocaleTag());
 
@@ -173,6 +196,29 @@ public static class SwitchInterop
             slot, typeof(ActivateProfileFn));
         return fn(mgr, profileType, langid, (IntPtr)pClsid, (IntPtr)pGuidProfile,
             hkl, TfIppmfForSession);
+    }
+
+    /// Slot 10 - GetActiveProfile for the keyboard category. Returns the raw
+    /// hr plus the profile; a non-zero hr (e.g. no active profile in odd
+    /// session states) is the caller's Unknown, never a silent Ok.
+    public static unsafe (int Hr, InputProfile Profile) ActiveProfile()
+    {
+        IntPtr mgr = CreateMgr();
+        try
+        {
+            Guid catid = CatidKeyboard;
+            IntPtr vtbl = Marshal.ReadIntPtr(mgr);
+            IntPtr slot = Marshal.ReadIntPtr(vtbl, SlotGetActiveProfile * IntPtr.Size);
+            var fn = (GetActiveProfileFn)Marshal.GetDelegateForFunctionPointer(
+                slot, typeof(GetActiveProfileFn));
+            int hr = fn(mgr, (IntPtr)(&catid), out InputProfile p);
+            Log($"ActiveProfile: hr=0x{hr:X8} langid=0x{p.Langid:X} clsid={p.Clsid}");
+            return (hr, p);
+        }
+        finally
+        {
+            Marshal.Release(mgr);
+        }
     }
 
     /// QA diagnostics for the switch paths (same capped file as App's error

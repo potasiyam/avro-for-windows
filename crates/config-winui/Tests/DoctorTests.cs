@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using AvroKeyboardConfig.Core;
 using Xunit;
 
@@ -51,6 +52,44 @@ public class DoctorChecksTests
         // Untitled / no separator: the whole title, minus a dirty marker.
         Assert.Equal("Untitled", TypingSelfTest.TitleAfterProbe("*Untitled"));
         Assert.Equal("Notepad", TypingSelfTest.TitleAfterProbe("Notepad"));
+    }
+
+    [Fact]
+    public void InputProfile_layout_matches_the_native_struct()
+    {
+        // TF_INPUTPROCESSORPROFILE: 4 + 2 + pad2 + 16 + 16 + 16 + 8 (x64) = 64.
+        // A wrong size would corrupt the stack when the vtable slot writes
+        // through the out parameter.
+        Assert.Equal(64, Marshal.SizeOf<SwitchInterop.InputProfile>());
+    }
+
+    [Fact]
+    public void ActiveRow_maps_the_session_profile_honestly()
+    {
+        var avro = new SwitchInterop.InputProfile { Clsid = SwitchInterop.ClsidAvro, Langid = 0x0845 };
+        var r = DoctorChecks.ActiveRow((0, avro));
+        Assert.Equal(Health.Status.Ok, r.Status);
+        Assert.Equal(Strings.S("doctor_active_bangla"), r.Detail);
+
+        // Avro selected but English mode: informative, not a fault.
+        var en = avro with { Langid = 0x0409 };
+        r = DoctorChecks.ActiveRow((0, en));
+        Assert.Equal(Health.Status.Ok, r.Status);
+        Assert.Equal(Strings.S("doctor_active_english"), r.Detail);
+
+        // A foreign Bangla TIP competing: warn.
+        var foreign = en with { Clsid = Guid.NewGuid(), Langid = 0x0845 };
+        r = DoctorChecks.ActiveRow((0, foreign));
+        Assert.Equal(Health.Status.Warn, r.Status);
+        Assert.Equal(Strings.S("doctor_active_competitor"), r.Detail);
+
+        // Plain English keyboard: normal state, Ok.
+        r = DoctorChecks.ActiveRow((0, en with { Clsid = Guid.NewGuid() }));
+        Assert.Equal(Health.Status.Ok, r.Status);
+
+        // Query failure: Unknown, never Ok.
+        r = DoctorChecks.ActiveRow((unchecked((int)0x80004005), default));
+        Assert.Equal(Health.Status.Unknown, r.Status);
     }
 
     [Fact]
