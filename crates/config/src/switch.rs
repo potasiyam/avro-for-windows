@@ -1134,6 +1134,19 @@ pub fn switch_to_bangla() -> String {
     switch_to_bangla_at(None, TF_IPPMF_FORSESSION).text
 }
 
+/// Keep the toggle-back memory current when the user moves the session by
+/// Win+Space (the host calls this from the language sink): without it the
+/// next Ctrl+F12 could restore a days-old snapshot instead of the language
+/// the user just chose. Avro itself never overwrites the memory.
+pub fn remember_current_if_not_avro() {
+    if let Some(p) = active_profile() {
+        if !is_avro(&p) {
+            *REMEMBERED.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(RememberedInput::snapshot(&p));
+        }
+    }
+}
+
 /// `switch_to_bangla` with an explicit scope and switch target.
 fn switch_to_bangla_at(target: Option<HWND>, flags: u32) -> SwitchStatus {
     match active_profile() {

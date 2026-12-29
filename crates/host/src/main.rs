@@ -2445,8 +2445,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         // Language sink: Win+Space moves the HKL with NO
                         // foreground event, so the achieved cache is stale.
                         // The sink only INVALIDATES; the live read below is
-                        // the truth.
+                        // the truth. It is also the only wake that sees the
+                        // user's picker choice: keep the toggle-back memory
+                        // current, or Ctrl+F12 would restore a days-old
+                        // snapshot instead of the language just chosen.
                         switch::invalidate_achieved();
+                        switch::remember_current_if_not_avro();
                     }
                     3 => {
                         h.active_tids.insert(tid, pid);
