@@ -107,11 +107,18 @@ rules for working on the code are in [AGENTS.md](AGENTS.md).
   silently with elevation, and relaunches the app. The pin is
   `data/runtime-installers.pin`, shared with the setup bundle, and a test
   fails if the in-app copy drifts.
-- **Health card** on the home page: one probe per install layer, run at launch
-  and on demand. Each has a repair where one can run unelevated; for repairs
-  that need elevation it copies the exact command to the clipboard. One of the
-  repairs re-adds the keyboard to the user's language list
-  (`input.dll!InstallLayoutOrTip`).
+- **Health card** on the home page: a one-line summary of the install layers,
+  run at launch and on demand, with a Doctor button for the details.
+- **Doctor page** (nav): the single owner of check rows and repairs - install
+  layers (registration, input list, dictionaries), duplicate entries for the
+  other locale, host process, the session's active input profile (TSF
+  `GetActiveProfile`), and a running legacy Avro engine. Rows with a known
+  repair carry the action (for repairs that need elevation it copies the
+  exact command to the clipboard; one repair re-adds the keyboard to the
+  user's language list via `input.dll!InstallLayoutOrTip`). A **Bangla typing
+  self-test** opens a scratch Notepad, selects the Bangla TIP, types real
+  keys and asserts the output is Bengali - the only check that can prove
+  composition, replacing the old title-and-pray. Copy report for support.
 - Settings are stored under `HKCU\Software\OmicronLab\AvroKeyboard` and the
   user dictionary in `%APPDATA%\AvroKeyboard\user.dict`. Every save bumps the
   `SettingsVersion` value, which the text service polls on each keystroke, so
