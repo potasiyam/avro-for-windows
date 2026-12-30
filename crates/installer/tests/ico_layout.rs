@@ -12,15 +12,17 @@
 //! script in this repo.
 //!
 //! Recipe if the masters ever change (run once, by hand, commit the result):
-//! render each SVG size (16/20/24/32/48/64/256) to RGBA PNG, then pack one
-//! ICONDIR: entries 0-5 as 32bpp DIB payloads (BITMAPINFOHEADER with
-//! `biHeight = 2h`, BGRA rows bottom-up, plus a 1bpp AND mask) and entry 6
-//! (256x256) as a PNG. A plain `Pillow img.save(..., format="ICO")` writes PNG
-//! for every size and is exactly the regression this test catches.
+//! render each SVG size to RGBA PNG - `sizes/` exports at 48 px and below,
+//! `masters/` at 64 px and up (the avro-icons README rule) - then pack one
+//! ICONDIR: the four small sizes (16/32/48/64) as 32bpp DIB payloads
+//! (BITMAPINFOHEADER with `biHeight = 2h`, BGRA rows bottom-up, plus a 1bpp
+//! AND mask derived from alpha) and the 256x256 entry as a PNG. A plain
+//! `Pillow img.save(..., format="ICO")` writes PNG for every size and is
+//! exactly the regression this test catches.
 
 use std::path::PathBuf;
 
-const EXPECTED_WIDTHS: [u16; 7] = [16, 20, 24, 32, 48, 64, 256];
+const EXPECTED_WIDTHS: [u16; 5] = [16, 32, 48, 64, 256];
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
 
 fn assets_dir() -> PathBuf {
