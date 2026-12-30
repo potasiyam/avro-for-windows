@@ -995,6 +995,8 @@ jobs:
       # The bundle toolchain: wix 6.0.2 (v6, no OSMF EULA) plus the Burn and
       # Util extensions. The msi job installs the UI extension for the MSI;
       # this job only builds the bundle, so it needs these two instead.
+      # Bumping this pin? Re-sync crates/installer/wix/setup-theme.xml against
+      # the new HyperlinkSidebarTheme.xml (header comment there, #151).
       - name: Install the WiX pin (bundle toolchain)
         if: github.ref_type == 'tag'
         run: |

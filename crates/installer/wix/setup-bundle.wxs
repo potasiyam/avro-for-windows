@@ -1,4 +1,4 @@
-﻿<?xml version='1.0' encoding='utf-8'?>
+<?xml version='1.0' encoding='utf-8'?>
 <!--
   Burn setup bundle: ONE setup.exe that installs the settings app's single
   machine-wide prerequisite (the Windows App SDK runtime) and then the Avro
