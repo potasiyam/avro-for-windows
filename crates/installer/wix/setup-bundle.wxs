@@ -54,12 +54,21 @@
          and the standard BA requires an explicit Theme. (The v3 form,
          BootstrapperApplicationRef with that child, is WIX0005; a missing
          Theme is WIX0010 - the bundle never compiled either way.) -->
+    <!-- #152: LaunchTarget gives the success page a "Launch" button that
+         starts the tray host from the unelevated BA process (no
+         LaunchTargetElevatedId -> plain ShelExec, never LaunchApprovedExe).
+         The host writes the "Start with Windows" Run entry on that first
+         launch; an MSI custom action would run as SYSTEM during an elevated
+         install and is the wrong layer. INSTALLFOLDER is fixed at
+         ProgramFiles64Folder\Avro Keyboard (main.wxs:125-138), and
+         [ProgramFiles64Folder] is a Burn built-in variable. -->
     <BootstrapperApplication>
       <bal:WixStandardBootstrapperApplication
           Theme="hyperlinkSidebarLicense"
           LicenseUrl="https://github.com/potasiyam/avro-for-windows/blob/main/LICENSE.md"
           LogoFile="../../../assets/bundle-logo-64.png"
           LogoSideFile="../../../assets/bundle-side-165x400.png"
+          LaunchTarget="[ProgramFiles64Folder]Avro Keyboard\AvroKeyboardHost.exe"
           ShowVersion="yes"/>
     </BootstrapperApplication>
 
