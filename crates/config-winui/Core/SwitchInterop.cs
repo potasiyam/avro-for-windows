@@ -222,9 +222,10 @@ public static class SwitchInterop
     /// session states) is the caller's Unknown, never a silent Ok.
     public static unsafe (int Hr, InputProfile Profile) ActiveProfile()
     {
-        IntPtr mgr = CreateMgr();
+        IntPtr mgr = IntPtr.Zero;
         try
         {
+            mgr = CreateMgr();
             Guid catid = CatidKeyboard;
             IntPtr vtbl = Marshal.ReadIntPtr(mgr);
             IntPtr slot = Marshal.ReadIntPtr(vtbl, SlotGetActiveProfile * IntPtr.Size);
@@ -234,9 +235,22 @@ public static class SwitchInterop
             Log($"ActiveProfile: hr=0x{hr:X8} langid=0x{p.Langid:X} clsid={p.Clsid}");
             return (hr, p);
         }
+        catch (Exception ex)
+        {
+            // A COM or marshaling failure is an Unknown row, never an exception
+            // escaping into the page: through UIA it surfaces as an opaque
+            // E_POINTER and takes the whole Troubleshoot page down.
+            Log($"ActiveProfile failed: {ex.GetType().Name}: {ex.Message}");
+            return (unchecked((int)0x80004005), default);
+        }
         finally
         {
-            Marshal.Release(mgr);
+            if (mgr != IntPtr.Zero)
+            {
+                // Release can fail on its own (it must not replace the result).
+                try { Marshal.Release(mgr); }
+                catch (Exception ex) { Log($"ActiveProfile release failed: {ex.GetType().Name}: {ex.Message}"); }
+            }
         }
     }
 

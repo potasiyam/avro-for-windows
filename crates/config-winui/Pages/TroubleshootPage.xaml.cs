@@ -71,23 +71,35 @@ public sealed partial class TroubleshootPage : Page
 
     void Reprobe()
     {
-        var rows = TroubleshootChecks.RunAll(Persist.LoadLocaleTag());
-        if (_typingRow is not null)
-            rows.Insert(0, _typingRow);
-        RowsControl.ItemsSource = rows;
-
-        var fails = rows.Count(r => r.Status == Health.Status.Fail);
-        var warns = rows.Count(r => r.Status == Health.Status.Warn);
-        Summary.IsOpen = fails + warns > 0;
-        if (Summary.IsOpen)
+        try
         {
-            // The template is chosen by the count that is substituted into it.
-            var count = fails + warns;
-            Summary.Severity = fails > 0 ? InfoBarSeverity.Error : InfoBarSeverity.Warning;
-            Summary.Title = string.Format(
-                Strings.S(count == 1 ? "health_fail_one_fmt" : "health_fail_many_fmt"),
-                Strings.Current.Digits(count.ToString()));
-            Summary.Message = Strings.S("health_fail_sub");
+            var rows = TroubleshootChecks.RunAll(Persist.LoadLocaleTag());
+            if (_typingRow is not null)
+                rows.Insert(0, _typingRow);
+            RowsControl.ItemsSource = rows;
+
+            var fails = rows.Count(r => r.Status == Health.Status.Fail);
+            var warns = rows.Count(r => r.Status == Health.Status.Warn);
+            Summary.IsOpen = fails + warns > 0;
+            if (Summary.IsOpen)
+            {
+                // The template is chosen by the count that is substituted into it.
+                var count = fails + warns;
+                Summary.Severity = fails > 0 ? InfoBarSeverity.Error : InfoBarSeverity.Warning;
+                Summary.Title = string.Format(
+                    Strings.S(count == 1 ? "health_fail_one_fmt" : "health_fail_many_fmt"),
+                    Strings.Current.Digits(count.ToString()));
+                Summary.Message = Strings.S("health_fail_sub");
+            }
+        }
+        catch (Exception ex)
+        {
+            // A probe must never take the whole page down: an exception
+            // escaping the page constructor surfaces through UIA as an opaque
+            // E_POINTER and the user loses the check rows, the typing
+            // self-test and Copy report in one go.
+            DebugLog.Append($"Reprobe failed: {ex}", "troubleshoot");
+            RowsControl.ItemsSource = new List<TroubleshootRow>();
         }
     }
 
