@@ -1,8 +1,8 @@
 //! Read-only pin on the shipped ICO layout (#151).
 //!
 //! Classic `LoadImage` / titlebar / taskbar paths do not decode
-//! PNG-compressed small ICO entries, so the six small sizes must stay DIB
-//! (BMP) entries with only the 256x256 stored as PNG. The ICOs are committed
+//! PNG-compressed small ICO entries, so the small sizes (16/32/48/64) must
+//! stay DIB (BMP) entries with only the 256x256 stored as PNG. The ICOs are committed
 //! binaries and nothing in the build regenerates them, so this test is the
 //! guard against someone re-running a plain `Pillow img.save(..., format="ICO")`
 //! (which writes PNG for every size) and silently reintroducing the bug.
@@ -74,8 +74,10 @@ fn check_ico(name: &str) {
         let off = u32_at(&bytes, e + 12) as usize;
 
         assert_eq!((w, h), (expected_w, expected_w), "{name} entry {i}: size");
+        // ICONDIRENTRY planes/bitcount are conventional for ICOs: DIB
+        // entries carry the real 32bpp depth here, while a PNG payload
+        // carries its own IHDR bit depth and leaves both fields 0.
         assert_eq!(planes, 0, "{name} entry {i}: planes");
-        assert_eq!(bitcount, 32, "{name} entry {i}: bitcount");
         assert_eq!(off, expected_offset, "{name} entry {i}: contiguous offset");
         assert!(
             off + size <= bytes.len(),
@@ -88,12 +90,18 @@ fn check_ico(name: &str) {
         if i + 1 == EXPECTED_WIDTHS.len() {
             // 256: PNG is the documented choice (a DIB that size is huge).
             assert!(is_png, "{name} entry {i} (256): expected PNG payload");
+            assert_eq!(bitcount, 0, "{name} entry {i} (PNG): bitcount");
         } else {
             // The #151 regression: small entries PNG-compressed are ignored by
             // classic icon paths.
             assert!(
                 !is_png,
                 "{name} entry {i} ({expected_w}px): must be a DIB entry, not PNG"
+            );
+            assert_eq!(bitcount, 32, "{name} entry {i} (DIB): bitcount");
+            assert!(
+                payload.len() >= 40,
+                "{name} entry {i}: short BITMAPINFOHEADER"
             );
             let bi_size = u32_at(payload, 0);
             let bi_width = i32_at(payload, 4);
@@ -107,6 +115,16 @@ fn check_ico(name: &str) {
                 bi_height,
                 2 * expected_w as i32,
                 "{name} entry {i}: biHeight (color + AND mask)"
+            );
+            // biHeight = 2h declares an XOR bitmap plus a 1bpp AND mask
+            // (rows DWORD-aligned); omitting those mask bytes passes LoadImage
+            // but breaks stricter legacy icon decoders.
+            let xor_bytes = (expected_w as usize) * (expected_w as usize) * 4;
+            let and_mask_bytes = (expected_w as usize) * (((expected_w as usize + 31) / 32) * 4);
+            assert_eq!(
+                size,
+                40 + xor_bytes + and_mask_bytes,
+                "{name} entry {i}: DIB payload must include the 1bpp AND mask"
             );
             assert_eq!(bi_planes, 1, "{name} entry {i}: biPlanes");
             assert_eq!(bi_bitcount, 32, "{name} entry {i}: biBitCount");
