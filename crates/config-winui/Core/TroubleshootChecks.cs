@@ -141,7 +141,22 @@ public static class TroubleshootChecks
     /// cross-app truth (the row used to read this app's own foreground HKL
     /// and could never say Ok). The typing self-test remains the row that
     /// answers "can I type right now"; this one names who has the input.
-    static TroubleshootRow ActiveService() => ActiveRow(SwitchInterop.ActiveProfile());
+    static TroubleshootRow ActiveService()
+    {
+        try
+        {
+            return ActiveRow(SwitchInterop.ActiveProfile());
+        }
+        catch (Exception ex)
+        {
+            // A probe must never take the page down: TSF can be absent
+            // (fresh install, service restarting) and ActiveProfile then
+            // throws instead of returning an hr. Report it as Unknown.
+            DebugLog.Append($"ActiveService threw: {ex.Message}", "troubleshoot");
+            return new TroubleshootRow("active", Strings.S("troubleshoot_row_active"),
+                Health.Status.Unknown, Strings.S("troubleshoot_active_query_failed"));
+        }
+    }
 
     /// Pure mapper (pinned by tests): never a fake green and never a Warn on
     /// a healthy English default.
