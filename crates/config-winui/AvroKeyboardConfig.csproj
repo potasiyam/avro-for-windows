@@ -73,7 +73,7 @@
     <ProjectReference Include="Core\AvroKeyboardConfig.Core.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <Content Include="Assets\avro-titlebar-48.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\avro-titlebar-96.png" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <Compile Remove="Core\**\*.cs" />

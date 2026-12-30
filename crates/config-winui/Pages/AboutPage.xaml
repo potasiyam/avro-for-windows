@@ -29,7 +29,7 @@
                         BorderThickness="1"
                         VerticalAlignment="Center">
                         <BitmapIcon
-                            UriSource="ms-appx:///Assets/avro-titlebar-48.png"
+                            UriSource="ms-appx:///Assets/avro-titlebar-96.png"
                             ShowAsMonochrome="False"
                             Width="40"
                             Height="40" />

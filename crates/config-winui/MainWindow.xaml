@@ -22,7 +22,7 @@
             Title="Avro Keyboard for Windows"
             Subtitle="Settings">
             <TitleBar.IconSource>
-                <BitmapIconSource UriSource="ms-appx:///Assets/avro-titlebar-48.png" ShowAsMonochrome="False" />
+                <BitmapIconSource UriSource="ms-appx:///Assets/avro-titlebar-96.png" ShowAsMonochrome="False" />
             </TitleBar.IconSource>
         </TitleBar>
 
