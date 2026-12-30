@@ -43,12 +43,6 @@
                     </NavigationViewItem.Icon>
                     <TextBlock x:Name="NavHomeText" Text="Home" VerticalAlignment="Center" />
                 </NavigationViewItem>
-                <NavigationViewItem x:Name="NavTroubleshoot" Tag="troubleshoot">
-                    <NavigationViewItem.Icon>
-                        <SymbolIcon Symbol="Repair" />
-                    </NavigationViewItem.Icon>
-                    <TextBlock x:Name="NavTroubleshootText" Text="Troubleshoot" VerticalAlignment="Center" />
-                </NavigationViewItem>
                 <NavigationViewItem x:Name="NavTyping" Tag="typing">
                     <NavigationViewItem.Icon>
                         <SymbolIcon Symbol="Keyboard" />
@@ -89,6 +83,12 @@
                         <SymbolIcon Symbol="Play" />
                     </NavigationViewItem.Icon>
                     <TextBlock x:Name="NavPlaygroundText" Text="Engine test" VerticalAlignment="Center" />
+                </NavigationViewItem>
+                <NavigationViewItem x:Name="NavTroubleshoot" Tag="troubleshoot">
+                    <NavigationViewItem.Icon>
+                        <SymbolIcon Symbol="Repair" />
+                    </NavigationViewItem.Icon>
+                    <TextBlock x:Name="NavTroubleshootText" Text="Troubleshoot" VerticalAlignment="Center" />
                 </NavigationViewItem>
                 <NavigationViewItem x:Name="NavAbout" Tag="about">
                     <NavigationViewItem.Icon>
