@@ -314,7 +314,10 @@
          invisible and would write SYSTEM's HKCU). The host writes the
          start-with-Windows Run entry itself on startup. NOT REMOVE: on a major
          upgrade the old host was just closed by CloseHostApp, so the new one
-         must start too; on uninstall it must not. -->
+         must start too; on uninstall it must not. Return="ignore" is
+         DELIBERATE: a host that fails to start is not an install failure
+         (the user can launch it from the Start Menu), and there is no log
+         line to lose - the host writes its own %TEMP%\avro_config.log. -->
     <CustomAction Id="StartHost"
                   Directory="INSTALLFOLDER"
                   ExeCommand="&quot;[SystemFolder]cmd.exe&quot; /c start &quot;&quot; &quot;[INSTALLFOLDER]AvroKeyboardHost.exe&quot;"
