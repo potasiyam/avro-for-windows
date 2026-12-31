@@ -38,24 +38,32 @@ fn bounded_candidates(all: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Caption row of the candidate strip (#163): the Latin buffer is only a
-/// useful caption when the "Latin preview while typing" setting is ON, and
-/// only when it is not already one of the candidate rows (Engine::compose
-/// appends the raw English as the last row, so the caption would duplicate
-/// it). Predicting keeps its own window content: no caption.
-fn latin_caption(
+/// Seam input for the caption row (#163). Named fields instead of bare bools
+/// so swapping `predicting` and `latin_preedit` at the call site is a
+/// compile error, not a silently passing test.
+struct CaptionInput<'a> {
     predicting: bool,
     latin_preedit: bool,
-    buffer: &str,
-    candidates: &[String],
-) -> Option<String> {
-    if predicting || !latin_preedit {
+    buffer: &'a str,
+    candidates: &'a [String],
+}
+
+/// Caption row of the candidate strip (#163): the Latin buffer is only a
+/// useful caption when the "Latin preview while typing" setting is ON, and
+/// only when it is not already one of the candidate rows. On the normal path
+/// Engine::compose appends the raw English as the last row, so the caption
+/// would duplicate it; the no-db/OnlyChar/`show_prev_window`-off early return
+/// (`engine.rs` compose) builds only `[t1, t2]`, and that is the one path
+/// where the ON caption can still appear. Predicting keeps its own window
+/// content: no caption. An empty buffer reserves no caption height either.
+fn latin_caption(input: CaptionInput<'_>) -> Option<&str> {
+    if input.predicting || !input.latin_preedit || input.buffer.is_empty() {
         return None;
     }
-    if candidates.iter().any(|c| c == buffer) {
+    if input.candidates.iter().any(|c| c == input.buffer) {
         return None;
     }
-    Some(buffer.to_string())
+    Some(input.buffer)
 }
 
 /// One committed word captured BEFORE `engine.commit()` clears the buffer.
@@ -2582,16 +2590,16 @@ impl TextService_Impl {
             // Caption row (#163): follows the Latin-preedit setting instead
             // of inverting it, and never repeats a row Engine::compose
             // already put in the list.
-            let caption = latin_caption(
+            let caption = latin_caption(CaptionInput {
                 predicting,
-                self.latin_preedit(),
-                engine.buffer(),
-                engine.last_candidates(),
-            );
+                latin_preedit: self.latin_preedit(),
+                buffer: engine.buffer(),
+                candidates: engine.last_candidates(),
+            });
             window.update(
                 engine.last_candidates(),
                 engine.selected_index(),
-                caption.as_deref(),
+                caption,
                 predicting,
             );
             let follow = engine.options.follow_caret;
@@ -3084,23 +3092,50 @@ mod tests {
     #[test]
     fn latin_caption_follows_the_latin_preedit_setting() {
         let candidates = vec!["আমি".to_string(), "আমার".to_string()];
-        assert_eq!(latin_caption(false, false, "ami", &candidates), None);
         assert_eq!(
-            latin_caption(false, true, "ami", &candidates),
-            Some("ami".to_string())
+            latin_caption(CaptionInput {
+                predicting: false,
+                latin_preedit: false,
+                buffer: "ami",
+                candidates: &candidates,
+            }),
+            None
+        );
+        assert_eq!(
+            latin_caption(CaptionInput {
+                predicting: false,
+                latin_preedit: true,
+                buffer: "ami",
+                candidates: &candidates,
+            }),
+            Some("ami")
         );
     }
 
-    // #163: Engine::compose appends the raw English as the last candidate
-    // row, so a caption equal to any row would render the buffer twice.
+    // #163: on the normal path Engine::compose appends the raw English as the
+    // last candidate row, so a caption equal to any row would render the
+    // buffer twice.
     #[test]
     fn latin_caption_hides_a_buffer_already_shown_as_a_candidate_row() {
         let candidates = vec!["আমি".to_string(), "ami".to_string()];
-        assert_eq!(latin_caption(false, true, "ami", &candidates), None);
+        assert_eq!(
+            latin_caption(CaptionInput {
+                predicting: false,
+                latin_preedit: true,
+                buffer: "ami",
+                candidates: &candidates,
+            }),
+            None
+        );
         // A buffer no row shows still gets its caption.
         assert_eq!(
-            latin_caption(false, true, "amix", &candidates),
-            Some("amix".to_string())
+            latin_caption(CaptionInput {
+                predicting: false,
+                latin_preedit: true,
+                buffer: "amix",
+                candidates: &candidates,
+            }),
+            Some("amix")
         );
     }
 
@@ -3108,8 +3143,38 @@ mod tests {
     #[test]
     fn latin_caption_is_none_while_predicting() {
         let candidates = vec!["আমি".to_string()];
-        assert_eq!(latin_caption(true, false, "ami", &candidates), None);
-        assert_eq!(latin_caption(true, true, "ami", &candidates), None);
+        assert_eq!(
+            latin_caption(CaptionInput {
+                predicting: true,
+                latin_preedit: false,
+                buffer: "ami",
+                candidates: &candidates,
+            }),
+            None
+        );
+        assert_eq!(
+            latin_caption(CaptionInput {
+                predicting: true,
+                latin_preedit: true,
+                buffer: "ami",
+                candidates: &candidates,
+            }),
+            None
+        );
+    }
+
+    // #163 NIT: an empty buffer must not reserve caption height.
+    #[test]
+    fn latin_caption_is_none_for_an_empty_buffer() {
+        assert_eq!(
+            latin_caption(CaptionInput {
+                predicting: false,
+                latin_preedit: true,
+                buffer: "",
+                candidates: &[],
+            }),
+            None
+        );
     }
 
     // #136: the real vk_to_char path reads the machine's Shift/CapsLock
