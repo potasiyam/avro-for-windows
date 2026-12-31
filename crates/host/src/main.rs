@@ -3835,8 +3835,8 @@ fn main() {
                 h.first_run_armed = true;
             }
         });
-        // #170: bring up Settings alongside the tray on a clean startup.
-        with_host(|h| h.spawn_settings());
+        // Settings is user-invoked only (Start menu / tray menu / middle
+        // click) - the host starting must not pop it open.
         // Arm the first automatic check (first run: ~1 s; otherwise the
         // remaining 24 h + jitter / backoff interval from LastUpdateCheck).
         with_host(|h| h.schedule_update_timer());
