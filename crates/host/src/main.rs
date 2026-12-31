@@ -3810,9 +3810,9 @@ fn main() {
             first_run_armed: false,
         });
         with_host(|h| h.load_combo());
-        // First run only: one balloon teaching the left-click toggle. Post it
-        // BEFORE Settings comes up: the balloon anchors to the tray icon and
-        // is easily missed behind the window that takes focus.
+        // First run only: one balloon teaching the left-click toggle. The
+        // host opens nothing else at start - Settings is user-invoked (tray
+        // menu, middle click, Start menu) - so the balloon has the stage.
         // #55: showing it only ARMS the hint. The latch is written from
         // WM_APP_TRAY on NIN_BALLOONUSERCLICK / NIN_BALLOONTIMEOUT for THIS
         // balloon - Shell_NotifyIconW returns TRUE even when Focus Assist or
