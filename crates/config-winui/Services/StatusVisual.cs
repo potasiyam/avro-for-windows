@@ -15,6 +15,7 @@ public static class StatusVisual
     {
         Health.Status.Ok => "\uE73E",
         Health.Status.Fail => "\uE711",
+        Health.Status.Unknown => "\uE946", // info: "not run / can't tell", not a fault
         _ => "\uE7BA",
     };
 
