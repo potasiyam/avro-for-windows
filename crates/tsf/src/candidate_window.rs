@@ -32,6 +32,7 @@ use windows::Win32::UI::Accessibility::{
     NotifyWinEvent, SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture};
 use windows::Win32::UI::Shell::{
     FrameworkInputPane, IFrameworkInputPane, IFrameworkInputPaneHandler,
     IFrameworkInputPaneHandler_Impl,
@@ -48,10 +49,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     OBJID_CARET, OBJID_CLIENT, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    TRACK_POPUP_MENU_FLAGS, WINEVENT_OUTOFCONTEXT, WM_APP, WM_DESTROY, WM_DPICHANGED,
-    WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND, WM_GETOBJECT, WM_LBUTTONDOWN, WM_MOUSEACTIVATE,
-    WM_MOVE, WM_NCHITTEST, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SIZE,
-    WM_THEMECHANGED, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    TRACK_POPUP_MENU_FLAGS, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CAPTURECHANGED, WM_DESTROY,
+    WM_DPICHANGED, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND, WM_GETOBJECT, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOVE, WM_NCHITTEST, WM_NULL, WM_PAINT,
+    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SIZE, WM_THEMECHANGED, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 /// Page capacity: at most 8 visible rows; 0-1 items collapse the list.
@@ -1093,15 +1095,85 @@ fn place_pill(cand: RECT, pill_w: i32, pill_h: i32, work: RECT) -> (i32, i32) {
     (x, y)
 }
 
-/// Pure placement for the IDLE pill (no strip to anchor to yet): the
-/// foreground window's bottom-right corner, 16px inset, clamped into the
+/// Pure placement for the IDLE pill (no strip to anchor to): the caret line
+/// box when TSF gave one (#164), else the foreground window's bottom-right
+/// corner (16px inset). A caret anchors just below the line (flipping above
+/// on bottom overflow, the candidate strip's rule); the persisted drag
+/// offset then shifts the result and everything clamps into the
 /// (TKB-shrunk) work area.
-fn place_pill_idle(fg: RECT, pill_w: i32, pill_h: i32, work: RECT) -> (i32, i32) {
-    let x = (fg.right - pill_w - 16).max(fg.left);
-    let y = (fg.bottom - pill_h - 16).max(fg.top);
-    let x = x.clamp(work.left, (work.right - pill_w).max(work.left));
-    let y = y.clamp(work.top, (work.bottom - pill_h).max(work.top));
+/// Composed idle-placement seam pinned by the tests; the show path computes
+/// the base once (it keeps it for drags) and applies the offset itself.
+#[cfg(test)]
+fn pill_idle_position(
+    caret: Option<(i32, i32, i32)>,
+    fg: RECT,
+    pill_w: i32,
+    pill_h: i32,
+    offset: POINT,
+    work: RECT,
+) -> (i32, i32) {
+    apply_pill_offset(
+        pill_idle_base(caret, fg, pill_w, pill_h, work),
+        offset,
+        pill_w,
+        pill_h,
+        work,
+    )
+}
+
+/// The offset-free idle placement (see [`pill_idle_position`]): also what a
+/// drag offsets from.
+fn pill_idle_base(
+    caret: Option<(i32, i32, i32)>,
+    fg: RECT,
+    pill_w: i32,
+    pill_h: i32,
+    work: RECT,
+) -> (i32, i32) {
+    match caret {
+        Some((x, top, bottom)) => {
+            let mut y = bottom;
+            if y + pill_h > work.bottom {
+                y = top - pill_h; // flip above the line
+            }
+            (x, y)
+        }
+        None => (
+            (fg.right - pill_w - 16).max(fg.left),
+            (fg.bottom - pill_h - 16).max(fg.top),
+        ),
+    }
+}
+
+/// Pure: shift a pill placement by the persisted drag offset and clamp into
+/// the work area - an offset can never push the pill off screen.
+fn apply_pill_offset(
+    pos: (i32, i32),
+    offset: POINT,
+    pill_w: i32,
+    pill_h: i32,
+    work: RECT,
+) -> (i32, i32) {
+    let x = (pos.0 + offset.x).clamp(work.left, (work.right - pill_w).max(work.left));
+    let y = (pos.1 + offset.y).clamp(work.top, (work.bottom - pill_h).max(work.top));
     (x, y)
+}
+
+/// Pure drag result (unit-tested): the offset to persist after a drag, given
+/// the pill's offset-free base position. The raw offset is clamped so
+/// `base + offset` keeps the whole pill inside the work area.
+fn clamp_drag_offset(
+    offset: (i32, i32),
+    base: (i32, i32),
+    pill_w: i32,
+    pill_h: i32,
+    work: RECT,
+) -> (i32, i32) {
+    let min_x = work.left - base.0;
+    let max_x = (work.right - pill_w - base.0).max(min_x);
+    let min_y = work.top - base.1;
+    let max_y = (work.bottom - pill_h - base.1).max(min_y);
+    (offset.0.clamp(min_x, max_x), offset.1.clamp(min_y, max_y))
 }
 
 /// Pure visibility decision (unit-tested — the S1 seam): the pill shows
@@ -1283,6 +1355,16 @@ struct PillState {
     palette: crate::theme::Palette,
     /// The EVENT_SYSTEM_FOREGROUND hook (S1) — unhooked at WM_DESTROY.
     fg_hook: HWINEVENTHOOK,
+    /// Drag bookkeeping: (cursor, window origin) captured at WM_LBUTTONDOWN,
+    /// None between drags (cleared on release/capture loss).
+    drag_origin: Cell<Option<(POINT, POINT)>>,
+    /// The pointer moved past the click threshold: the release persists the
+    /// offset instead of toggling the mode.
+    dragging: Cell<bool>,
+    /// Offset-free placement of the last show: a drag persists
+    /// `dropped - last_base` (clamped), so the nudge is relative to wherever
+    /// the pill was anchored, not an absolute screen position.
+    last_base: Cell<Option<POINT>>,
 }
 
 thread_local! {
@@ -1392,10 +1474,46 @@ extern "system" fn pill_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
         // UIA discovery (#133 L4): screen readers see IME_Mode_Pill.
         WM_GETOBJECT => crate::uia::return_pill_provider(hwnd, wparam, lparam),
         WM_LBUTTONDOWN => unsafe {
-            // Defer the toggle out of the raw mouse-message frame (see the
-            // module comment: wndproc-context re-entry panicked hosts).
-            // SAFETY: Win32 message post to our own window; result ignored by design (a lost post loses one click).
-            let _ = PostMessageW(Some(hwnd), WM_APP_PILL_TOGGLE, WPARAM(0), LPARAM(0));
+            // Begin a possible drag: capture the mouse so moves and the
+            // release come to us even outside the pill. The click-vs-drag
+            // decision is made at release; a plain click still toggles,
+            // deferred out of the raw mouse frame (module comment).
+            let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+            if p != 0 {
+                let state = &*(p as *const PillState);
+                let mut cursor = POINT::default();
+                let mut rc = RECT::default();
+                if GetCursorPos(&mut cursor).is_ok() && GetWindowRect(hwnd, &mut rc).is_ok() {
+                    state.drag_origin.set(Some((
+                        cursor,
+                        POINT {
+                            x: rc.left,
+                            y: rc.top,
+                        },
+                    )));
+                    state.dragging.set(false);
+                    SetCapture(hwnd);
+                }
+            }
+            LRESULT(0)
+        },
+        WM_MOUSEMOVE => unsafe {
+            pill_drag_move(hwnd);
+            LRESULT(0)
+        },
+        WM_LBUTTONUP => unsafe {
+            pill_drag_end(hwnd);
+            LRESULT(0)
+        },
+        // Capture lost (another window took it, or the release above):
+        // drop the drag bookkeeping so a later move cannot move the pill.
+        WM_CAPTURECHANGED => unsafe {
+            let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+            if p != 0 {
+                let state = &*(p as *const PillState);
+                state.drag_origin.set(None);
+                state.dragging.set(false);
+            }
             LRESULT(0)
         },
         WM_RBUTTONUP => unsafe {
@@ -1463,6 +1581,89 @@ extern "system" fn pill_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
         },
         // SAFETY: Win32 call with local in/out buffers and handles owned by this window/object; failures checked or explicitly ignored by design.
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+// SAFETY: same hwnd/GWLP_USERDATA contract as pill_wnd_proc; drag bookkeeping lives in Cells, so no borrow spans a Win32 call.
+unsafe fn pill_drag_move(hwnd: HWND) {
+    unsafe {
+        if GetCapture() != hwnd {
+            return;
+        }
+        let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+        if p == 0 {
+            return;
+        }
+        let state = &*(p as *const PillState);
+        let Some((origin_cursor, origin_window)) = state.drag_origin.get() else {
+            return;
+        };
+        let mut cursor = POINT::default();
+        if GetCursorPos(&mut cursor).is_err() {
+            return;
+        }
+        let dx = cursor.x - origin_cursor.x;
+        let dy = cursor.y - origin_cursor.y;
+        if !state.dragging.get() {
+            // A few pixels of slop keep a shaky click a click.
+            let threshold = scaled(state.dpi, 3);
+            if dx.abs() < threshold && dy.abs() < threshold {
+                return;
+            }
+            state.dragging.set(true);
+        }
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            origin_window.x + dx,
+            origin_window.y + dy,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+
+// SAFETY: same hwnd/GWLP_USERDATA contract as pill_wnd_proc; the drag state is read into locals before any call that can re-enter.
+unsafe fn pill_drag_end(hwnd: HWND) {
+    unsafe {
+        let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+        if p == 0 {
+            let _ = ReleaseCapture();
+            return;
+        }
+        let state = &*(p as *const PillState);
+        let origin = state.drag_origin.take();
+        let dragged = state.dragging.replace(false);
+        let _ = ReleaseCapture();
+        if !dragged {
+            // A click, not a drag: the toggle stays deferred out of the raw
+            // mouse frame (see the module comment).
+            let _ = PostMessageW(Some(hwnd), WM_APP_PILL_TOGGLE, WPARAM(0), LPARAM(0));
+            return;
+        }
+        let Some((_, origin_window)) = origin else {
+            return;
+        };
+        let mut dropped = RECT::default();
+        if GetWindowRect(hwnd, &mut dropped).is_err() {
+            return;
+        }
+        // The pill sat at base+old offset when the drag began; last_base is
+        // the offset-free placement of the last show, so the persisted nudge
+        // stays relative to the anchor (caret/strip), not to the screen.
+        let base = state
+            .last_base
+            .get()
+            .map(|b| (b.x, b.y))
+            .unwrap_or((origin_window.x, origin_window.y));
+        let tkb = (&*state.svc).tkb_rect();
+        let work = shrink_for_tkb(work_area_near(dropped.left, dropped.top), tkb);
+        let raw = (dropped.left - base.0, dropped.top - base.1);
+        let (dx, dy) = clamp_drag_offset(raw, base, state.width, state.height, work);
+        if crate::settings::save_touch_pill_offset(dx, dy) {
+            crate::alog!("pill: drag offset saved dx={dx} dy={dy}");
+        }
     }
 }
 
@@ -1734,6 +1935,9 @@ impl ModePill {
                 label_utf16,
                 palette: crate::theme::Palette::system(),
                 fg_hook: HWINEVENTHOOK::default(),
+                drag_origin: Cell::new(None),
+                dragging: Cell::new(false),
+                last_base: Cell::new(None),
             });
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
             // DWM probes (call-and-probe): rounded corners + no border on
@@ -1822,7 +2026,15 @@ impl ModePill {
             }
             let tkb = (&*state.svc).tkb_rect();
             let work = shrink_for_tkb(work_area_near(rc.right, rc.top), tkb);
-            let (px, py) = place_pill(rc, state.width, state.height, work);
+            let base = place_pill(rc, state.width, state.height, work);
+            state.last_base.set(Some(POINT {
+                x: base.0,
+                y: base.1,
+            }));
+            // #164: the user's drag nudge rides along with the anchor.
+            let raw = crate::settings::load_touch_pill_offset();
+            let offset = POINT { x: raw.0, y: raw.1 };
+            let (px, py) = apply_pill_offset(base, offset, state.width, state.height, work);
             let mut cur = RECT::default();
             let same = GetWindowRect(self.hwnd, &mut cur).is_ok()
                 && cur.left == px
@@ -1847,17 +2059,28 @@ impl ModePill {
     /// thread lost focus or the foreground). The sync path re-shows the pill
     /// when this thread regains the input context or the foreground.
     pub(crate) fn hide(&self) {
-        // SAFETY: Win32 call on our own window; result ignored by design (a failed hide retries on the next sync).
+        // SAFETY: Win32 calls on our own window; results ignored by design
+        // (a failed hide or release retries on the next sync).
         unsafe {
+            // A drag in progress owns the mouse capture: hiding the window
+            // must give it back, or the invisible pill keeps routing the
+            // mouse. ReleaseCapture fires WM_CAPTURECHANGED, which drops the
+            // drag bookkeeping too.
+            if GetCapture() == self.hwnd {
+                let _ = ReleaseCapture();
+            }
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
     }
 
-    /// First-show position (no strip yet): the foreground window's
-    /// bottom-right corner, clamped into the TKB-shrunk work area. Keeps
-    /// the last position when no foreground window answers (never regress
-    /// mid-session — same rule as the strip).
-    pub(crate) fn show_near_foreground(&self) {
+    /// Idle-show position (no strip on screen): near the TSF caret line box
+    /// when the service has one (#164), else the foreground window's
+    /// bottom-right corner; shifted by the persisted drag offset and clamped
+    /// into the TKB-shrunk work area. Keeps the last position when neither
+    /// source answers (never regress mid-session — same rule as the strip).
+    /// The caret box is the LAST one TSF reported: a mouse click can move the
+    /// caret without a layout event, so the pill may lag it by one event.
+    pub(crate) fn show_near_foreground(&self, caret: Option<(i32, i32, i32)>) {
         // SAFETY: GWLP_USERDATA holds the PillState box set at window creation and freed at WM_DESTROY; a non-null read always dereferences a valid allocation; UI-thread only.
         unsafe {
             let p = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA);
@@ -1866,13 +2089,24 @@ impl ModePill {
             }
             let state = &*(p as *const PillState);
             let fg = GetForegroundWindow();
-            let mut rc = RECT::default();
-            if fg.0.is_null() || GetWindowRect(fg, &mut rc).is_err() {
+            let mut fg_rc = RECT::default();
+            let have_fg = !fg.0.is_null() && GetWindowRect(fg, &mut fg_rc).is_ok();
+            if caret.is_none() && !have_fg {
                 return;
             }
+            let (ax, ay) = caret
+                .map(|(x, top, _)| (x, top))
+                .unwrap_or((fg_rc.right, fg_rc.bottom));
             let tkb = (&*state.svc).tkb_rect();
-            let work = shrink_for_tkb(work_area_near(rc.right, rc.bottom), tkb);
-            let (px, py) = place_pill_idle(rc, state.width, state.height, work);
+            let work = shrink_for_tkb(work_area_near(ax, ay), tkb);
+            let base = pill_idle_base(caret, fg_rc, state.width, state.height, work);
+            state.last_base.set(Some(POINT {
+                x: base.0,
+                y: base.1,
+            }));
+            let raw = crate::settings::load_touch_pill_offset();
+            let offset = POINT { x: raw.0, y: raw.1 };
+            let (px, py) = apply_pill_offset(base, offset, state.width, state.height, work);
             let _ = SetWindowPos(
                 self.hwnd,
                 Some(HWND_TOPMOST),
@@ -2225,15 +2459,24 @@ mod tests {
         assert_eq!(y, 1040 - 22);
     }
 
-    #[test]
-    fn pill_idle_sits_at_the_foreground_bottom_right() {
-        let fg = RECT {
+    const NO_OFFSET: POINT = POINT { x: 0, y: 0 };
+
+    fn full_foreground() -> RECT {
+        RECT {
             left: 0,
             top: 0,
             right: 1920,
             bottom: 1040,
-        };
-        assert_eq!(place_pill_idle(fg, 68, 22, WORK), (1920 - 84, 1040 - 38));
+        }
+    }
+
+    #[test]
+    fn pill_idle_sits_at_the_foreground_bottom_right() {
+        // No caret source yet: the old corner spot is the fallback.
+        assert_eq!(
+            pill_idle_position(None, full_foreground(), 68, 22, NO_OFFSET, WORK),
+            (1920 - 84, 1040 - 38)
+        );
         // Tiny window: x floors at the window origin (the -16 inset would
         // go negative), y keeps the bottom inset inside the window
         // (50-22-16 = 12), both clamped into the work area.
@@ -2243,7 +2486,77 @@ mod tests {
             right: 50,
             bottom: 50,
         };
-        assert_eq!(place_pill_idle(tiny, 68, 22, WORK), (10, 12));
+        assert_eq!(
+            pill_idle_position(None, tiny, 68, 22, NO_OFFSET, WORK),
+            (10, 12)
+        );
+    }
+
+    #[test]
+    fn pill_idle_follows_the_caret_anchor() {
+        // #164: with a TSF caret line box the pill sits just below the
+        // line at the caret x, not at the foreground window's corner.
+        let caret = Some((500, 300, 320));
+        assert_eq!(
+            pill_idle_position(caret, full_foreground(), 68, 22, NO_OFFSET, WORK),
+            (500, 320)
+        );
+    }
+
+    #[test]
+    fn pill_idle_flips_above_a_caret_at_the_bottom() {
+        // Caret near the work-area bottom: below would overflow -> above.
+        let caret = Some((500, 1000, 1020));
+        assert_eq!(
+            pill_idle_position(caret, full_foreground(), 68, 22, NO_OFFSET, WORK),
+            (500, 1000 - 22)
+        );
+    }
+
+    #[test]
+    fn pill_idle_applies_the_drag_offset() {
+        // The persisted drag nudge shifts the anchor-derived spot.
+        let caret = Some((500, 300, 320));
+        let offset = POINT { x: 10, y: -5 };
+        assert_eq!(
+            pill_idle_position(caret, full_foreground(), 68, 22, offset, WORK),
+            (510, 315)
+        );
+    }
+
+    #[test]
+    fn pill_idle_clamps_the_offset_into_the_work_area() {
+        // A caret at the right edge plus a positive offset still lands on
+        // screen (the offset can never push the pill out of the work area).
+        let caret = Some((1900, 300, 320));
+        let offset = POINT { x: 100, y: 0 };
+        assert_eq!(
+            pill_idle_position(caret, full_foreground(), 68, 22, offset, WORK),
+            (1920 - 68, 320)
+        );
+        let offset = POINT { x: -5000, y: -5000 };
+        assert_eq!(
+            pill_idle_position(caret, full_foreground(), 68, 22, offset, WORK),
+            (0, 0)
+        );
+    }
+
+    #[test]
+    fn drag_offset_is_relative_to_the_base_and_clamped() {
+        let base = (100, 100);
+        // A drag fully inside the work area persists verbatim.
+        assert_eq!(clamp_drag_offset((50, 50), base, 68, 22, WORK), (50, 50));
+        // Dragging past the right/bottom edge clamps so base+offset keeps
+        // the whole pill inside the work area.
+        assert_eq!(
+            clamp_drag_offset((5000, 5000), base, 68, 22, WORK),
+            (1920 - 68 - 100, 1040 - 22 - 100)
+        );
+        // Dragging past the left/top edge clamps to the work-area origin.
+        assert_eq!(
+            clamp_drag_offset((-500, -500), base, 68, 22, WORK),
+            (-100, -100)
+        );
     }
 
     #[test]

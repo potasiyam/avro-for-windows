@@ -2397,7 +2397,11 @@ impl TextService_Impl {
             return;
         }
         if self.mode_pill_should_show() {
-            pill.show_near_foreground();
+            // #164: with no strip on screen the pill anchors to the caret line
+            // TSF last reported (the same box the strip follows); the
+            // foreground corner stays the fallback when no anchor exists.
+            let caret = *self.caret_anchor.borrow();
+            pill.show_near_foreground(caret);
         } else {
             pill.hide();
         }
