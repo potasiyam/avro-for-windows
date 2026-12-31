@@ -1064,10 +1064,55 @@ const WM_APP_PILL_PROBE: u32 = WM_APP + 3;
 /// no work in the raw mouse frame).
 const WM_APP_PILL_MENU: u32 = WM_APP + 5;
 
-/// The one command in the pill's right-click menu: hide the pill in the
-/// foreground app (an opted-out app's pill is hidden, so there is nothing
-/// to right-click to show it again there).
+/// The pill's right-click menu commands: hide in the foreground app
+/// (an opted-out app's pill is hidden, so there is nothing to right-click
+/// to show it again there) and hide everywhere (the global switch).
 const PILL_MENU_TOGGLE_APP: usize = 1;
+const PILL_MENU_HIDE_GLOBAL: usize = 2;
+
+/// The two input modes the pill can force before hiding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mode {
+    Bangla,
+    English,
+}
+
+/// One command from the pill's right-click menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PillMenuCommand {
+    /// Hide the pill everywhere (`TouchModePill` off).
+    HideGlobal,
+    /// Hide it only in the app that was right-clicked.
+    HideForApp,
+}
+
+/// The hidden-list write a command performs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PillHiddenWrite {
+    Global,
+    App,
+}
+
+/// What a menu command does, decided without a window (unit-tested).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PillMenuAction {
+    /// Mode to force before hiding (`None` = already Bangla, nothing to do).
+    pub(crate) language_change: Option<Mode>,
+    pub(crate) write_hidden: PillHiddenWrite,
+}
+
+/// Pure menu decision (#165): hiding the pill takes away the touch way back
+/// to Bangla, so a hide while English forces Bangla first; both commands
+/// hide, globally or per app.
+fn decide_pill_menu(cmd: PillMenuCommand, current: Mode) -> PillMenuAction {
+    PillMenuAction {
+        language_change: (current == Mode::English).then_some(Mode::Bangla),
+        write_hidden: match cmd {
+            PillMenuCommand::HideGlobal => PillHiddenWrite::Global,
+            PillMenuCommand::HideForApp => PillHiddenWrite::App,
+        },
+    }
+}
 
 /// Closed (Latin) pill background — slate, matching the lang-bar closed
 /// icon (`lang_bar::make_icon`). Open uses the theme selection accent.
@@ -1694,20 +1739,33 @@ unsafe fn show_pill_app_menu(hwnd: HWND) -> LRESULT {
         // different app than the one the user right-clicked.
         // An app in the hidden list has its pill hidden, so it cannot be
         // right-clicked: this menu only ever offers to hide.
-        let label = format!("Hide in {display}");
+        let app_label = format!("Hide in {display}");
+        let global_label = "Hide pill";
         let Ok(menu) = CreatePopupMenu() else {
             return LRESULT(0); // no menu this click; the next right-click retries
         };
-        let label: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
-        if AppendMenuW(
+        let app_label: Vec<u16> = app_label.encode_utf16().chain(std::iter::once(0)).collect();
+        let global_label: Vec<u16> = global_label
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let appended = AppendMenuW(
             menu,
             MENU_ITEM_FLAGS(0),
             PILL_MENU_TOGGLE_APP,
-            PCWSTR(label.as_ptr()),
+            PCWSTR(app_label.as_ptr()),
         )
-        .is_err()
-        {
-            // An itemless popup would show an empty menu: drop it instead.
+        .is_ok()
+            && AppendMenuW(
+                menu,
+                MENU_ITEM_FLAGS(0),
+                PILL_MENU_HIDE_GLOBAL,
+                PCWSTR(global_label.as_ptr()),
+            )
+            .is_ok();
+        if !appended {
+            // A half-built popup would show fewer commands than it means:
+            // drop it instead.
             let _ = DestroyMenu(menu);
             return LRESULT(0);
         }
@@ -1739,19 +1797,24 @@ unsafe fn show_pill_app_menu(hwnd: HWND) -> LRESULT {
             return LRESULT(0);
         }
         let state = &*(p as *const PillState);
-        if chosen.0 as usize == PILL_MENU_TOGGLE_APP {
-            // set_* returns true when the app was already listed - report
-            // whether this click actually changed the list, not a no-op.
-            let already = crate::settings::load_touch_pill_hidden_apps()
-                .iter()
-                .any(|a| a.eq_ignore_ascii_case(&exe));
-            if crate::settings::set_touch_pill_hidden_app(&exe, true) {
-                crate::alog!("pill: app opt-out hidden=true changed={}", !already);
-            }
+        let svc = &*state.svc;
+        let cmd = match chosen.0 as usize {
+            PILL_MENU_TOGGLE_APP => Some(PillMenuCommand::HideForApp),
+            PILL_MENU_HIDE_GLOBAL => Some(PillMenuCommand::HideGlobal),
+            _ => None,
+        };
+        if let Some(cmd) = cmd {
+            let current = if svc.is_compartment_open() {
+                Mode::Bangla
+            } else {
+                Mode::English
+            };
+            svc.apply_pill_menu_action(decide_pill_menu(cmd, current), &exe);
+        } else {
+            // Re-sync on a plain dismissal too: the menu deferred
+            // foreground/probe events while it was open.
+            svc.sync_mode_pill_visibility();
         }
-        // Re-sync on EVERY exit path: the menu deferred foreground/probe
-        // events while it was open, and a plain dismissal must apply them.
-        (&*state.svc).sync_mode_pill_visibility();
         LRESULT(0)
     }
 }
@@ -2556,6 +2619,35 @@ mod tests {
         assert_eq!(
             clamp_drag_offset((-500, -500), base, 68, 22, WORK),
             (-100, -100)
+        );
+    }
+
+    #[test]
+    fn pill_menu_hide_forces_bangla_from_english() {
+        // #165: hiding the pill removes the touch way back to Bangla, so a
+        // hide while English must switch to Bangla - for BOTH commands.
+        for cmd in [PillMenuCommand::HideGlobal, PillMenuCommand::HideForApp] {
+            let action = decide_pill_menu(cmd, Mode::English);
+            assert_eq!(action.language_change, Some(Mode::Bangla));
+        }
+    }
+
+    #[test]
+    fn pill_menu_hide_keeps_the_mode_when_already_bangla() {
+        for cmd in [PillMenuCommand::HideGlobal, PillMenuCommand::HideForApp] {
+            assert_eq!(decide_pill_menu(cmd, Mode::Bangla).language_change, None);
+        }
+    }
+
+    #[test]
+    fn pill_menu_commands_write_their_own_hidden_list() {
+        assert_eq!(
+            decide_pill_menu(PillMenuCommand::HideGlobal, Mode::Bangla).write_hidden,
+            PillHiddenWrite::Global
+        );
+        assert_eq!(
+            decide_pill_menu(PillMenuCommand::HideForApp, Mode::Bangla).write_hidden,
+            PillHiddenWrite::App
         );
     }
 

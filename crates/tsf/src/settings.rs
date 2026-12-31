@@ -198,6 +198,18 @@ fn touch_pill_from_getter(get: impl Fn(&str) -> Option<String>) -> bool {
     }
 }
 
+/// Write the global pill switch (`TouchModePill`, YES/NO) - the SAME value
+/// the settings app's Language & Keys toggle writes, so the pill's
+/// right-click "Hide pill" and that toggle are one switch, not two (the
+/// toggle is the documented re-show path).
+pub fn set_touch_pill_enabled(enabled: bool) -> bool {
+    let Ok(key) = CURRENT_USER.create(APP_KEY) else {
+        return false;
+    };
+    key.set_string(sd::KEY_TOUCH_MODE_PILL, if enabled { "YES" } else { "NO" })
+        .is_ok()
+}
+
 /// Per-app pill opt-out (`TouchModePillHiddenApps` REG_SZ, comma-separated
 /// executable file names matched case-insensitively). Absent = no per-app
 /// opt-outs. The global `TouchModePill` still decides whether the pill exists
@@ -988,6 +1000,18 @@ mod tests {
         assert!(touch_pill_from_getter(|_| Some("yes".into())));
         assert!(!touch_pill_from_getter(|_| Some("NO".into())));
         assert!(!touch_pill_from_getter(|_| Some("0".into())));
+    }
+
+    #[test]
+    fn touch_pill_switch_round_trips_in_the_hive() {
+        // #165: the pill's right-click "Hide pill" writes the SAME
+        // TouchModePill value the settings app's toggle writes, so the two
+        // are one switch (and the toggle is the re-show path).
+        let _restore = HiveRestore(sd::KEY_TOUCH_MODE_PILL, hive_value(sd::KEY_TOUCH_MODE_PILL));
+        assert!(set_touch_pill_enabled(false));
+        assert!(!load_touch_pill_enabled());
+        assert!(set_touch_pill_enabled(true));
+        assert!(load_touch_pill_enabled());
     }
 
     /// The version counter must treat an absent hive/value as 0 and never
