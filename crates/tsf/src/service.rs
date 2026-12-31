@@ -38,6 +38,26 @@ fn bounded_candidates(all: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// Caption row of the candidate strip (#163): the Latin buffer is only a
+/// useful caption when the "Latin preview while typing" setting is ON, and
+/// only when it is not already one of the candidate rows (Engine::compose
+/// appends the raw English as the last row, so the caption would duplicate
+/// it). Predicting keeps its own window content: no caption.
+fn latin_caption(
+    predicting: bool,
+    latin_preedit: bool,
+    buffer: &str,
+    candidates: &[String],
+) -> Option<String> {
+    if predicting || !latin_preedit {
+        return None;
+    }
+    if candidates.iter().any(|c| c == buffer) {
+        return None;
+    }
+    Some(buffer.to_string())
+}
+
 /// One committed word captured BEFORE `engine.commit()` clears the buffer.
 /// `output` is the Bangla text that actually landed in the document — the
 /// shell's "text covered by the range" contract is checked against it, so a
@@ -2559,19 +2579,19 @@ impl TextService_Impl {
             if new_word {
                 window.reset_view();
             }
-            // Caption row: the English buffer (classic lblPreview) in
-            // Bangla-preedit hosts. Latin-preedit hosts pass None — the
-            // inline preedit already shows the typed Latin; the selected
-            // candidate row shows the Bangla.
-            let caption: Option<&str> = if predicting || self.latin_preedit() {
-                None
-            } else {
-                Some(engine.buffer())
-            };
+            // Caption row (#163): follows the Latin-preedit setting instead
+            // of inverting it, and never repeats a row Engine::compose
+            // already put in the list.
+            let caption = latin_caption(
+                predicting,
+                self.latin_preedit(),
+                engine.buffer(),
+                engine.last_candidates(),
+            );
             window.update(
                 engine.last_candidates(),
                 engine.selected_index(),
-                caption,
+                caption.as_deref(),
                 predicting,
             );
             let follow = engine.options.follow_caret;
@@ -3056,6 +3076,40 @@ mod tests {
         assert_eq!(vk_to_char_with_shift(0x5A, false), 'z');
         assert_eq!(vk_to_char_with_shift(0x30, false), '0');
         assert_eq!(vk_to_char_with_shift(0x39, false), '9');
+    }
+
+    // #163: the caption row follows the "Latin preview while typing"
+    // setting. Before the fix it was inverted (shown exactly when the
+    // setting was OFF).
+    #[test]
+    fn latin_caption_follows_the_latin_preedit_setting() {
+        let candidates = vec!["আমি".to_string(), "আমার".to_string()];
+        assert_eq!(latin_caption(false, false, "ami", &candidates), None);
+        assert_eq!(
+            latin_caption(false, true, "ami", &candidates),
+            Some("ami".to_string())
+        );
+    }
+
+    // #163: Engine::compose appends the raw English as the last candidate
+    // row, so a caption equal to any row would render the buffer twice.
+    #[test]
+    fn latin_caption_hides_a_buffer_already_shown_as_a_candidate_row() {
+        let candidates = vec!["আমি".to_string(), "ami".to_string()];
+        assert_eq!(latin_caption(false, true, "ami", &candidates), None);
+        // A buffer no row shows still gets its caption.
+        assert_eq!(
+            latin_caption(false, true, "amix", &candidates),
+            Some("amix".to_string())
+        );
+    }
+
+    // #163: predicting keeps the pre-existing rule - no caption row.
+    #[test]
+    fn latin_caption_is_none_while_predicting() {
+        let candidates = vec!["আমি".to_string()];
+        assert_eq!(latin_caption(true, false, "ami", &candidates), None);
+        assert_eq!(latin_caption(true, true, "ami", &candidates), None);
     }
 
     // #136: the real vk_to_char path reads the machine's Shift/CapsLock
