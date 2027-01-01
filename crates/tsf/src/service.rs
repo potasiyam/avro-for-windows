@@ -324,6 +324,18 @@ fn advise_then_force_open(
     }
 }
 
+/// Pure verdict of one OPENCLOSE write: is the requested value in force?
+/// A read-back that disagrees with `want` wins over a successful SetValue
+/// (a compartment can accept the call and keep its value); an unreadable
+/// read-back falls back to the write's own HRESULT. `written=false` with
+/// `readback=Some(want)` is still success: the value was already there.
+fn openclose_took(written: bool, readback: Option<bool>, want: bool) -> bool {
+    match readback {
+        Some(got) => got == want,
+        None => written,
+    }
+}
+
 /// VT_I4 extraction for compartment values (VT_EMPTY = unset -> None).
 fn variant_i32(v: &windows::Win32::System::Variant::VARIANT) -> Option<i32> {
     use windows::Win32::System::Variant::{VARENUM, VT_I4};
@@ -2278,24 +2290,51 @@ impl TextService_Impl {
         self.keyboard_disabled.get()
     }
 
-    /// Flip the OPENCLOSE compartment (language-bar click). The OnChange
-    /// sink updates the cell + refreshes the icon on success.
+    /// Flip the OPENCLOSE compartment (language-bar / pill click).
     pub(crate) fn toggle_openclose(&self) {
+        self.set_openclose(!self.compartment_open.get());
+    }
+
+    /// Set the OPENCLOSE compartment to `open` (true = Bangla conversion) and
+    /// report whether that value is in force afterwards. SetValue's HRESULT
+    /// is checked, then the value is READ BACK: a compartment can accept the
+    /// call and keep its value, and the cached cell alone is not proof.
+    fn set_openclose(&self, open: bool) -> bool {
         let comp = self.openclose.borrow().clone(); // bind first (hygiene)
         let Some(comp) = comp else {
-            // No compartment (shouldn't happen): flip the cell directly.
-            let open = !self.compartment_open.get();
-            self.compartment_open.set(open);
-            crate::settings::publish_mode_open(open);
-            self.sync_composed_mode();
-            return;
+            // No compartment (shouldn't happen): record the answer directly.
+            self.apply_openclose(open);
+            return true;
         };
-        let open = !self.compartment_open.get();
         let var = windows::Win32::System::Variant::VARIANT::from(if open { 1i32 } else { 0i32 });
-        // SAFETY: COM call on an interface obtained/validated above in the same function; out-params are locals; failures are handled, never unwrapped.
-        unsafe {
-            let _ = comp.SetValue(0, &var);
+        // SAFETY: COM calls on an interface obtained/validated above in the same function; out-params are locals; failures are handled, never unwrapped.
+        let (written, readback) = unsafe {
+            let written = comp.SetValue(0, &var).is_ok();
+            let readback = comp
+                .GetValue()
+                .ok()
+                .and_then(|v| variant_i32(&v))
+                .map(|v| v != 0);
+            (written, readback)
+        };
+        // Keep the cell honest with what the compartment actually holds: the
+        // OnChange sink does this on a real change, this covers a stale cell
+        // when the value did not change (so no OnChange fires).
+        if let Some(got) = readback {
+            if got != self.compartment_open.get() {
+                self.apply_openclose(got);
+            }
         }
+        openclose_took(written, readback, open)
+    }
+
+    /// Record one OPENCLOSE answer in the cell, the tray mirror and the pill
+    /// face (the no-compartment path; the OnChange sink does this for real
+    /// changes).
+    fn apply_openclose(&self, open: bool) {
+        self.compartment_open.set(open);
+        crate::settings::publish_mode_open(open);
+        self.sync_composed_mode();
     }
 
     /// Re-query icon/tooltip/status after a compartment change.
@@ -2439,7 +2478,11 @@ impl TextService_Impl {
             return;
         }
         if self.mode_pill_should_show() {
-            pill.show_near_foreground();
+            // #164: with no strip on screen the pill anchors to the caret line
+            // TSF last reported (the same box the strip follows); the
+            // foreground corner stays the fallback when no anchor exists.
+            let caret = *self.caret_anchor.borrow();
+            pill.show_near_foreground(caret);
         } else {
             pill.hide();
         }
@@ -2450,6 +2493,13 @@ impl TextService_Impl {
     /// Shared by `sync_mode_pill_visibility` and the candidate strip's
     /// anchor path, so typing in an opted-out app cannot re-show the pill.
     fn mode_pill_should_show(&self) -> bool {
+        // The global switch is part of the decision, not just creation: a
+        // "Hide pill" from the pill menu (TouchModePill=NO) takes effect on
+        // the very next sync, before the settings-version reload destroys
+        // the window.
+        if !crate::settings::load_touch_pill_enabled() {
+            return false;
+        }
         // SAFETY: pointerless Win32 thread/state query; nothing to violate.
         let self_tid = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
         let (fg_tid, fg_pid) = crate::candidate_window::foreground_owner();
@@ -2461,6 +2511,52 @@ impl TextService_Impl {
             self.pill_editable_context.get(),
             crate::candidate_window::pill_hidden_for_foreground_pid(fg_pid),
         )
+    }
+
+    /// Apply one pill right-click command (#165): force the mode the pure
+    /// decision asks for through the SAME OPENCLOSE path the pill click and
+    /// the language bar use, then perform the hidden-list write.
+    pub(crate) fn apply_pill_menu_action(
+        &self,
+        action: crate::candidate_window::PillMenuAction,
+        app_exe: &str,
+    ) {
+        use crate::candidate_window::{Mode, PillHiddenWrite};
+        if action.language_change == Some(Mode::Bangla) {
+            self.force_bangla_mode();
+        }
+        match action.write_hidden {
+            PillHiddenWrite::Global => {
+                if crate::settings::set_touch_pill_enabled(false) {
+                    crate::alog!("pill: global hide written");
+                }
+            }
+            PillHiddenWrite::App => {
+                // set_* returns true when the app was already listed -
+                // report whether this click actually changed the list.
+                let already = crate::settings::load_touch_pill_hidden_apps()
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(app_exe));
+                if crate::settings::set_touch_pill_hidden_app(app_exe, true) {
+                    crate::alog!("pill: app opt-out hidden=true changed={}", !already);
+                }
+            }
+        }
+        // Re-sync on every path: the menu deferred foreground/probe events
+        // while it was open, and the writes above change the answer.
+        self.sync_mode_pill_visibility();
+    }
+
+    /// Force Bangla conversion ON (#165): an idempotent SET, not a toggle -
+    /// a stale cached cell must not leave the user in English with the pill
+    /// hidden. [`Self::set_openclose`] checks the write's HRESULT and the
+    /// read-back; a refusal is logged because the pill is gone afterwards.
+    /// (The layout-vs-OPENCLOSE leg is separate: this is the in-DLL switch
+    /// the pill click and language bar use, not the config exe's TIP switch.)
+    fn force_bangla_mode(&self) {
+        if !self.set_openclose(true) {
+            crate::alog!("pill: force Bangla refused by the compartment");
+        }
     }
 
     /// Apply our display attribute to the composition range so hosts style
@@ -3264,6 +3360,20 @@ mod tests {
         assert!(advise_then_force_open(|| {}, || false, true));
         // Successful write: the forced value wins even from closed.
         assert!(advise_then_force_open(|| {}, || true, false));
+    }
+
+    // #165 review: forcing Bangla must be an idempotent SET with an honest
+    // verdict - a successful SetValue alone is not proof (the compartment can
+    // accept the call and keep its value), and an already-Bangla compartment
+    // counts as success even when the write itself was refused.
+    #[test]
+    fn openclose_verdict_prefers_the_read_back_over_the_write() {
+        assert!(openclose_took(true, Some(true), true));
+        assert!(!openclose_took(true, Some(false), true)); // silently refused
+        assert!(openclose_took(false, Some(true), true)); // already there
+        assert!(!openclose_took(false, Some(false), true));
+        assert!(openclose_took(true, None, true)); // unreadable: trust write
+        assert!(!openclose_took(false, None, true));
     }
 
     #[test]
