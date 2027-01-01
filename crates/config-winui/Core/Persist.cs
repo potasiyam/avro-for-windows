@@ -521,7 +521,13 @@ public static class Persist
     public static bool SetStartsWithWindows(bool on)
     {
         using var app = Registry.CurrentUser.CreateSubKey(AppKey);
-        app?.SetValue(StartupChoiceValue, on ? "1" : "0", RegistryValueKind.String);
+        if (app is not null)
+        {
+            app.SetValue(StartupChoiceValue, on ? "1" : "0", RegistryValueKind.String);
+            // #173: every hive write refreshes the AppContainer-readable
+            // mirror, or a UWP host would keep reading the old choice.
+            SettingsMirror.Sync();
+        }
         var exe = HostExe();
         if (exe is null || !IsInstalledHost(exe))
         {

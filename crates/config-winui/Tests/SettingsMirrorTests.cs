@@ -84,14 +84,87 @@ public class SettingsMirrorTests
     }
 
     [Fact]
-    public void PrepareDirectory_grants_read_only_to_both_package_sids()
+    public void HasReparsePoint_is_false_for_a_missing_path_and_a_plain_directory()
+    {
+        var missing = Path.Combine(Path.GetTempPath(), "avro_mirror_missing_" + Guid.NewGuid().ToString("N"));
+        Assert.False(SettingsMirror.HasReparsePoint(missing), "a not-yet-created component is not a reparse point");
+
+        var dir = Path.Combine(Path.GetTempPath(), "avro_mirror_plain_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            Assert.False(SettingsMirror.HasReparsePoint(dir), "a plain directory is not a reparse point");
+            Assert.False(SettingsMirror.HasReparsePoint(Path.Combine(dir, SettingsMirror.FileName)),
+                "a missing file under a plain directory is not a reparse point");
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void OwnerIsCurrentUser_accepts_only_the_process_user()
+    {
+        Assert.True(SettingsMirror.OwnerIsCurrentUser(WindowsIdentity.GetCurrent().User));
+        Assert.False(SettingsMirror.OwnerIsCurrentUser(
+            new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null)));
+        Assert.False(SettingsMirror.OwnerIsCurrentUser(null));
+    }
+
+    [Fact]
+    public void PrepareDirectory_refuses_a_leaf_owned_by_another_principal()
+    {
+        // The leaf under ProgramData can be pre-created by another local user;
+        // its owner keeps implicit WRITE_DAC, so the mirror must refuse it
+        // rather than write inside it.
+        var dir = Path.Combine(Path.GetTempPath(), "avro_mirror_owner_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var info = new DirectoryInfo(dir);
+        var original = info.GetAccessControl().GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+        try
+        {
+            var acl = info.GetAccessControl();
+            try
+            {
+                acl.SetOwner(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null));
+                info.SetAccessControl(acl);
+            }
+            catch (Exception e) when (e is UnauthorizedAccessException or PrivilegeNotHeldException or IOException)
+            {
+                // The machine refuses the owner change: the pure
+                // OwnerIsCurrentUser test still covers the decision.
+                return;
+            }
+            Assert.False(SettingsMirror.PrepareDirectory(dir),
+                "a leaf owned by another principal must be refused, not re-ACLed");
+        }
+        finally
+        {
+            try
+            {
+                var acl = info.GetAccessControl();
+                if (original is not null)
+                {
+                    acl.SetOwner(original);
+                    info.SetAccessControl(acl);
+                }
+            }
+            catch { }
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void PrepareDirectory_sets_a_protected_dacl_with_read_only_package_access()
     {
         var dir = Path.Combine(Path.GetTempPath(), "avro_mirror_acl_test_" + Guid.NewGuid().ToString("N"));
         try
         {
-            SettingsMirror.PrepareDirectory(dir);
-            SettingsMirror.PrepareDirectory(dir); // idempotent: no duplicate ACEs
+            Assert.True(SettingsMirror.PrepareDirectory(dir));
+            Assert.True(SettingsMirror.PrepareDirectory(dir)); // idempotent: no duplicate ACEs
             var acl = new DirectoryInfo(dir).GetAccessControl();
+            Assert.True(acl.AreAccessRulesProtected, "inherited ACEs (ProgramData Everyone) must be dropped");
             var rules = acl.GetAccessRules(true, true, typeof(SecurityIdentifier))
                 .Cast<FileSystemAccessRule>()
                 .Where(r => r.AccessControlType == AccessControlType.Allow)
@@ -102,6 +175,17 @@ public class SettingsMirrorTests
                 Assert.Single(matches);
                 Assert.Equal(FileSystemRights.ReadAndExecute, matches[0].FileSystemRights & FileSystemRights.ReadAndExecute);
                 Assert.Equal(0, (int)(matches[0].FileSystemRights & FileSystemRights.Write));
+            }
+            foreach (var sid in new[]
+            {
+                WindowsIdentity.GetCurrent().User!,
+                new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+                new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+            })
+            {
+                var matches = rules.Where(r => r.IdentityReference.Equals(sid)).ToList();
+                Assert.Single(matches);
+                Assert.Equal(FileSystemRights.FullControl, matches[0].FileSystemRights);
             }
         }
         finally
