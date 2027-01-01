@@ -297,7 +297,18 @@
          appears in Win+Space the moment setup finishes. The elevated
          registration above is machine-wide; this adds the TIP to THIS user's
          enabled-input list via input.dll!InstallLayoutOrTip. (The enable-tip
-         flag moved to the host when the egui exe was removed 2026-10-26.) -->
+         flag moved to the host when the egui exe was removed 2026-10-26.)
+         The host's enable-tip branch ALSO calls persist::sync_startup_entry()
+         (#152): belt-and-braces beside StartHost below (which starts the tray
+         host right after install - the host re-asserts the Run entry itself
+         at startup, so a quiet install is not left without one). Careful: on
+         a fresh install the ARP entry is published AFTER this CA, and
+         sync_startup_entry only writes for a host under a published
+         InstallLocation - so the call may write nothing here; StartHost/host
+         startup stays the effective path unless an install log proves
+         otherwise. No test pins the call (it touches the real registry): this
+         comment and the one at the branch in crates/host/src/main.rs are the
+         record - keep them in sync. -->
     <CustomAction Id="EnableTIP"
                   Directory="INSTALLFOLDER"
                   ExeCommand="&quot;[INSTALLFOLDER]AvroKeyboardHost.exe&quot; --enable-tip"

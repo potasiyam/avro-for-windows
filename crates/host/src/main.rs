@@ -3583,6 +3583,15 @@ fn main() {
     // Win+Space list.
     if std::env::args().any(|a| a == "--enable-tip") {
         let _ = avro_keyboard_config::input_list::ensure_tip_enabled();
+        // #152: the EnableTIP CA runs impersonated as the installing user, so
+        // it can also sync the "Start with Windows" Run entry. sync_startup_entry
+        // honors the user's opt-out and points the entry at this installed exe;
+        // on a fresh install the ARP entry may not be published yet, so this
+        // can be a no-op there (StartHost / the startup sync below are the
+        // effective path). No test pins this call - the EnableTIP CA comment in
+        // crates/installer/wix/main.wxs is the other half of the record; keep
+        // them in sync.
+        let _ = persist::sync_startup_entry();
         return;
     }
     // MSI uninstall custom-action mode (impersonated, same as above): take
