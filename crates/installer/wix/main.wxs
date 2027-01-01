@@ -297,7 +297,14 @@
          appears in Win+Space the moment setup finishes. The elevated
          registration above is machine-wide; this adds the TIP to THIS user's
          enabled-input list via input.dll!InstallLayoutOrTip. (The enable-tip
-         flag moved to the host when the egui exe was removed 2026-10-26.) -->
+         flag moved to the host when the egui exe was removed 2026-10-26.)
+         The host's --enable-tip branch ALSO syncs the Start-with-Windows Run
+         entry (#152) - a silent install never shows the bundle's Launch
+         button, so the tray host would otherwise not run until the next
+         logon. That call has no hermetic unit test (main() has no seam and
+         the branch touches the real registry): this comment and the one at
+         the branch in crates/host/src/main.rs are the record - keep them in
+         sync when either side changes. -->
     <CustomAction Id="EnableTIP"
                   Directory="INSTALLFOLDER"
                   ExeCommand="&quot;[INSTALLFOLDER]AvroKeyboardHost.exe&quot; --enable-tip"
