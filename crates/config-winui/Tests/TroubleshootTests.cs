@@ -242,10 +242,10 @@ public class TroubleshootChecksTests
     [Fact]
     public void InputProfile_layout_matches_the_native_struct()
     {
-        // TF_INPUTPROCESSORPROFILE: 4 + 2 + pad2 + 16 + 16 + 16 + 8 (x64) = 64.
-        // A wrong size would corrupt the stack when the vtable slot writes
-        // through the out parameter.
-        Assert.Equal(64, Marshal.SizeOf<SwitchInterop.InputProfile>());
+        // TF_INPUTPROCESSORPROFILE: 4 + 2 + pad2 + 16 + 16 + 16 + 8 + 4 +
+        // pad4 + 8 + 4 + pad4 (x64) = 88. A wrong size would corrupt the stack
+        // when the vtable slot writes through the out parameter.
+        Assert.Equal(88, Marshal.SizeOf<SwitchInterop.InputProfile>());
     }
 
 
@@ -324,5 +324,39 @@ public class TroubleshootChecksTests
         // No action when the row is healthy.
         Assert.Null(TroubleshootChecks.ActionFor("registration", Health.Status.Ok));
         Assert.Null(TroubleshootChecks.ActionFor("host", Health.Status.Ok));
+    }
+
+    // ---- #176: exact TSF profile + focused-child language switch --------
+
+    [Fact]
+    public void IsAvroProfile_requires_hr_ok_and_both_avro_guids()
+    {
+        var avro = new SwitchInterop.InputProfile
+        {
+            Clsid = SwitchInterop.ClsidAvro,
+            GuidProfile = SwitchInterop.ProfileAvro,
+            Langid = 0x0845,
+        };
+        Assert.True(SwitchInterop.IsAvroProfile((0, avro)));
+        Assert.False(SwitchInterop.IsAvroProfile((-1, avro))); // unreadable session
+        Assert.False(SwitchInterop.IsAvroProfile((0, avro with { Clsid = Guid.Empty })));
+        Assert.False(SwitchInterop.IsAvroProfile((0, avro with { GuidProfile = Guid.Empty })));
+        // A Bengali langid with a foreign profile is NOT Avro.
+        Assert.False(SwitchInterop.IsAvroProfile((0, new SwitchInterop.InputProfile
+        {
+            Clsid = Guid.NewGuid(),
+            GuidProfile = Guid.NewGuid(),
+            Langid = 0x0445,
+        })));
+    }
+
+    [Fact]
+    public void LanguageChangeTargets_includes_the_focused_child_when_distinct()
+    {
+        var top = new IntPtr(100);
+        var child = new IntPtr(200);
+        Assert.Equal(new[] { top }, SwitchInterop.LanguageChangeTargets(top, IntPtr.Zero));
+        Assert.Equal(new[] { top }, SwitchInterop.LanguageChangeTargets(top, top));
+        Assert.Equal(new[] { top, child }, SwitchInterop.LanguageChangeTargets(top, child));
     }
 }

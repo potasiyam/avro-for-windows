@@ -30,6 +30,11 @@ public static class TypingSelfTest
         var hkl = BanglaHkl();
         if (hkl == IntPtr.Zero)
             return new Outcome(Result.NotApplicable, "", "no_bangla_hkl");
+        // #176: activate Avro's exact TSF profile through the same path the
+        // app's Switch-to-Bangla button uses. A Bangla *layout* alone can set
+        // the langid while a non-Avro TIP (or no TIP) passes Latin keys.
+        if (!SwitchInterop.SwitchToBangla())
+            return new Outcome(Result.Fail, "", "avro_activate_failed");
         // Win11 notepad.exe opens a TAB in the running process, so a fresh
         // pid set would be empty and our keys would land in the user's own
         // document. Diff window HANDLES instead (#143): the probe window is
@@ -43,15 +48,37 @@ public static class TypingSelfTest
         var hwnd = launched.Hwnd;
         try
         {
-            if (!SwitchInterop.PostInputLangChange(hwnd, hkl))
-                return new Outcome(Result.NotApplicable, "", "post_refused");
-            // Poll the thread's HKL instead of a fixed sleep: the TIP announce
-            // can lag far past any hardcoded budget on a slow machine.
             var tid = GetWindowThreadProcessId(hwnd, out _);
-            if (!WaitUntil(() => ((long)GetKeyboardLayout(tid) & 0xFFFF) == ((long)hkl & 0xFFFF), 4000))
+            var wantedLangid = (long)hkl & 0xFFFF;
+            var hklReady = false;
+            var profileReady = false;
+            // Mirror the app's switch path (#176): post WM_INPUTLANGCHANGEREQUEST
+            // to the top-level frame AND the focused edit child, and require
+            // BOTH the thread's Bangla HKL and Avro's active TSF profile before
+            // sending any keys. A langid-only wait accepted any bn-* layout.
+            for (var attempt = 0; attempt < 3; attempt++)
+            {
+                if (!SwitchInterop.PostInputLangChangeToFocused(hwnd, hkl))
+                    return new Outcome(Result.NotApplicable, "", "post_refused");
+                if (WaitUntil(() =>
+                {
+                    hklReady = ((long)GetKeyboardLayout(tid) & 0xFFFF) == wantedLangid;
+                    profileReady = SwitchInterop.IsAvroProfile(SwitchInterop.ActiveProfile());
+                    return hklReady && profileReady;
+                }, 2500))
+                    break;
+                SwitchInterop.SwitchToBangla();
+            }
+            if (!hklReady)
                 return new Outcome(Result.NotApplicable, "", "hkl_not_taken");
+            if (!profileReady)
+                return new Outcome(Result.Fail, "", "avro_profile_inactive");
             SetForegroundWindow(hwnd);
             Thread.Sleep(250);
+            // SetForegroundWindow can be refused (another app owns the focus);
+            // refuse the probe instead of sending AMI to the wrong window.
+            if (GetForegroundWindow() != hwnd)
+                return new Outcome(Result.NotApplicable, "", "foreground_refused");
             foreach (var ch in ProbeKeys.ToUpperInvariant())
             {
                 // Focus can move mid-probe (notification, Alt+Tab) - re-check
@@ -63,11 +90,11 @@ public static class TypingSelfTest
             // Space commits the composition - the title shows committed text.
             SendKey(0x20);
             var readBack = WaitForReadBack(hwnd, 5000);
+            var passed = TroubleshootChecks.TypingVerdict(readBack, Expected) == Health.Status.Ok;
             return new Outcome(
-                TroubleshootChecks.TypingVerdict(readBack, Expected) == Health.Status.Ok
-                    ? Result.Pass
-                    : Result.Fail,
-                readBack);
+                passed ? Result.Pass : Result.Fail,
+                readBack,
+                passed ? "" : "tip_not_composing");
         }
         finally
         {
