@@ -16,5 +16,6 @@ public class SwitchInteropPinTests
         Assert.Equal(3, SwitchInterop.SlotActivateProfile);
         Assert.Equal(10, SwitchInterop.SlotGetActiveProfile);
         Assert.Equal(17, SwitchInterop.SlotEnableLanguageProfile);
+        Assert.Equal(18, SwitchInterop.SlotIsEnabledLanguageProfile);
     }
 }

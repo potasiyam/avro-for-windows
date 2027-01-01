@@ -150,4 +150,49 @@ public class RepairTargetTests
         }
         finally { Directory.Delete(root, recursive: true); }
     }
+
+    // ---- #177: TSF-first Keyboard list probe -------------------------------
+
+    [Fact]
+    public void Input_list_uses_tsf_when_it_answers_even_if_the_registry_key_is_absent()
+    {
+        var ok = Health.InputListProbe(true, null, "bn-BD");
+        Assert.Equal(Health.Status.Ok, ok.Status);
+        Assert.Contains("Bangla (Bangladesh) - Avro", ok.Detail);
+        Assert.Contains("TSF", ok.Detail);
+
+        var disabled = Health.InputListProbe(false, 1, "bn-IN");
+        Assert.Equal(Health.Status.Fail, disabled.Status);
+        Assert.Contains("Bangla (India) - Avro", disabled.Detail);
+        Assert.Contains("TSF", disabled.Detail);
+        // Never a raw registry value name in the detail.
+        Assert.DoesNotContain(TipInterop.BanglaTipString("bn-IN"), disabled.Detail);
+    }
+
+    [Fact]
+    public void Input_list_falls_back_to_the_registry_only_when_tsf_cannot_answer()
+    {
+        var ok = Health.InputListProbe(null, 1, "bn-BD");
+        Assert.Equal(Health.Status.Ok, ok.Status);
+        Assert.Contains("registry", ok.Detail);
+
+        var absent = Health.InputListProbe(null, null, "bn-BD");
+        Assert.Equal(Health.Status.Unknown, absent.Status);
+        Assert.Contains("Bangla (Bangladesh) - Avro", absent.Detail);
+        Assert.DoesNotContain(TipInterop.BanglaTipString("bn-BD"), absent.Detail);
+        // Unknown offers no Repair verb - only a real Fail does.
+        Assert.Null(TroubleshootChecks.ActionFor("input_list", absent.Status));
+
+        // A present-but-disabled registry value is real evidence -> Fail + Repair.
+        var off = Health.InputListProbe(null, 0, "bn-BD");
+        Assert.Equal(Health.Status.Fail, off.Status);
+        Assert.Equal(Strings.S("btn_repair"), TroubleshootChecks.ActionFor("input_list", off.Status));
+    }
+
+    [Fact]
+    public void Keyboard_name_matches_the_selected_locale()
+    {
+        Assert.Equal("Bangla (Bangladesh) - Avro", Health.KeyboardName("bn-BD"));
+        Assert.Equal("Bangla (India) - Avro", Health.KeyboardName("bn-IN"));
+    }
 }
