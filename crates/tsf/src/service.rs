@@ -38,6 +38,34 @@ fn bounded_candidates(all: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// Seam input for the caption row (#163). Named fields instead of bare bools
+/// so swapping `predicting` and `latin_preedit` at the call site is a
+/// compile error, not a silently passing test.
+struct CaptionInput<'a> {
+    predicting: bool,
+    latin_preedit: bool,
+    buffer: &'a str,
+    candidates: &'a [String],
+}
+
+/// Caption row of the candidate strip (#163): the Latin buffer is only a
+/// useful caption when the "Latin preview while typing" setting is ON, and
+/// only when it is not already one of the candidate rows. On the normal path
+/// Engine::compose appends the raw English as the last row, so the caption
+/// would duplicate it; the no-db/OnlyChar/`show_prev_window`-off early return
+/// (`engine.rs` compose) builds only `[t1, t2]`, and that is the one path
+/// where the ON caption can still appear. Predicting keeps its own window
+/// content: no caption. An empty buffer reserves no caption height either.
+fn latin_caption(input: CaptionInput<'_>) -> Option<&str> {
+    if input.predicting || !input.latin_preedit || input.buffer.is_empty() {
+        return None;
+    }
+    if input.candidates.iter().any(|c| c == input.buffer) {
+        return None;
+    }
+    Some(input.buffer)
+}
+
 /// One committed word captured BEFORE `engine.commit()` clears the buffer.
 /// `output` is the Bangla text that actually landed in the document — the
 /// shell's "text covered by the range" contract is checked against it, so a
@@ -640,6 +668,20 @@ impl TextService {
     /// Global Latin compatibility mode, or an explicit advanced host override.
     pub(crate) fn latin_preedit(&self) -> bool {
         self.latin_preedit.get() || latin_preedit_host_override()
+    }
+
+    /// Caption row for the candidate strip at the real call site (#163):
+    /// derived from the LIVE setting and engine state, not built inline, so a
+    /// test can pin the wiring without a candidate window or a TSF host.
+    fn caption(&self, predicting: bool) -> Option<String> {
+        let engine = self.engine.borrow();
+        latin_caption(CaptionInput {
+            predicting,
+            latin_preedit: self.latin_preedit(),
+            buffer: engine.buffer(),
+            candidates: engine.last_candidates(),
+        })
+        .map(str::to_string)
     }
 
     /// Capture the single commit choke point's engine state BEFORE
@@ -2559,19 +2601,14 @@ impl TextService_Impl {
             if new_word {
                 window.reset_view();
             }
-            // Caption row: the English buffer (classic lblPreview) in
-            // Bangla-preedit hosts. Latin-preedit hosts pass None — the
-            // inline preedit already shows the typed Latin; the selected
-            // candidate row shows the Bangla.
-            let caption: Option<&str> = if predicting || self.latin_preedit() {
-                None
-            } else {
-                Some(engine.buffer())
-            };
+            // Caption row (#163): follows the Latin-preedit setting instead
+            // of inverting it, and never repeats a row Engine::compose
+            // already put in the list (see TextService::caption).
+            let caption = self.caption(predicting);
             window.update(
                 engine.last_candidates(),
                 engine.selected_index(),
-                caption,
+                caption.as_deref(),
                 predicting,
             );
             let follow = engine.options.follow_caret;
@@ -3056,6 +3093,139 @@ mod tests {
         assert_eq!(vk_to_char_with_shift(0x5A, false), 'z');
         assert_eq!(vk_to_char_with_shift(0x30, false), '0');
         assert_eq!(vk_to_char_with_shift(0x39, false), '9');
+    }
+
+    // #163: the caption row follows the "Latin preview while typing"
+    // setting. Before the fix it was inverted (shown exactly when the
+    // setting was OFF).
+    #[test]
+    fn latin_caption_follows_the_latin_preedit_setting() {
+        let candidates = vec!["আমি".to_string(), "আমার".to_string()];
+        assert_eq!(
+            latin_caption(CaptionInput {
+                predicting: false,
+                latin_preedit: false,
+                buffer: "ami",
+                candidates: &candidates,
+            }),
+            None
+        );
+        assert_eq!(
+            latin_caption(CaptionInput {
+                predicting: false,
+                latin_preedit: true,
+                buffer: "ami",
+                candidates: &candidates,
+            }),
+            Some("ami")
+        );
+    }
+
+    // #163: on the normal path Engine::compose appends the raw English as the
+    // last candidate row, so a caption equal to any row would render the
+    // buffer twice.
+    #[test]
+    fn latin_caption_hides_a_buffer_already_shown_as_a_candidate_row() {
+        let candidates = vec!["আমি".to_string(), "ami".to_string()];
+        assert_eq!(
+            latin_caption(CaptionInput {
+                predicting: false,
+                latin_preedit: true,
+                buffer: "ami",
+                candidates: &candidates,
+            }),
+            None
+        );
+        // A buffer no row shows still gets its caption.
+        assert_eq!(
+            latin_caption(CaptionInput {
+                predicting: false,
+                latin_preedit: true,
+                buffer: "amix",
+                candidates: &candidates,
+            }),
+            Some("amix")
+        );
+    }
+
+    // #163: predicting keeps the pre-existing rule - no caption row.
+    #[test]
+    fn latin_caption_is_none_while_predicting() {
+        let candidates = vec!["আমি".to_string()];
+        assert_eq!(
+            latin_caption(CaptionInput {
+                predicting: true,
+                latin_preedit: false,
+                buffer: "ami",
+                candidates: &candidates,
+            }),
+            None
+        );
+        assert_eq!(
+            latin_caption(CaptionInput {
+                predicting: true,
+                latin_preedit: true,
+                buffer: "ami",
+                candidates: &candidates,
+            }),
+            None
+        );
+    }
+
+    // #163 NIT: an empty buffer must not reserve caption height.
+    #[test]
+    fn latin_caption_is_none_for_an_empty_buffer() {
+        assert_eq!(
+            latin_caption(CaptionInput {
+                predicting: false,
+                latin_preedit: true,
+                buffer: "",
+                candidates: &[],
+            }),
+            None
+        );
+    }
+
+    // #163 review SHOULD: the seam tests above pin `latin_caption` itself, not
+    // that the call site feeds it the LIVE setting. This one drives a real
+    // TextService (constructed, never TSF-activated) with a bare engine:
+    // show_prev_window OFF keeps the compose list at [t1, t2] - the one path
+    // where an ON caption can still appear, since the normal path already
+    // appends the raw English row that the dedupe hides.
+    #[test]
+    fn caption_at_the_call_site_follows_the_live_latin_preedit_setting() {
+        let svc =
+            TextService::with_autocorrect(avro_keyboard_parser::Autocorrect::empty()).into_object();
+        let mut engine = Engine::new(EngineOptions {
+            show_prev_window: false,
+            ..Default::default()
+        });
+        for ch in "ami".chars() {
+            engine.translate(ch);
+        }
+        *svc.engine.borrow_mut() = engine;
+        let buffer = svc.engine.borrow().buffer().to_string();
+        assert!(
+            !buffer.is_empty(),
+            "the wiring test needs a composing buffer"
+        );
+        assert!(
+            !svc.engine
+                .borrow()
+                .last_candidates()
+                .iter()
+                .any(|c| c == &buffer),
+            "the fixture must not trip the duplicate-row guard"
+        );
+        // OFF: no caption - unless this machine configures an advanced-host
+        // override, which latin_preedit() ORs in.
+        svc.latin_preedit.set(false);
+        assert_eq!(svc.caption(false).is_some(), latin_preedit_host_override());
+        // ON: the buffer is the caption - the wiring under test.
+        svc.latin_preedit.set(true);
+        assert_eq!(svc.caption(false), Some(buffer));
+        // Predicting keeps its own window content: no caption.
+        assert_eq!(svc.caption(true), None);
     }
 
     // #136: the real vk_to_char path reads the machine's Shift/CapsLock
