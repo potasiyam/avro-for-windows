@@ -38,6 +38,7 @@ public static class Persist
         using var key = Registry.CurrentUser.CreateSubKey(AppKey);
         if (key is null) return false;
         key.SetValue(name, value, RegistryValueKind.String);
+        SettingsMirror.Sync(); // keep the AppContainer-readable mirror (#173) fresh
         return true;
     }
 
@@ -104,7 +105,9 @@ public static class Persist
         {
             using var key = Registry.CurrentUser.CreateSubKey(AppKey);
             if (key is null) return false;
-            return SaveOptions(o, (name, value) => key.SetValue(name, value, RegistryValueKind.String));
+            var saved = SaveOptions(o, (name, value) => key.SetValue(name, value, RegistryValueKind.String));
+            if (saved) SettingsMirror.Sync(); // #173: refresh the AppContainer-readable mirror
+            return saved;
         }
         catch
         {
@@ -318,9 +321,11 @@ public static class Persist
         if (list.Count == 0)
         {
             key.DeleteValue(KeyTouchModePillHiddenApps, throwOnMissingValue: false);
+            SettingsMirror.Sync();
             return true;
         }
         key.SetValue(KeyTouchModePillHiddenApps, string.Join(",", list), RegistryValueKind.String);
+        SettingsMirror.Sync();
         return true;
     }
 
@@ -415,6 +420,7 @@ public static class Persist
             using var defaults = Registry.CurrentUser.CreateSubKey(AppKey);
             if (defaults is null) return false;
             defaults.SetValue(Reload.SettingsVersionValue, unchecked(prevVersion + 1), RegistryValueKind.DWord);
+            SettingsMirror.Sync(); // #173: the reset is a save too
             return true;
         }
         catch

@@ -10,7 +10,9 @@ use avro_keyboard_parser::settings_defaults as sd;
 use avro_keyboard_parser::{Autocorrect, EngineOptions, PhoneticMode};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, WAIT_ABANDONED, WAIT_OBJECT_0};
-use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows::Win32::Security::{
+    GetTokenInformation, TokenElevation, TokenUser, SID, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
+};
 use windows::Win32::System::LibraryLoader::{
     GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
     GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -35,6 +37,151 @@ pub const KEY_LATIN_PREEDIT: &str = sd::KEY_LATIN_PREEDIT;
 /// them and use machine-wide/bundled data only.
 pub(crate) fn per_user_data_allowed(elevated: bool) -> bool {
     !elevated
+}
+
+/// Read one settings value: the registry hive when this process can open it,
+/// otherwise the AppContainer-readable mirror written by the settings app
+/// (#173). UWP hosts run the TIP inside an AppContainer that cannot read
+/// `HKCU\Software\OmicronLab\AvroKeyboard`, so inside them the registry is
+/// unavailable and the mirror file is the only source. Desktop hosts keep the
+/// registry path unchanged - the mirror is never consulted when the hive
+/// opens, so a stale mirror cannot shadow live settings.
+fn setting(name: &str) -> Option<String> {
+    match CURRENT_USER.open(APP_KEY) {
+        Ok(key) => key.get_string(name).ok(),
+        Err(_) => mirror::get(name),
+    }
+}
+
+/// The AppContainer-readable settings mirror (#173):
+/// `%ProgramData%\Avro Keyboard\users\<user-SID>\settings.mirror`, one
+/// `Name=Value` line per settings value (values as REG_SZ text; numeric
+/// values are parsed at the read site). The settings app writes it atomically
+/// next to the registry hive; the TIP re-reads it when its mtime changes.
+/// Chosen over JSON so the TIP needs no new dependency for a flat map.
+mod mirror {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::SystemTime;
+
+    use super::*;
+
+    pub fn path() -> Option<std::path::PathBuf> {
+        let base = std::env::var_os("PROGRAMDATA")?;
+        let sid = current_user_sid()?;
+        Some(
+            std::path::PathBuf::from(base)
+                .join("Avro Keyboard")
+                .join("users")
+                .join(sid)
+                .join("settings.mirror"),
+        )
+    }
+
+    pub fn get(name: &str) -> Option<String> {
+        let path = path()?;
+        get_from(&path, name)
+    }
+
+    /// Read one value from the mirror at `path`, re-parsing only when the
+    /// file's mtime changed (the TIP polls per keystroke).
+    pub(super) fn get_from(path: &std::path::Path, name: &str) -> Option<String> {
+        let mtime = std::fs::metadata(path).ok()?.modified().ok()?;
+        struct Cache {
+            mtime: Option<SystemTime>,
+            values: HashMap<String, String>,
+        }
+        static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+        let cache = CACHE.get_or_init(|| {
+            Mutex::new(Cache {
+                mtime: None,
+                values: HashMap::new(),
+            })
+        });
+        let mut guard = cache.lock().ok()?;
+        if guard.mtime != Some(mtime) {
+            guard.values = std::fs::read_to_string(path)
+                .map(|text| parse(&text))
+                .unwrap_or_default();
+            guard.mtime = Some(mtime);
+        }
+        guard.values.get(name).cloned()
+    }
+
+    /// Parse `Name=Value` lines; blank lines and `#` comments are skipped,
+    /// values keep everything after the first `=` (trimmed).
+    pub(super) fn parse(text: &str) -> HashMap<String, String> {
+        text.lines()
+            .filter_map(|line| {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') {
+                    return None;
+                }
+                let (name, value) = line.split_once('=')?;
+                Some((name.trim().to_string(), value.trim().to_string()))
+            })
+            .collect()
+    }
+
+    /// The current process user's SID as `S-1-5-21-...` text, or None on any
+    /// token failure (mirror simply stays unavailable then).
+    fn current_user_sid() -> Option<String> {
+        // SAFETY: the process pseudo-handle needs no release; the token handle
+        // is closed exactly once below; GetTokenInformation fills the buffer
+        // we size from the length it reports, and TOKEN_USER's SID pointer is
+        // read while that buffer is still alive.
+        unsafe {
+            use windows::Win32::Foundation::HANDLE;
+            use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+            let mut token = HANDLE::default();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+                return None;
+            }
+            let mut len = 0u32;
+            let _ = GetTokenInformation(token, TokenUser, None, 0, &mut len);
+            let mut buf = vec![0u8; len as usize];
+            let queried = len > 0
+                && GetTokenInformation(
+                    token,
+                    TokenUser,
+                    Some(buf.as_mut_ptr() as *mut core::ffi::c_void),
+                    len,
+                    &mut len,
+                )
+                .is_ok();
+            let _ = CloseHandle(token);
+            if !queried {
+                return None;
+            }
+            let user = &*(buf.as_ptr() as *const TOKEN_USER);
+            if user.User.Sid.0.is_null() {
+                return None;
+            }
+            Some(sid_to_string(&*(user.User.Sid.0 as *const SID)))
+        }
+    }
+
+    /// Format a SID without `ConvertSidToStringSidW`: `S-<rev>-<authority>`
+    /// then each sub-authority in decimal.
+    fn sid_to_string(sid: &SID) -> String {
+        let mut out = format!("S-{}", sid.Revision);
+        let mut authority: u64 = 0;
+        for byte in sid.IdentifierAuthority.Value {
+            authority = (authority << 8) | u64::from(byte);
+        }
+        out.push('-');
+        out.push_str(&authority.to_string());
+        for sub in sid
+            .SubAuthority
+            .iter()
+            .take(usize::from(sid.SubAuthorityCount))
+        {
+            out.push('-');
+            out.push_str(&sub.to_string());
+        }
+        out
+    }
 }
 
 /// Whether THIS process runs elevated (UAC token elevation), cached: the
@@ -74,8 +221,7 @@ fn probe_process_elevated() -> bool {
 /// Read the global preedit presentation choice. This is separate from
 /// `EngineOptions`: it controls the TSF host presentation, not conversion.
 pub fn load_latin_preedit() -> bool {
-    let key = CURRENT_USER.open(APP_KEY).ok();
-    latin_preedit_from_getter(|name| key.as_ref().and_then(|k| k.get_string(name).ok()))
+    latin_preedit_from_getter(setting)
 }
 
 fn latin_preedit_from_getter(get: impl Fn(&str) -> Option<String>) -> bool {
@@ -89,8 +235,7 @@ fn latin_preedit_from_getter(get: impl Fn(&str) -> Option<String>) -> bool {
 /// settings hive turns `%TEMP%\avro_debug.log` on; every other value or an
 /// absent key keeps the DLL silent. The host/config sink reads the same key.
 pub fn debug_logging() -> bool {
-    let key = CURRENT_USER.open(APP_KEY).ok();
-    debug_logging_from_getter(|name| key.as_ref().and_then(|k| k.get_string(name).ok()))
+    debug_logging_from_getter(setting)
 }
 
 fn debug_logging_from_getter(get: impl Fn(&str) -> Option<String>) -> bool {
@@ -106,18 +251,19 @@ fn debug_logging_from_getter(get: impl Fn(&str) -> Option<String>) -> bool {
 /// defaults (matching `uRegistrySettings.pas`) when the hive or a value is
 /// absent or unreadable.
 pub fn load_engine_options() -> EngineOptions {
-    let key = CURRENT_USER.open(APP_KEY).ok();
-    options_from_getter(|name| key.as_ref().and_then(|k| k.get_string(name).ok()))
+    options_from_getter(setting)
 }
 
 /// Current settings version (REG_DWORD `SettingsVersion`, bumped by the
 /// config app after every save). The DLL polls this per keystroke and
 /// reloads on change — multi-consumer by construction. 0 when absent.
 pub fn settings_version() -> u32 {
-    let Ok(key) = CURRENT_USER.open(APP_KEY) else {
-        return 0;
-    };
-    key.get_u32("SettingsVersion").unwrap_or(0)
+    match CURRENT_USER.open(APP_KEY) {
+        Ok(key) => key.get_u32("SettingsVersion").unwrap_or(0),
+        Err(_) => mirror::get("SettingsVersion")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0),
+    }
 }
 
 /// Tray-mode mirror: the DLL publishes the OPENCLOSE state as REG_DWORD
@@ -174,9 +320,7 @@ pub(crate) fn read_mode_open() -> Option<u32> {
 /// badge supersedes it. `LangBarModeButton='YES'` restores the item
 /// where a legacy bar is actually wanted (e.g. Win10 in-proc bars).
 pub fn load_langbar_item_enabled() -> bool {
-    let key = CURRENT_USER.open(APP_KEY).ok();
-    key.as_ref()
-        .and_then(|k| k.get_string("LangBarModeButton").ok())
+    setting("LangBarModeButton")
         .map(|v| matches!(v.trim().to_ascii_uppercase().as_str(), "YES" | "TRUE" | "1"))
         .unwrap_or(false)
 }
@@ -187,8 +331,7 @@ pub fn load_langbar_item_enabled() -> bool {
 /// is the opt-out (`NO`/`FALSE`/`0`); an absent or malformed value keeps
 /// the ruling default (Avro's ValidateSettings resets malformed to default).
 pub fn load_touch_pill_enabled() -> bool {
-    let key = CURRENT_USER.open(APP_KEY).ok();
-    touch_pill_from_getter(|name| key.as_ref().and_then(|k| k.get_string(name).ok()))
+    touch_pill_from_getter(setting)
 }
 
 fn touch_pill_from_getter(get: impl Fn(&str) -> Option<String>) -> bool {
@@ -219,12 +362,7 @@ pub const KEY_TOUCH_PILL_HIDDEN_APPS: &str = "TouchModePillHiddenApps";
 
 /// The persisted per-app opt-out list (lowercase exe names, order kept).
 pub fn load_touch_pill_hidden_apps() -> Vec<String> {
-    let key = CURRENT_USER.open(APP_KEY).ok();
-    pill_hidden_apps_from_raw(
-        key.as_ref()
-            .and_then(|k| k.get_string(KEY_TOUCH_PILL_HIDDEN_APPS).ok())
-            .as_deref(),
-    )
+    pill_hidden_apps_from_raw(setting(KEY_TOUCH_PILL_HIDDEN_APPS).as_deref())
 }
 
 /// Pure decode of the REG_SZ list: comma-separated, trimmed, lowercased,
@@ -1370,5 +1508,37 @@ mod tests {
                 "an invalid/absent APPDATA pack must lose discovery"
             ),
         }
+    }
+
+    #[test]
+    fn mirror_parse_reads_name_value_lines() {
+        let map = super::mirror::parse(
+            "# comment\n\nLatinPreedit=YES\nSettingsVersion = 42 \nbad line without separator\n",
+        );
+        assert_eq!(map.get("LatinPreedit").map(String::as_str), Some("YES"));
+        assert_eq!(map.get("SettingsVersion").map(String::as_str), Some("42"));
+        assert_eq!(
+            map.len(),
+            2,
+            "comments, blanks and separators-less lines are skipped"
+        );
+    }
+
+    #[test]
+    fn mirror_get_from_reloads_when_the_file_changes() {
+        let path = std::env::temp_dir().join("avro_mirror_reload_test.mirror");
+        std::fs::write(&path, "TouchModePill=NO\n").unwrap();
+        assert_eq!(
+            super::mirror::get_from(&path, "TouchModePill"),
+            Some("NO".to_string())
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::fs::write(&path, "TouchModePill=YES\n").unwrap();
+        assert_eq!(
+            super::mirror::get_from(&path, "TouchModePill"),
+            Some("YES".to_string()),
+            "a newer mtime must re-parse the mirror"
+        );
+        let _ = std::fs::remove_file(&path);
     }
 }
