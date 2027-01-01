@@ -126,6 +126,46 @@ fn restore_requires_save_candidate_to_be_on() {
     assert!(!e.last_candidates().contains(&saved));
 }
 
+/// Issue #162: picking the raw-English row remembers the English text itself
+/// (`candidate_dict[mid] = mid`). On the next compose the restore injection
+/// used to add that row right before the unconditional raw-English row, so
+/// the preview held it twice. It must appear exactly once.
+#[test]
+fn english_pick_is_not_duplicated_after_retype() {
+    let mut e = build(true, true);
+
+    let mut out = String::new();
+    for c in "ami".chars() {
+        out = e.translate(c);
+    }
+    assert_eq!(out, ami(), "baseline: the classic first row is selected");
+
+    let list = e.last_candidates();
+    let english_idx = list.len() - 1;
+    assert_eq!(
+        list[english_idx], "ami",
+        "the raw-English row is last, list: {list:?}"
+    );
+    let picked = e
+        .select_candidate(english_idx)
+        .expect("the English row is selectable");
+    assert_eq!(picked, "ami");
+    e.commit(Some(&picked));
+    e.reset();
+
+    // Retype the exact same input: the memory now holds the English row.
+    for c in "ami".chars() {
+        e.translate(c);
+    }
+
+    let list = e.last_candidates();
+    assert_eq!(
+        list.iter().filter(|c| *c == "ami").count(),
+        1,
+        "the English row must appear exactly once, list: {list:?}"
+    );
+}
+
 /// SmartRank is a PRODUCT default (ON): a remembered pick must still win the
 /// selection when LM ordering is active. The CandidateDict override sits on
 /// top of the LM row-0 default, so the memory must beat the LM's preferred
