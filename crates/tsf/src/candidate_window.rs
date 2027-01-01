@@ -5,7 +5,7 @@
 //! layer (list contents, selection order, persistence) lives in the engine.
 
 use std::cell::{Cell, RefCell};
-use std::sync::{Mutex, Once};
+use std::sync::{Mutex, Once, OnceLock};
 
 use windows::core::{implement, ComObject, ComObjectInner, Interface, Result, BOOL, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
@@ -22,7 +22,7 @@ use windows::Win32::Graphics::Gdi::{
     DEFAULT_CHARSET, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, HDC, HFONT,
     MONITORINFO, MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT, TRANSPARENT,
 };
-use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
+use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -41,9 +41,9 @@ use windows::Win32::UI::TextServices::ITfTextInputProcessorEx;
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     GetClientRect, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics,
-    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
-    RegisterClassExW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    TrackPopupMenu, CHILDID_SELF, CS_SAVEBITS, CW_USEDEFAULT, EVENT_OBJECT_IME_CHANGE,
+    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible,
+    PostMessageW, RegisterClassExW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, TrackPopupMenu, CHILDID_SELF, CS_SAVEBITS, CW_USEDEFAULT, EVENT_OBJECT_IME_CHANGE,
     EVENT_OBJECT_IME_HIDE, EVENT_OBJECT_IME_SHOW, EVENT_SYSTEM_FOREGROUND, GUITHREADINFO,
     GWLP_HWNDPARENT, GWLP_USERDATA, HTCLIENT, HWND_TOPMOST, MA_NOACTIVATE, MENU_ITEM_FLAGS,
     OBJID_CARET, OBJID_CLIENT, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SWP_NOACTIVATE,
@@ -236,29 +236,51 @@ fn shrink_for_tkb(mut work: RECT, tkb: Option<RECT>) -> RECT {
 
 pub(crate) struct CandidateWindow {
     hwnd: HWND,
+    /// The owner `set_owner` last logged as unachievable (0 = none). The
+    /// readback runs per keystroke while the strip follows the caret, so a
+    /// persistently failing owner must log once, not on every call.
+    owner_mismatch: Cell<isize>,
 }
 
 static CLASS_ONCE: Once = Once::new();
 
-// SAFETY: one-time WNDCLASSEXW registration; class_name (a local Vec) outlives RegisterClassExW within the closure.
+/// Per-load window-class name: the module's load address keeps two copies of
+/// this DLL in one process from sharing a class. A class registered by an
+/// already-unloaded copy survives while its windows do, and reusing it binds
+/// the new window's wndproc to freed code (0xc000041d on the first message).
+fn load_unique_name(stem: &str) -> Vec<u16> {
+    let base = crate::com::module_handle().0 as usize;
+    format!("{stem}_{base:x}")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+fn candidate_class_name() -> &'static [u16] {
+    static NAME: OnceLock<Vec<u16>> = OnceLock::new();
+    NAME.get_or_init(|| load_unique_name(CLASS_NAME))
+}
+
+// SAFETY: one-time WNDCLASSEXW registration; class_name (a static Vec) outlives RegisterClassExW.
 unsafe fn register_class() {
     CLASS_ONCE.call_once(|| unsafe {
-        let class_name: Vec<u16> = CLASS_NAME
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             style: CS_SAVEBITS,
             lpfnWndProc: Some(wnd_proc),
-            hInstance: GetModuleHandleW(None).unwrap_or_default().into(),
-            lpszClassName: PCWSTR(class_name.as_ptr()),
+            hInstance: crate::com::module_handle().into(),
+            lpszClassName: PCWSTR(candidate_class_name().as_ptr()),
             // No class background brush: WM_ERASEBKGND returns 1 and WM_PAINT
             // fills the (themed) background fully.
             hbrBackground: Default::default(),
             ..Default::default()
         };
-        RegisterClassExW(&wc);
+        if RegisterClassExW(&wc) == 0 {
+            crate::alog!(
+                "candidate window: RegisterClassExW failed err={}",
+                std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+            );
+        }
     });
 }
 
@@ -646,32 +668,81 @@ unsafe fn make_font(dpi: u32, size96: i32) -> HFONT {
     }
 }
 
+/// Create a hidden popup, owned by `owner` when it is non-null.
+///
+/// The owned creation is the intended path: an owner keeps the popup above
+/// its host and ties the popup's lifetime to it. When it fails, retry ONCE
+/// unowned and log the degraded state - an unowned top-level popup is
+/// shell-cloaked in UWP hosts, so it is a last resort, not an equivalent.
+/// `label` names the window in the log.
+///
+/// # Safety
+/// The class `name` names must already be registered on this thread.
+unsafe fn create_popup(
+    label: &str,
+    name: &[u16],
+    width: i32,
+    height: i32,
+    owner: HWND,
+) -> Option<HWND> {
+    // SAFETY: class registered by the caller on this thread; every creation
+    // parameter is a local or a 'static value.
+    let attempt = |owner: Option<HWND>| unsafe {
+        CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            PCWSTR(name.as_ptr()),
+            None,
+            WS_POPUP,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            width,
+            height,
+            owner,
+            None,
+            None,
+            None,
+        )
+    };
+    let owner_arg = if owner.0.is_null() { None } else { Some(owner) };
+    if owner_arg.is_none() {
+        crate::alog!("{label}: created UNOWNED (no in-process owner) - shell-cloaked in UWP hosts");
+    }
+    match attempt(owner_arg) {
+        Ok(hwnd) => Some(hwnd),
+        Err(err) if owner_arg.is_some() => {
+            crate::alog!(
+                "{label}: CreateWindowExW with owner failed hr={:?}; retrying unowned (degraded: shell-cloaked in UWP hosts)",
+                err.code()
+            );
+            match attempt(None) {
+                Ok(hwnd) => Some(hwnd),
+                Err(err) => {
+                    crate::alog!(
+                        "{label}: CreateWindowExW unowned failed hr={:?}",
+                        err.code()
+                    );
+                    None
+                }
+            }
+        }
+        Err(err) => {
+            crate::alog!("{label}: CreateWindowExW failed hr={:?}", err.code());
+            None
+        }
+    }
+}
+
 impl CandidateWindow {
     /// Create the (hidden) window. Called on each `Activate` (paired with
     /// destroy-on-`Deactivate` in service.rs), on the host UI thread.
-    pub(crate) fn create(svc: *const crate::service::TextService_Impl) -> Option<Self> {
+    pub(crate) fn create(
+        svc: *const crate::service::TextService_Impl,
+        owner: HWND,
+    ) -> Option<Self> {
         // SAFETY: window creation on the current thread with the class registered above; creation parameters are locals.
         unsafe {
             register_class();
-            let name: Vec<u16> = CLASS_NAME
-                .encode_utf16()
-                .chain(std::iter::once(0))
-                .collect();
-            let hwnd = CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-                PCWSTR(name.as_ptr()),
-                None,
-                WS_POPUP,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                320,
-                240,
-                None, // desktop-owned top-level (classic WndParent := desktop)
-                None,
-                None,
-                None,
-            )
-            .ok()?;
+            let hwnd = create_popup("candidate window", candidate_class_name(), 320, 240, owner)?;
             let dpi = GetDpiForWindow(hwnd);
             let state = Box::new(WindowState {
                 items: Vec::new(),
@@ -709,7 +780,10 @@ impl CandidateWindow {
                 &no_border as *const u32 as *const core::ffi::c_void,
                 std::mem::size_of::<u32>() as u32,
             );
-            Some(Self { hwnd })
+            Some(Self {
+                hwnd,
+                owner_mismatch: Cell::new(0),
+            })
         }
     }
 
@@ -819,17 +893,47 @@ impl CandidateWindow {
     /// active-view window as owner): keeps us above the host, minimizes
     /// with it, and stops alt-tab weirdness of an ownerless popup. No-op
     /// when the owner is unchanged.
+    ///
+    /// The owner is set at creation; this adjusts it at runtime. The
+    /// SetWindowLongPtrW return value cannot prove success (it is the
+    /// PREVIOUS value, and 0 means both "failed" and "was unowned"), so the
+    /// result is read back and compared with the request instead.
+    ///
+    /// A null `owner` is a deliberate no-op that KEEPS the current owner: it
+    /// means "no in-process owner is known right now", and an ownerless
+    /// popup is shell-cloaked in UWP hosts - the bug ownership exists to fix.
     pub(crate) fn set_owner(&self, owner: HWND) {
         if owner.0.is_null() {
             return;
         }
-        // SAFETY: GWLP_USERDATA holds the Box::into_raw WindowState set at window creation and leaked at WM_DESTROY (issue #104 — never freed); a non-null read always dereferences a valid allocation.
+        // SAFETY: plain Win32 handle queries and a GWLP_HWNDPARENT read/write;
+        // the caller (popup_owner) only passes in-process owners. Handles are
+        // raw values, so the calls are safe on any HWND value - the liveness
+        // check below is best-effort (a window can die right after it, and
+        // HWNDs are reused), not a guarantee.
         unsafe {
+            // The window can die under us: an owned window is destroyed with
+            // its owner, and this runs per keystroke while the strip follows
+            // the caret. Do not touch a handle that is already gone.
+            if !IsWindow(Some(self.hwnd)).as_bool() || !IsWindow(Some(owner)).as_bool() {
+                return;
+            }
             let current = GetWindowLongPtrW(self.hwnd, GWLP_HWNDPARENT);
             if current == owner.0 as isize {
                 return;
             }
             let _ = SetWindowLongPtrW(self.hwnd, GWLP_HWNDPARENT, owner.0 as isize);
+            let actual = GetWindowLongPtrW(self.hwnd, GWLP_HWNDPARENT);
+            if actual == owner.0 as isize {
+                self.owner_mismatch.set(0);
+            } else if self.owner_mismatch.get() != owner.0 as isize {
+                self.owner_mismatch.set(owner.0 as isize);
+                crate::alog!(
+                    "cand: set_owner requested=0x{:X} actual=0x{:X}",
+                    owner.0 as usize,
+                    actual as usize
+                );
+            }
         }
     }
 
@@ -1487,23 +1591,29 @@ extern "system" fn pill_fg_winevent_proc(
 
 static PILL_CLASS_ONCE: Once = Once::new();
 
-// SAFETY: one-time WNDCLASSEXW registration; class_name (a local Vec) outlives RegisterClassExW within the closure.
+fn pill_class_name() -> &'static [u16] {
+    static NAME: OnceLock<Vec<u16>> = OnceLock::new();
+    NAME.get_or_init(|| load_unique_name(PILL_CLASS_NAME))
+}
+
+// SAFETY: one-time WNDCLASSEXW registration; class_name (a static Vec) outlives RegisterClassExW.
 unsafe fn register_pill_class() {
     PILL_CLASS_ONCE.call_once(|| unsafe {
-        let class_name: Vec<u16> = PILL_CLASS_NAME
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             style: CS_SAVEBITS,
             lpfnWndProc: Some(pill_wnd_proc),
-            hInstance: GetModuleHandleW(None).unwrap_or_default().into(),
-            lpszClassName: PCWSTR(class_name.as_ptr()),
+            hInstance: crate::com::module_handle().into(),
+            lpszClassName: PCWSTR(pill_class_name().as_ptr()),
             hbrBackground: Default::default(),
             ..Default::default()
         };
-        RegisterClassExW(&wc);
+        if RegisterClassExW(&wc) == 0 {
+            crate::alog!(
+                "mode pill: RegisterClassExW failed err={}",
+                std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+            );
+        }
     });
 }
 
@@ -1960,29 +2070,14 @@ pub(crate) struct ModePill {
 impl ModePill {
     /// Create the (hidden) pill. Called on each `Activate` on the host UI
     /// thread; destroyed on `Deactivate` (or a settings flip).
-    pub(crate) fn create(svc: *const crate::service::TextService_Impl) -> Option<Self> {
+    pub(crate) fn create(
+        svc: *const crate::service::TextService_Impl,
+        owner: HWND,
+    ) -> Option<Self> {
         // SAFETY: window creation on the current thread with the class registered above; creation parameters are locals.
         unsafe {
             register_pill_class();
-            let name: Vec<u16> = PILL_CLASS_NAME
-                .encode_utf16()
-                .chain(std::iter::once(0))
-                .collect();
-            let hwnd = CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-                PCWSTR(name.as_ptr()),
-                None,
-                WS_POPUP,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                10,
-                10,
-                None, // desktop-owned top-level (same ownership as the candidate window)
-                None,
-                None,
-                None,
-            )
-            .ok()?;
+            let hwnd = create_popup("mode pill", pill_class_name(), 10, 10, owner)?;
             let dpi = GetDpiForWindow(hwnd);
             let font = make_font(dpi, 11);
             let label = pill_label();

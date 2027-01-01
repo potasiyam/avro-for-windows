@@ -40,6 +40,18 @@ badge: published hwnd=0x{hwnd:X} not alive — announce dropped
 Bangla
 BN
 cand: first show cloak_hr={:?} cloak={cloak}
+cand: set_owner requested=0x{:X} actual=0x{:X}
+candidate window: RegisterClassExW failed err={}
+{label}: created UNOWNED (no in-process owner) - shell-cloaked in UWP hosts
+{label}: CreateWindowExW failed hr={:?}
+{label}: CreateWindowExW unowned failed hr={:?}
+{label}: CreateWindowExW with owner failed hr={:?}; retrying unowned (degraded: shell-cloaked in UWP hosts)
+candidate window: not created (CreateWindowExW failed)
+mode pill: RegisterClassExW failed err={}
+popup_owner: src=view hwnd=0x{:X} root=0x{:X} owner=0x{:X}
+popup_owner: src=focus hwnd=0x{:X}
+popup_owner: src=core hwnd=0x{:X}
+popup_owner: src=fg hwnd=0x{:X}
 candidate window created
 candidate window destroyed
 caret anchor [{}] (GetTextExt): {:?}
