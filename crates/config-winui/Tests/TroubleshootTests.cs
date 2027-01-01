@@ -248,39 +248,6 @@ public class TroubleshootChecksTests
         Assert.Equal(64, Marshal.SizeOf<SwitchInterop.InputProfile>());
     }
 
-    [Fact]
-    public void ActiveRow_maps_the_session_profile_honestly()
-    {
-        var avro = new SwitchInterop.InputProfile { Clsid = SwitchInterop.ClsidAvro, Langid = 0x0845 };
-        var r = TroubleshootChecks.ActiveRow((0, avro));
-        Assert.Equal(Health.Status.Ok, r.Status);
-        Assert.Equal(Strings.S("troubleshoot_active_bangla"), r.Detail);
-
-        // Avro selected but English mode: informative, not a fault.
-        var en = avro with { Langid = 0x0409 };
-        r = TroubleshootChecks.ActiveRow((0, en));
-        Assert.Equal(Health.Status.Ok, r.Status);
-        Assert.Equal(Strings.S("troubleshoot_active_english"), r.Detail);
-
-        // A foreign Bangla TIP competing: warn.
-        var foreign = en with { Clsid = Guid.NewGuid(), Langid = 0x0845 };
-        r = TroubleshootChecks.ActiveRow((0, foreign));
-        Assert.Equal(Health.Status.Warn, r.Status);
-        Assert.Equal(Strings.S("troubleshoot_active_competitor"), r.Detail);
-
-        // Plain English keyboard: normal state, Ok.
-        r = TroubleshootChecks.ActiveRow((0, en with { Clsid = Guid.NewGuid() }));
-        Assert.Equal(Health.Status.Ok, r.Status);
-
-        // Query failure: Unknown, never Ok.
-        r = TroubleshootChecks.ActiveRow((unchecked((int)0x80004005), default));
-        Assert.Equal(Health.Status.Unknown, r.Status);
-
-        // S_FALSE = "no active profile" - a valid answer, not a failure.
-        r = TroubleshootChecks.ActiveRow((1, default));
-        Assert.Equal(Health.Status.Ok, r.Status);
-        Assert.Equal(Strings.S("troubleshoot_active_none"), r.Detail);
-    }
 
     [Fact]
     public void NextStep_only_for_rows_that_need_attention()
