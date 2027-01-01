@@ -35,6 +35,14 @@ public static class TypingSelfTest
         // the langid while a non-Avro TIP (or no TIP) passes Latin keys.
         if (!SwitchInterop.SwitchToBangla())
             return new Outcome(Result.Fail, "", "avro_activate_failed");
+        // GetActiveProfile has no thread/document-manager scoping (it reports
+        // the session's active profile - TF_IPPMF_FORSESSION belongs to
+        // ActivateProfile, not to this read), and
+        // crates/config/src/switch.rs::foreground_hkl notes that with per-app
+        // input only the foreground thread's HKL is decisive. So the read is
+        // NOT a verdict - it only supplies Avro's own layout when it carries
+        // one; the thread HKL and the compose read-back decide the outcome.
+        var active = SwitchInterop.ActiveProfile();
         // Win11 notepad.exe opens a TAB in the running process, so a fresh
         // pid set would be empty and our keys would land in the user's own
         // document. Diff window HANDLES instead (#143): the probe window is
@@ -49,30 +57,28 @@ public static class TypingSelfTest
         try
         {
             var tid = GetWindowThreadProcessId(hwnd, out _);
-            var wantedLangid = (long)hkl & 0xFFFF;
+            var targetHkl = TargetHkl(active, hkl, (long)hkl & 0xFFFF);
+            var wantedLangid = (long)targetHkl & 0xFFFF;
             var hklReady = false;
-            var profileReady = false;
             // Mirror the app's switch path (#176): post WM_INPUTLANGCHANGEREQUEST
-            // to the top-level frame AND the focused edit child, and require
-            // BOTH the thread's Bangla HKL and Avro's active TSF profile before
-            // sending any keys. A langid-only wait accepted any bn-* layout.
+            // to the top-level frame AND the focused edit child. The profile read
+            // above only picks the posted layout; this loop can only compare the
+            // thread's LANGID (an HKL read has no finer identity), so a
+            // same-langid foreign layout still satisfies it - the compose
+            // read-back is what catches that.
             for (var attempt = 0; attempt < 3; attempt++)
             {
-                if (!SwitchInterop.PostInputLangChangeToFocused(hwnd, hkl))
+                if (!SwitchInterop.PostInputLangChangeToFocused(hwnd, targetHkl))
                     return new Outcome(Result.NotApplicable, "", "post_refused");
-                if (WaitUntil(() =>
+                if (WaitUntil(() => ((long)GetKeyboardLayout(tid) & 0xFFFF) == wantedLangid, 2500))
                 {
-                    hklReady = ((long)GetKeyboardLayout(tid) & 0xFFFF) == wantedLangid;
-                    profileReady = SwitchInterop.IsAvroProfile(SwitchInterop.ActiveProfile());
-                    return hklReady && profileReady;
-                }, 2500))
+                    hklReady = true;
                     break;
+                }
                 SwitchInterop.SwitchToBangla();
             }
             if (!hklReady)
                 return new Outcome(Result.NotApplicable, "", "hkl_not_taken");
-            if (!profileReady)
-                return new Outcome(Result.Fail, "", "avro_profile_inactive");
             SetForegroundWindow(hwnd);
             Thread.Sleep(250);
             // SetForegroundWindow can be refused (another app owns the focus);
@@ -101,6 +107,18 @@ public static class TypingSelfTest
             CleanupProbe(launched, hwnd);
         }
     }
+
+    /// Pure: the HKL to post - Avro's own layout when the active profile is
+    /// Avro's and its layout speaks the langid we scanned for, else the first
+    /// Bangla-langid layout found (the scan can return a foreign Bengali
+    /// keyboard, so the profile only wins when it is Avro's and same-langid).
+    public static IntPtr TargetHkl(
+        (int Hr, SwitchInterop.InputProfile Profile) active, IntPtr banglaHkl, long wantedLangid) =>
+        SwitchInterop.IsAvroProfile(active)
+        && active.Profile.Hkl != IntPtr.Zero
+        && ((long)active.Profile.Hkl & 0xFFFF) == wantedLangid
+            ? active.Profile.Hkl
+            : banglaHkl;
 
     /// #143 cleanup: kill only pids the probe started; when the probe window
     /// lives in a PRE-EXISTING process (Win11 tab / second window), empty the

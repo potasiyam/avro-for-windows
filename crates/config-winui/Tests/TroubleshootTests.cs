@@ -248,6 +248,33 @@ public class TroubleshootChecksTests
         Assert.Equal(88, Marshal.SizeOf<SwitchInterop.InputProfile>());
     }
 
+    [Fact]
+    public void TargetHkl_prefers_avros_own_layout_for_the_same_langid()
+    {
+        static SwitchInterop.InputProfile Prof(IntPtr hkl, Guid clsid) => new()
+        {
+            ProfileType = 1,
+            Langid = 0x0845,
+            Clsid = clsid,
+            GuidProfile = SwitchInterop.ProfileAvro,
+            Hkl = hkl,
+        };
+        // An HKL's LOW word is the langid (the high word is the layout handle).
+        var scanned = new IntPtr(0x00010845);
+        // Avro active + its own same-langid layout wins.
+        Assert.Equal(new IntPtr(0x00020845),
+            TypingSelfTest.TargetHkl((0, Prof(new IntPtr(0x00020845), SwitchInterop.ClsidAvro)), scanned, 0x0845));
+        // A foreign-language or absent profile layout falls back to the scan.
+        Assert.Equal(scanned,
+            TypingSelfTest.TargetHkl((0, Prof(new IntPtr(0x00010409), SwitchInterop.ClsidAvro)), scanned, 0x0845));
+        Assert.Equal(scanned,
+            TypingSelfTest.TargetHkl((0, Prof(IntPtr.Zero, SwitchInterop.ClsidAvro)), scanned, 0x0845));
+        // Not Avro's profile (foreign CLSID or a failed read) is never trusted.
+        Assert.Equal(scanned,
+            TypingSelfTest.TargetHkl((0, Prof(new IntPtr(0x00020845), Guid.Empty)), scanned, 0x0845));
+        Assert.Equal(scanned,
+            TypingSelfTest.TargetHkl((-1, Prof(new IntPtr(0x00020845), SwitchInterop.ClsidAvro)), scanned, 0x0845));
+    }
 
     [Fact]
     public void NextStep_only_for_rows_that_need_attention()

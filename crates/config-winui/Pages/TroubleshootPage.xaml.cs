@@ -126,7 +126,7 @@ public sealed partial class TroubleshootPage : Page
                         "tip_not_composing" => string.Format(
                             Strings.S("troubleshoot_typing_fail_compose_fmt"),
                             string.IsNullOrEmpty(outcome.ReadBack) ? "-" : outcome.ReadBack),
-                        "avro_activate_failed" or "avro_profile_inactive" =>
+                        "avro_activate_failed" =>
                             Strings.S("troubleshoot_typing_fail_profile"),
                         _ => string.Format(Strings.S("troubleshoot_typing_fail_fmt"),
                             string.IsNullOrEmpty(outcome.ReadBack) ? "-" : outcome.ReadBack),

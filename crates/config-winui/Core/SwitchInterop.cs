@@ -60,10 +60,11 @@ public static class SwitchInterop
     /// TF_INPUTPROCESSORPROFILE (msctf.h), field order exact:
     /// dwProfileType, langid, clsid, guidProfile, catid, hklSubstitute,
     /// dwCaps, hkl, dwFlags. Sequential layout gives the native padding
-    /// (2 bytes after langid, hkl 8-aligned on x64) - 88 bytes total, pinned
-    /// by a test. The trailing three fields are unused here but REQUIRED:
-    /// GetActiveProfile writes the whole native struct, so a short out buffer
-    /// returns E_INVALIDARG and overruns the stack.
+    /// (2 bytes after langid, hkl 8-aligned on x64) - 88 bytes total. The
+    /// trailing three fields are unused here but REQUIRED: GetActiveProfile
+    /// takes no size parameter, so TSF cannot detect a short buffer - it
+    /// writes the whole native struct and a shorter one overruns the stack.
+    /// Size pinned by Tests/TroubleshootTests.cs::InputProfile_layout_matches_the_native_struct.
     [StructLayout(LayoutKind.Sequential)]
     public struct InputProfile
     {
@@ -228,9 +229,10 @@ public static class SwitchInterop
     /// session states) is the caller's Unknown, never a silent Ok.
     public static unsafe (int Hr, InputProfile Profile) ActiveProfile()
     {
-        IntPtr mgr = CreateMgr();
+        IntPtr mgr = IntPtr.Zero;
         try
         {
+            mgr = CreateMgr();
             Guid catid = CatidKeyboard;
             IntPtr vtbl = Marshal.ReadIntPtr(mgr);
             IntPtr slot = Marshal.ReadIntPtr(vtbl, SlotGetActiveProfile * IntPtr.Size);
@@ -239,6 +241,11 @@ public static class SwitchInterop
             int hr = fn(mgr, (IntPtr)(&catid), out InputProfile p);
             Log($"ActiveProfile: hr=0x{hr:X8} langid=0x{p.Langid:X} clsid={p.Clsid}");
             return (hr, p);
+        }
+        catch (Exception ex)
+        {
+            Log($"ActiveProfile: exception {ex.Message}");
+            return (ex.HResult != 0 ? ex.HResult : unchecked((int)0x80004005), default);
         }
         finally
         {
