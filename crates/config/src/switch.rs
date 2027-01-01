@@ -296,8 +296,12 @@ pub fn window_input(hwnd: HWND) -> Option<InputState> {
 /// the user's text target.
 fn is_own_window(hwnd: HWND) -> bool {
     let class = window_class(hwnd);
+    // The pill class carries a per-DLL-load suffix ("AvroKeyboardModePillW_
+    // <load base>"), so match the stem as a prefix.
     if class.eq_ignore_ascii_case("AvroKeyboardHostWindow")
-        || class.eq_ignore_ascii_case("AvroKeyboardModePillW")
+        || class
+            .to_ascii_lowercase()
+            .starts_with("avrokeyboardmodepillw")
     {
         return true;
     }

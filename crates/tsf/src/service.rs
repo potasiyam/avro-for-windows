@@ -15,9 +15,13 @@ use windows::core::{
 };
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOINTERFACE, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
+use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState};
 use windows::Win32::UI::TextServices::*;
-use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetForegroundWindow, GA_ROOT};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumThreadWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetParent,
+    GetWindowThreadProcessId, GA_ROOT,
+};
 
 use crate::edit_session::{EditRequestState, EditSession, SessionAction};
 use crate::version::IAvroVersion;
@@ -722,8 +726,10 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
 
         // Create the candidate window on this (host UI) thread — the host
         // message pump drives our wndproc.
-        *self.candidate_window.borrow_mut() =
-            crate::candidate_window::CandidateWindow::create(std::ptr::from_ref(self));
+        *self.candidate_window.borrow_mut() = crate::candidate_window::CandidateWindow::create(
+            std::ptr::from_ref(self),
+            self.popup_owner(),
+        );
         crate::alog!("candidate window created");
 
         // SAFETY: ITfThreadMgrEx::GetActiveFlags on a successfully cast live interface; best-effort, silence on failure.
@@ -2286,7 +2292,9 @@ impl TextService_Impl {
             return;
         }
         if self.mode_pill.borrow().is_none() {
-            let Some(pill) = crate::candidate_window::ModePill::create(self as *const _) else {
+            let Some(pill) =
+                crate::candidate_window::ModePill::create(self as *const _, self.popup_owner())
+            else {
                 return;
             };
             *self.mode_pill.borrow_mut() = Some(pill);
@@ -2522,17 +2530,40 @@ impl TextService_Impl {
                 if let Ok(view) = ctx.GetActiveView() {
                     if let Ok(wnd) = view.GetWnd() {
                         if !wnd.0.is_null() {
+                            let owner = in_process_top(wnd);
                             let root = GetAncestor(wnd, GA_ROOT);
-                            return if root.0.is_null() { wnd } else { root };
+                            crate::alog!(
+                                "popup_owner: src=view hwnd=0x{:X} root=0x{:X} owner=0x{:X}",
+                                wnd.0 as usize,
+                                root.0 as usize,
+                                owner.0 as usize
+                            );
+                            return owner;
                         }
                     }
                 }
             }
             let focus = GetFocus();
             if !focus.0.is_null() {
-                return focus;
+                let owner = in_process_top(focus);
+                crate::alog!("popup_owner: src=focus hwnd=0x{:X}", owner.0 as usize);
+                return owner;
             }
-            GetForegroundWindow()
+            // UWP hosts: our thread owns the app's CoreWindow; an owned popup
+            // under it is not shell-cloaked (an unowned top-level is).
+            let mut core = HWND::default();
+            let _ = EnumThreadWindows(
+                GetCurrentThreadId(),
+                Some(find_core_window),
+                LPARAM(&mut core as *mut HWND as isize),
+            );
+            if !core.0.is_null() {
+                crate::alog!("popup_owner: src=core hwnd=0x{:X}", core.0 as usize);
+                return core;
+            }
+            let fg = GetForegroundWindow();
+            crate::alog!("popup_owner: src=fg hwnd=0x{:X}", fg.0 as usize);
+            fg
         }
     }
 
@@ -4917,5 +4948,103 @@ mod tests {
             assert!(!svc.is_composing());
             assert_eq!(sets.borrow().as_slice(), ["আমি\r\n".to_string()]);
         }
+
+        #[test]
+        fn owner_climbs_to_the_in_process_boundary_window() {
+            // SAFETY: creates and destroys two of our own STATIC popup
+            // windows on this thread; handles are checked and torn down here.
+            unsafe {
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_POPUP,
+                };
+                let owner = CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    windows::core::w!("STATIC"),
+                    None,
+                    WS_POPUP,
+                    0,
+                    0,
+                    10,
+                    10,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .expect("owner window");
+                let owned = CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    windows::core::w!("STATIC"),
+                    None,
+                    WS_POPUP,
+                    0,
+                    0,
+                    10,
+                    10,
+                    Some(owner),
+                    None,
+                    None,
+                    None,
+                )
+                .expect("owned window");
+                assert_eq!(
+                    in_process_top(owned),
+                    owner,
+                    "climbs from the owned window to its in-process owner"
+                );
+                assert_eq!(
+                    in_process_top(owner),
+                    owner,
+                    "an ownerless top-level is its own boundary"
+                );
+                let _ = DestroyWindow(owned);
+                let _ = DestroyWindow(owner);
+            }
+        }
+    }
+}
+
+/// Highest ancestor of `wnd` that still belongs to this process.
+///
+/// A candidate popup's owner must be in-process: setting a cross-process owner
+/// fails with ERROR_INVALID_PARAMETER, and in UWP hosts the boundary window is
+/// the app's own CoreWindow (an owned popup under it is not shell-cloaked,
+/// unlike an unowned top-level).
+///
+/// # Safety
+/// `wnd` must be a valid window handle or null; the walk stops at the desktop
+/// root, which is not a window of this process.
+unsafe fn in_process_top(wnd: HWND) -> HWND {
+    let pid = GetCurrentProcessId();
+    let mut cur = wnd;
+    loop {
+        let Ok(parent) = GetParent(cur) else {
+            return cur;
+        };
+        if parent.0.is_null() {
+            return cur;
+        }
+        let mut parent_pid = 0u32;
+        GetWindowThreadProcessId(parent, Some(&mut parent_pid));
+        if parent_pid != pid {
+            return cur;
+        }
+        cur = parent;
+    }
+}
+
+/// `EnumThreadWindows` callback: records the first `Windows.UI.Core.CoreWindow`
+/// on the thread (the UWP app's own window) into the HWND behind `lparam`.
+extern "system" fn find_core_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    // SAFETY: lparam is a valid *mut HWND for the duration of the enumeration
+    // (a local in popup_owner), and the class buffer is a local array.
+    unsafe {
+        let mut buf = [0u16; 64];
+        let n = GetClassNameW(hwnd, &mut buf) as usize;
+        if String::from_utf16_lossy(&buf[..n]) == "Windows.UI.Core.CoreWindow" {
+            *(lparam.0 as *mut HWND) = hwnd;
+            return BOOL(0);
+        }
+        BOOL(1)
     }
 }
