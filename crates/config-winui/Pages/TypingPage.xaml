@@ -22,7 +22,11 @@
          ItemsHeader is measured eagerly, so the section always reports its
          real height. Card attributes mirror the Toolkit's
          DefaultSettingsExpanderItemStyle (MinHeight 52, Padding 58,8,44,8,
-         square corners, 1-px top separator). -->
+         square corners, 1-px top separator).
+         Keeping NavigationCacheMode: TypingPage.OnNavigatedTo re-measures and
+         re-applies the expander state on every cached re-entry (#166), so the
+         round trip is correct without losing scroll position or the user's
+         collapsed sections. -->
     <ScrollViewer x:Name="PageScroll">
         <StackPanel x:Name="PageColumn" Padding="44,32,44,48" Spacing="4">
 

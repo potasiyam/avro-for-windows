@@ -1,13 +1,20 @@
 using AvroKeyboardConfig.Core;
 using AvroKeyboardConfig.Services;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Navigation;
 
 namespace AvroKeyboardConfig.Pages;
 
 public sealed partial class TypingPage : SettingsPage
 {
+    /// The page is NavigationCacheMode=Required: after the first visit the
+    /// same instance re-enters the tree, and that re-entry skips the
+    /// first-load measure (issue #166).
+    bool _shownOnce;
+
     public TypingPage()
     {
         InitializeComponent();
@@ -16,6 +23,44 @@ public sealed partial class TypingPage : SettingsPage
         WireShell(PageScroll, PageColumn);
         PresetSelector.Loaded += (_, _) => BringSelectedPresetIntoView();
         AppState.OptionsChanged += HandleOptionsChanged;
+    }
+
+    protected override void OnNavigatedTo(NavigationEventArgs e)
+    {
+        base.OnNavigatedTo(e);
+        bool reentry = PageReturnLayout.NeedsRecovery(_shownOnce);
+        _shownOnce = true;
+        // Defer past the navigation handling: the recovery must run after the
+        // re-entered tree has a dispatcher turn, not inside the navigate call.
+        if (reentry)
+            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, RecoverExpanderLayout);
+    }
+
+    /// Issue #166: returning to this cached page re-enters the tree without
+    /// the first-load measure, so the SettingsExpanders can keep their
+    /// pre-unload layout (content measured at 0, next section arranged on
+    /// top of it). Force a measure of the page, then re-run the expand
+    /// storyboard of every section the user left expanded by collapsing and
+    /// re-expanding it - the Expander only refreshes TemplateSettings.
+    /// ContentHeight on its content's SizeChanged, which an already-active
+    /// ExpandDown state never raises. Collapsed sections stay collapsed.
+    /// The ItemsHeader workaround above is what makes the re-measure see a
+    /// real content height; do not move the cards back to Items.
+    void RecoverExpanderLayout()
+    {
+        PageColumn.InvalidateMeasure();
+        PageScroll.UpdateLayout();
+
+        foreach (var expander in new[] { PhoneticExpander, SuggestionsExpander, ExperimentalExpander, CompatExpander })
+        {
+            foreach (var expanded in PageReturnLayout.ExpandedStateSequence(expander.IsExpanded))
+            {
+                expander.IsExpanded = expanded;
+                // Settle each state before the next write: the expand pass
+                // must measure the cards while they are already visible.
+                PageScroll.UpdateLayout();
+            }
+        }
     }
 
     protected override void ApplyStrings()
