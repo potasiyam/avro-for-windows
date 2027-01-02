@@ -99,7 +99,10 @@ public sealed partial class TroubleshootPage : Page
             // E_POINTER and the user loses the check rows, the typing
             // self-test and Copy report in one go.
             DebugLog.Append($"Reprobe failed: {ex}", "troubleshoot");
-            RowsControl.ItemsSource = new List<TroubleshootRow>();
+            // Keep the typing row and show the failure as an Unknown row;
+            // a stale Summary must not stay open over the new list.
+            Summary.IsOpen = false;
+            RowsControl.ItemsSource = TroubleshootChecks.FailureRows(ex, _typingRow);
         }
     }
 

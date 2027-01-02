@@ -16,6 +16,27 @@ public class TroubleshootChecksTests
         Assert.Equal("bn-BD", TroubleshootChecks.OtherTag("bn-IN"));
     }
 
+    /// A probe exception must not empty the page: the typing row (the only
+    /// entry point to the self-test) survives and the failure itself shows as
+    /// an Unknown row - pinned here because the page catch is not testable.
+    [Fact]
+    public void FailureRows_keep_the_typing_row_and_report_the_error()
+    {
+        var typing = new TroubleshootRow("typing", "Typing", Health.Status.Unknown, "not run", "Test typing");
+        var rows = TroubleshootChecks.FailureRows(new InvalidOperationException("boom"), typing);
+
+        Assert.Equal(2, rows.Count);
+        Assert.Same(typing, rows[0]);
+        Assert.Equal("checks", rows[1].Key);
+        Assert.Equal(Health.Status.Unknown, rows[1].Status);
+        Assert.Contains("InvalidOperationException", rows[1].Detail);
+
+        // Constructor run before the typing row exists: still one row, never an empty list.
+        var only = TroubleshootChecks.FailureRows(new InvalidOperationException("boom"), null);
+        Assert.Single(only);
+        Assert.Equal("checks", only[0].Key);
+    }
+
     // ---- #143: probe window selection (HWND diff, pid-safe cleanup) --------
 
     private static TypingSelfTest.WindowInfo Win(int pid, string title, string className = "Notepad") =>
