@@ -148,12 +148,24 @@ if (-not $windowIcon -or -not $payloadSource -or -not $sourceIcon) {
 $payloadPath = [System.IO.Path]::GetFullPath((Join-Path $wixDir $payloadSource))
 $sourcePath = [System.IO.Path]::GetFullPath((Join-Path $wixDir $sourceIcon))
 $assetPath = [System.IO.Path]::GetFullPath((Join-Path $repo "assets\$windowIcon"))
-if (-not ($payloadPath -eq $sourcePath -and $payloadPath -eq $assetPath)) {
-  Write-Error "setup window icon drift: BA Payload SourceFile='$payloadPath', Bundle IconSourceFile='$sourcePath', theme asset='$assetPath' must resolve to the same file"
+# GetFullPath returns $null for a malformed name (under this script's
+# ErrorActionPreference=Continue), and $null -eq $null is TRUE - so guard each
+# path explicitly or all-malformed input would pass the equality. Raw values
+# are shown alongside: an unresolved path would print as an empty string.
+if (-not $payloadPath -or -not $sourcePath -or -not $assetPath -or -not ($payloadPath -eq $sourcePath -and $payloadPath -eq $assetPath)) {
+  Write-Error "setup window icon drift: BA Payload SourceFile='$payloadSource' -> '$payloadPath', Bundle IconSourceFile='$sourceIcon' -> '$sourcePath', theme asset='$windowIcon' -> '$assetPath' must resolve to the same file"
   exit 1
 }
 if (-not (Test-Path $payloadPath)) {
   Write-Error "setup window icon asset missing: $payloadPath (named by theme IconFile, BA payload, and IconSourceFile)"
+  exit 1
+}
+# Test-Path passes for a zero-byte file, but WixStdBA's LoadImage fails on it
+# at launch - same launch abort as a missing icon. Get-Item can also return
+# $null (file vanished between the checks): test the item, not just its length.
+$iconItem = Get-Item -LiteralPath $payloadPath -ErrorAction SilentlyContinue
+if (-not $iconItem -or $iconItem.Length -eq 0) {
+  Write-Error "setup window icon asset is empty (0 bytes) or unreadable: $payloadPath - WixStdBA's LoadImage fails on a zero-byte ico"
   exit 1
 }
 
