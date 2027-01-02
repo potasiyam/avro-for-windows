@@ -2,7 +2,6 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using AvroKeyboardConfig.Core;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace AvroKeyboardConfig.Core.Tests;
 
@@ -11,10 +10,6 @@ namespace AvroKeyboardConfig.Core.Tests;
 /// lines skipped, everything after the FIRST `=` is the value.
 public class SettingsMirrorTests
 {
-    readonly ITestOutputHelper _output;
-
-    public SettingsMirrorTests(ITestOutputHelper output) => _output = output;
-
     static Dictionary<string, string> ParseLikeTheDll(string text)
     {
         var map = new Dictionary<string, string>();
@@ -118,6 +113,25 @@ public class SettingsMirrorTests
     }
 
     [Fact]
+    public void PrepareDirectory_refuses_a_leaf_whose_owner_check_fails()
+    {
+        // Deterministic everywhere: the owner check is injected, so the
+        // refusal path runs even where a foreign owner cannot be set.
+        var dir = Path.Combine(Path.GetTempPath(), "avro_mirror_seam_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Assert.False(SettingsMirror.PrepareDirectory(dir, _ => false),
+                "a leaf whose owner check fails must be refused");
+            Assert.True(SettingsMirror.PrepareDirectory(dir, SettingsMirror.OwnedByCurrentUser),
+                "the same dir with the real owner check must be prepared");
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
     public void PrepareDirectory_refuses_a_leaf_owned_by_another_principal()
     {
         // The leaf under ProgramData can be pre-created by another local user;
@@ -130,6 +144,7 @@ public class SettingsMirrorTests
         try
         {
             var acl = info.GetAccessControl();
+            var foreignOwnerSet = true;
             try
             {
                 acl.SetOwner(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null));
@@ -149,14 +164,23 @@ public class SettingsMirrorTests
                 // not change - the filter is intentionally broad because the
                 // machine can refuse the owner change with several types.
                 // Anything else is a real failure.
-                // xunit 2.9 has no Assert.Skip, so the skipped
-                // assert is reported through the test output.
-                if (!Equals(info.GetAccessControl().GetOwner(typeof(SecurityIdentifier)), original)) throw;
-                _output.WriteLine($"skipped the refusal assert: cannot set a foreign owner here ({e.GetType().Name}: {e.Message})");
-                return;
+                foreignOwnerSet = false;
+                Assert.True(
+                    Equals(info.GetAccessControl().GetOwner(typeof(SecurityIdentifier)), original),
+                    $"a refused owner change must leave the owner unchanged ({e.GetType().Name}: {e.Message})");
             }
-            Assert.False(SettingsMirror.PrepareDirectory(dir),
-                "a leaf owned by another principal must be refused, not re-ACLed");
+            if (foreignOwnerSet)
+            {
+                Assert.False(SettingsMirror.PrepareDirectory(dir),
+                    "a leaf owned by another principal must be refused, not re-ACLed");
+            }
+            else
+            {
+                // The owner change was refused, so the leaf is still ours and
+                // preparation must succeed - the refusal above is about a
+                // foreign owner, not about this directory.
+                Assert.True(SettingsMirror.PrepareDirectory(dir));
+            }
         }
         finally
         {

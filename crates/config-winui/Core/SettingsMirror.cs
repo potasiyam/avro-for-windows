@@ -119,7 +119,11 @@ internal static class SettingsMirror
     /// package SIDs get read+execute inherited by the mirror file. Returns
     /// false - and writes nothing - when a path component is a reparse point,
     /// the leaf is owned by another principal, or the DACL cannot be set.
-    internal static bool PrepareDirectory(string dir)
+    internal static bool PrepareDirectory(string dir) => PrepareDirectory(dir, OwnedByCurrentUser);
+
+    /// Owner-check seam: the guard must be assertable on a machine where
+    /// setting a foreign owner is refused.
+    internal static bool PrepareDirectory(string dir, Func<FileSystemInfo, bool> ownedByCurrentUser)
     {
         try
         {
@@ -134,7 +138,7 @@ internal static class SettingsMirror
             // Residual: the parent 'C:/ProgramData/Avro Keyboard' ACL is
             // created by the installer (admin); tightening it is a separate
             // installer follow-up - this code does not touch parent ACLs.
-            if (!OwnedByCurrentUser(info)) return false;
+            if (!ownedByCurrentUser(info)) return false;
             var security = info.GetAccessControl();
             ApplyExplicitAcl(security, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit);
             info.SetAccessControl(security);
