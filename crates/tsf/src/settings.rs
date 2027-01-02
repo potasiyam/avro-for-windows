@@ -10,7 +10,9 @@ use avro_keyboard_parser::settings_defaults as sd;
 use avro_keyboard_parser::{Autocorrect, EngineOptions, PhoneticMode};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, WAIT_ABANDONED, WAIT_OBJECT_0};
-use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows::Win32::Security::{
+    GetTokenInformation, TokenElevation, TokenUser, SID, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
+};
 use windows::Win32::System::LibraryLoader::{
     GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
     GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -35,6 +37,198 @@ pub const KEY_LATIN_PREEDIT: &str = sd::KEY_LATIN_PREEDIT;
 /// them and use machine-wide/bundled data only.
 pub(crate) fn per_user_data_allowed(elevated: bool) -> bool {
     !elevated
+}
+
+/// Read one settings value: the registry hive when this process can open it,
+/// otherwise the AppContainer-readable mirror written by the settings app
+/// (#173). UWP hosts run the TIP inside an AppContainer that cannot read
+/// `HKCU\Software\OmicronLab\AvroKeyboard`, so inside them the registry is
+/// unavailable and the mirror file is the only source. Desktop hosts keep the
+/// registry path unchanged - the mirror is never consulted when the hive
+/// opens, so a stale mirror cannot shadow live settings.
+fn setting(name: &str) -> Option<String> {
+    match CURRENT_USER.open(APP_KEY) {
+        Ok(key) => key.get_string(name).ok(),
+        Err(_) => mirror::get(name),
+    }
+}
+
+/// The AppContainer-readable settings mirror (#173):
+/// `%ProgramData%\Avro Keyboard\users\<user-SID>\settings.mirror`, one
+/// `Name=Value` line per settings value (values as REG_SZ text; numeric
+/// values are parsed at the read site). The settings app writes it atomically
+/// next to the registry hive; the TIP re-reads it when its (path, mtime,
+/// length) stamp changes - a length change is always caught, but two
+/// equal-length saves inside one mtime tick are not (the TIP then serves the
+/// older value until the next save changes the stamp). Names match
+/// case-insensitively, like registry value names.
+/// Chosen over JSON so the TIP needs no new dependency for a flat map.
+///
+/// Accepted divergence: TIP-side writers (pill hidden apps, pill offset,
+/// ModeOpen, BadgeHwnd) update the registry but not this mirror; and inside
+/// an AppContainer the TIP cannot write the mirror (packages hold only
+/// read+execute), so a UWP host may read those keys up to one settings save
+/// stale.
+mod mirror {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::SystemTime;
+
+    use super::*;
+
+    pub fn path() -> Option<std::path::PathBuf> {
+        let base = std::env::var_os("PROGRAMDATA")?;
+        let sid = current_user_sid()?;
+        Some(
+            std::path::PathBuf::from(base)
+                .join("Avro Keyboard")
+                .join("users")
+                .join(sid)
+                .join("settings.mirror"),
+        )
+    }
+
+    pub fn get(name: &str) -> Option<String> {
+        let path = path()?;
+        get_from(&path, name)
+    }
+
+    /// Read one value from the mirror at `path`, re-parsing only when the
+    /// file's (path, mtime, length) stamp changed (the TIP polls per
+    /// keystroke; Windows mtimes are coarse, so two saves can share one tick -
+    /// a length change is still caught, an equal-length rewrite within a tick
+    /// is not). The path is part of the key because the cache is a process-
+    /// wide static shared by every caller.
+    pub(super) fn get_from(path: &std::path::Path, name: &str) -> Option<String> {
+        let meta = std::fs::metadata(path).ok()?;
+        let stamp = (meta.modified().ok()?, meta.len());
+        static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+        let cache = CACHE.get_or_init(|| Mutex::new(Cache::default()));
+        let mut guard = cache.lock().ok()?;
+        refresh(&mut guard, path, stamp);
+        lookup(&guard.values, name)
+    }
+
+    /// One parsed mirror plus the (path, mtime, length) key it was read at.
+    #[derive(Default)]
+    pub(super) struct Cache {
+        pub(super) stamp: Option<(std::path::PathBuf, SystemTime, u64)>,
+        pub(super) values: HashMap<String, String>,
+    }
+
+    /// Re-read `path` only when its key changed. A FAILED read keeps the
+    /// previous values AND the previous stamp, so the next call retries
+    /// instead of caching an empty map over good data.
+    pub(super) fn refresh(cache: &mut Cache, path: &std::path::Path, stamp: (SystemTime, u64)) {
+        let key = (path.to_path_buf(), stamp.0, stamp.1);
+        if cache.stamp.as_ref() == Some(&key) {
+            return;
+        }
+        if let Ok(text) = std::fs::read_to_string(path) {
+            cache.values = parse(&text);
+            cache.stamp = Some(key);
+        }
+    }
+
+    /// Registry value names are case-insensitive; the mirror matches them so.
+    fn normalize(name: &str) -> String {
+        name.to_lowercase()
+    }
+
+    pub(super) fn lookup(values: &HashMap<String, String>, name: &str) -> Option<String> {
+        values.get(&normalize(name)).cloned()
+    }
+
+    /// Parse `Name=Value` lines; blank lines and `#` comments are skipped,
+    /// values keep everything after the first `=` (trimmed). Names are
+    /// lowercased so a lookup is case-insensitive like the registry.
+    pub(super) fn parse(text: &str) -> HashMap<String, String> {
+        text.lines()
+            .filter_map(|line| {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') {
+                    return None;
+                }
+                let (name, value) = line.split_once('=')?;
+                Some((normalize(name.trim()), value.trim().to_string()))
+            })
+            .collect()
+    }
+
+    /// The current process user's SID as `S-1-5-21-...` text, or None on any
+    /// token failure (mirror simply stays unavailable then).
+    fn current_user_sid() -> Option<String> {
+        // SAFETY: the process pseudo-handle needs no release; the token handle
+        // is closed exactly once below; GetTokenInformation fills the buffer
+        // we size from the length it reports (a u64-word buffer, so the
+        // TOKEN_USER and SID reads are aligned), and TOKEN_USER's SID pointer
+        // is read while that buffer is still alive.
+        unsafe {
+            use windows::Win32::Foundation::HANDLE;
+            use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+            let mut token = HANDLE::default();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+                return None;
+            }
+            let mut len = 0u32;
+            let _ = GetTokenInformation(token, TokenUser, None, 0, &mut len);
+            // Back the token info with u64 words: TOKEN_USER (and the SID it
+            // points at) need pointer alignment a Vec<u8> does not promise.
+            let words = (len as usize).div_ceil(std::mem::size_of::<u64>()).max(1);
+            let mut buf = vec![0u64; words];
+            let queried = len > 0
+                && GetTokenInformation(
+                    token,
+                    TokenUser,
+                    Some(buf.as_mut_ptr() as *mut core::ffi::c_void),
+                    len,
+                    &mut len,
+                )
+                .is_ok();
+            let _ = CloseHandle(token);
+            if !queried {
+                return None;
+            }
+            let user = &*(buf.as_ptr() as *const TOKEN_USER);
+            if user.User.Sid.0.is_null() {
+                return None;
+            }
+            Some(sid_to_string(&*(user.User.Sid.0 as *const SID)))
+        }
+    }
+
+    /// Format a SID without `ConvertSidToStringSidW`: `S-<rev>-<authority>`
+    /// then each sub-authority in decimal.
+    ///
+    /// `SID.SubAuthority` is declared `[u32; 1]` (windows-rs models the
+    /// variable-length tail as a one-element array), so iterating the field
+    /// itself yields at most ONE sub-authority. The real tail is
+    /// `SubAuthorityCount` u32s starting at that field's address - read it
+    /// through the pointer.
+    pub(super) fn sid_to_string(sid: &SID) -> String {
+        let mut out = format!("S-{}", sid.Revision);
+        let mut authority: u64 = 0;
+        for byte in sid.IdentifierAuthority.Value {
+            authority = (authority << 8) | u64::from(byte);
+        }
+        out.push('-');
+        out.push_str(&authority.to_string());
+        // SAFETY: the SID is a self-describing buffer: 8-byte header followed
+        // by SubAuthorityCount u32 sub-authorities, so the slice stays inside
+        // the allocation the caller passed (same layout Win32 documents).
+        let subs = unsafe {
+            std::slice::from_raw_parts(
+                sid.SubAuthority.as_ptr(),
+                usize::from(sid.SubAuthorityCount),
+            )
+        };
+        for sub in subs {
+            out.push('-');
+            out.push_str(&sub.to_string());
+        }
+        out
+    }
 }
 
 /// Whether THIS process runs elevated (UAC token elevation), cached: the
@@ -74,8 +268,7 @@ fn probe_process_elevated() -> bool {
 /// Read the global preedit presentation choice. This is separate from
 /// `EngineOptions`: it controls the TSF host presentation, not conversion.
 pub fn load_latin_preedit() -> bool {
-    let key = CURRENT_USER.open(APP_KEY).ok();
-    latin_preedit_from_getter(|name| key.as_ref().and_then(|k| k.get_string(name).ok()))
+    latin_preedit_from_getter(setting)
 }
 
 fn latin_preedit_from_getter(get: impl Fn(&str) -> Option<String>) -> bool {
@@ -89,8 +282,7 @@ fn latin_preedit_from_getter(get: impl Fn(&str) -> Option<String>) -> bool {
 /// settings hive turns `%TEMP%\avro_debug.log` on; every other value or an
 /// absent key keeps the DLL silent. The host/config sink reads the same key.
 pub fn debug_logging() -> bool {
-    let key = CURRENT_USER.open(APP_KEY).ok();
-    debug_logging_from_getter(|name| key.as_ref().and_then(|k| k.get_string(name).ok()))
+    debug_logging_from_getter(setting)
 }
 
 fn debug_logging_from_getter(get: impl Fn(&str) -> Option<String>) -> bool {
@@ -106,18 +298,19 @@ fn debug_logging_from_getter(get: impl Fn(&str) -> Option<String>) -> bool {
 /// defaults (matching `uRegistrySettings.pas`) when the hive or a value is
 /// absent or unreadable.
 pub fn load_engine_options() -> EngineOptions {
-    let key = CURRENT_USER.open(APP_KEY).ok();
-    options_from_getter(|name| key.as_ref().and_then(|k| k.get_string(name).ok()))
+    options_from_getter(setting)
 }
 
 /// Current settings version (REG_DWORD `SettingsVersion`, bumped by the
 /// config app after every save). The DLL polls this per keystroke and
 /// reloads on change — multi-consumer by construction. 0 when absent.
 pub fn settings_version() -> u32 {
-    let Ok(key) = CURRENT_USER.open(APP_KEY) else {
-        return 0;
-    };
-    key.get_u32("SettingsVersion").unwrap_or(0)
+    match CURRENT_USER.open(APP_KEY) {
+        Ok(key) => key.get_u32("SettingsVersion").unwrap_or(0),
+        Err(_) => mirror::get("SettingsVersion")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0),
+    }
 }
 
 /// Tray-mode mirror: the DLL publishes the OPENCLOSE state as REG_DWORD
@@ -174,9 +367,7 @@ pub(crate) fn read_mode_open() -> Option<u32> {
 /// badge supersedes it. `LangBarModeButton='YES'` restores the item
 /// where a legacy bar is actually wanted (e.g. Win10 in-proc bars).
 pub fn load_langbar_item_enabled() -> bool {
-    let key = CURRENT_USER.open(APP_KEY).ok();
-    key.as_ref()
-        .and_then(|k| k.get_string("LangBarModeButton").ok())
+    setting("LangBarModeButton")
         .map(|v| matches!(v.trim().to_ascii_uppercase().as_str(), "YES" | "TRUE" | "1"))
         .unwrap_or(false)
 }
@@ -187,8 +378,7 @@ pub fn load_langbar_item_enabled() -> bool {
 /// is the opt-out (`NO`/`FALSE`/`0`); an absent or malformed value keeps
 /// the ruling default (Avro's ValidateSettings resets malformed to default).
 pub fn load_touch_pill_enabled() -> bool {
-    let key = CURRENT_USER.open(APP_KEY).ok();
-    touch_pill_from_getter(|name| key.as_ref().and_then(|k| k.get_string(name).ok()))
+    touch_pill_from_getter(setting)
 }
 
 fn touch_pill_from_getter(get: impl Fn(&str) -> Option<String>) -> bool {
@@ -219,12 +409,7 @@ pub const KEY_TOUCH_PILL_HIDDEN_APPS: &str = "TouchModePillHiddenApps";
 
 /// The persisted per-app opt-out list (lowercase exe names, order kept).
 pub fn load_touch_pill_hidden_apps() -> Vec<String> {
-    let key = CURRENT_USER.open(APP_KEY).ok();
-    pill_hidden_apps_from_raw(
-        key.as_ref()
-            .and_then(|k| k.get_string(KEY_TOUCH_PILL_HIDDEN_APPS).ok())
-            .as_deref(),
-    )
+    pill_hidden_apps_from_raw(setting(KEY_TOUCH_PILL_HIDDEN_APPS).as_deref())
 }
 
 /// Pure decode of the REG_SZ list: comma-separated, trimmed, lowercased,
@@ -1370,5 +1555,194 @@ mod tests {
                 "an invalid/absent APPDATA pack must lose discovery"
             ),
         }
+    }
+
+    #[test]
+    fn mirror_parse_reads_name_value_lines() {
+        let map = super::mirror::parse(
+            "# comment\n\nLatinPreedit=YES\nSettingsVersion = 42 \nbad line without separator\n",
+        );
+        assert_eq!(
+            super::mirror::lookup(&map, "LatinPreedit").as_deref(),
+            Some("YES")
+        );
+        assert_eq!(
+            super::mirror::lookup(&map, "SettingsVersion").as_deref(),
+            Some("42")
+        );
+        assert_eq!(
+            map.len(),
+            2,
+            "comments, blanks and separators-less lines are skipped"
+        );
+    }
+
+    #[test]
+    fn mirror_names_are_case_insensitive() {
+        // Registry value names are case-insensitive; the mirror must match
+        // them that way (parse normalizes stored keys, lookup the requested).
+        let map = super::mirror::parse("TouchModePill=NO\n");
+        assert_eq!(map.get("touchmodepill").map(String::as_str), Some("NO"));
+        assert_eq!(
+            super::mirror::lookup(&map, "TOUCHMODEPILL").as_deref(),
+            Some("NO")
+        );
+    }
+
+    #[test]
+    fn mirror_read_failure_keeps_the_previous_values() {
+        // A transient read failure (locked/vanished file) must not blank the
+        // cache: keep the last good map AND stamp so the next call retries.
+        let path = std::env::temp_dir().join("avro_mirror_failure_test.mirror");
+        std::fs::write(&path, "LatinPreedit=YES\n").unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        let stamp = (meta.modified().unwrap(), meta.len());
+        let mut cache = super::mirror::Cache::default();
+        super::mirror::refresh(&mut cache, &path, stamp);
+        assert_eq!(
+            super::mirror::lookup(&cache.values, "LatinPreedit").as_deref(),
+            Some("YES")
+        );
+        std::fs::remove_file(&path).unwrap();
+        // New stamp, unreadable path: values and stamp stay put.
+        super::mirror::refresh(&mut cache, &path, (stamp.0, stamp.1 + 1));
+        assert_eq!(
+            super::mirror::lookup(&cache.values, "LatinPreedit").as_deref(),
+            Some("YES"),
+            "a failed read must keep the previous values"
+        );
+        assert_eq!(
+            cache.stamp,
+            Some((path.clone(), stamp.0, stamp.1)),
+            "and the previous stamp, to retry"
+        );
+    }
+
+    #[test]
+    fn mirror_same_mtime_different_size_is_reparsed() {
+        // Windows mtimes are coarse (~15 ms): two saves can share one tick.
+        // The stamp includes the file length so the second save still wins.
+        use std::fs::FileTimes;
+        let path = std::env::temp_dir().join("avro_mirror_stamp_test.mirror");
+        let mtime = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        let write = |body: &str| {
+            std::fs::write(&path, body).unwrap();
+            let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            f.set_times(FileTimes::new().set_modified(mtime)).unwrap();
+            let meta = std::fs::metadata(&path).unwrap();
+            (meta.modified().unwrap(), meta.len())
+        };
+        let mut cache = super::mirror::Cache::default();
+        let first = write("K=1\n");
+        super::mirror::refresh(&mut cache, &path, first);
+        assert_eq!(
+            super::mirror::lookup(&cache.values, "K").as_deref(),
+            Some("1")
+        );
+        let second = write("K=22\n"); // same mtime, one byte longer
+        assert_eq!(second.0, first.0, "the mtime must really be unchanged");
+        assert_ne!(second.1, first.1);
+        super::mirror::refresh(&mut cache, &path, second);
+        assert_eq!(
+            super::mirror::lookup(&cache.values, "K").as_deref(),
+            Some("22"),
+            "a same-mtime, different-size save must re-parse"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn mirror_get_from_reloads_when_the_file_changes() {
+        let path = std::env::temp_dir().join("avro_mirror_reload_test.mirror");
+        std::fs::write(&path, "TouchModePill=NO\n").unwrap();
+        assert_eq!(
+            super::mirror::get_from(&path, "TouchModePill"),
+            Some("NO".to_string())
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::fs::write(&path, "TouchModePill=YES\n").unwrap();
+        assert_eq!(
+            super::mirror::get_from(&path, "TouchModePill"),
+            Some("YES".to_string()),
+            "a newer mtime must re-parse the mirror"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn mirror_cache_does_not_cross_serve_two_paths_with_one_stamp() {
+        // The cache is a process-wide static: keying it on (mtime, len)
+        // alone lets path B answer from path A's parse whenever both files
+        // share a stamp (same length, one mtime tick) - which is exactly
+        // what a test suite with same-shaped fixtures produces.
+        use std::fs::FileTimes;
+        let mtime = std::time::UNIX_EPOCH + std::time::Duration::from_secs(2_000_000);
+        let a = std::env::temp_dir().join("avro_mirror_path_a.mirror");
+        let b = std::env::temp_dir().join("avro_mirror_path_b.mirror");
+        let write = |path: &Path, body: &str| {
+            std::fs::write(path, body).unwrap();
+            let f = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+            f.set_times(FileTimes::new().set_modified(mtime)).unwrap();
+            let meta = std::fs::metadata(path).unwrap();
+            (meta.modified().unwrap(), meta.len())
+        };
+        let stamp_a = write(&a, "K=1\n");
+        let stamp_b = write(&b, "K=2\n");
+        assert_eq!(
+            stamp_a, stamp_b,
+            "fixture must share one (mtime, len) stamp"
+        );
+        let mut cache = super::mirror::Cache::default();
+        super::mirror::refresh(&mut cache, &a, stamp_a);
+        super::mirror::refresh(&mut cache, &b, stamp_b);
+        assert_eq!(
+            super::mirror::lookup(&cache.values, "K").as_deref(),
+            Some("2"),
+            "path B must not be served from path A's cache entry"
+        );
+        let _ = std::fs::remove_file(&a);
+        let _ = std::fs::remove_file(&b);
+    }
+
+    /// A SID buffer laid out the way Win32 does: 8-byte header (Revision,
+    /// SubAuthorityCount, 6-byte big-endian authority) then the
+    /// sub-authorities as u32 little-endian. Backed by u64 words so the u32
+    /// tail is aligned, like the SID inside TOKEN_USER.
+    fn synthetic_sid(revision: u8, authority: u64, subs: &[u32]) -> Vec<u64> {
+        let bytes = 8 + subs.len() * 4;
+        let mut words = vec![0u64; bytes.div_ceil(8)];
+        // SAFETY: writes stay inside our own allocation (length bytes), and
+        // the u64 backing keeps every u32 store 4-byte aligned.
+        unsafe {
+            let p = words.as_mut_ptr() as *mut u8;
+            *p = revision;
+            *p.add(1) = subs.len() as u8;
+            for (i, b) in authority.to_be_bytes()[2..].iter().enumerate() {
+                *p.add(2 + i) = *b;
+            }
+            for (i, sub) in subs.iter().enumerate() {
+                std::ptr::write(p.add(8 + i * 4) as *mut u32, *sub);
+            }
+        }
+        words
+    }
+
+    #[test]
+    fn sid_to_string_formats_every_sub_authority() {
+        // windows-rs declares SID.SubAuthority as [u32; 1], so a formatter
+        // that iterates the FIELD yields at most one sub-authority and a
+        // normal user SID degrades to "S-1-5-21". A prefix assertion would
+        // pass that bug - pin the exact full strings instead.
+        let buf = synthetic_sid(1, 5, &[21, 1, 2, 3, 1000]);
+        // SAFETY: buf is a valid SID image (header + 5 sub-authorities).
+        let sid = unsafe { &*(buf.as_ptr() as *const SID) };
+        assert_eq!(super::mirror::sid_to_string(sid), "S-1-5-21-1-2-3-1000");
+
+        // An AppContainer SID (S-1-15-2-1) - the package identity the mirror
+        // exists for - and a 48-bit authority stay exact too.
+        let buf = synthetic_sid(1, 15, &[2, 1]);
+        // SAFETY: as above.
+        let sid = unsafe { &*(buf.as_ptr() as *const SID) };
+        assert_eq!(super::mirror::sid_to_string(sid), "S-1-15-2-1");
     }
 }

@@ -217,6 +217,32 @@ public class PersistRoundTripTests
         }
     }
 
+    /// Snapshots the real %ProgramData% mirror around a test. A version bump
+    /// now Syncs the mirror (#173), so without this the test would leave the
+    /// developer's mirror one SettingsVersion ahead of the restored registry
+    /// (and a UWP host would read a version no hive write produced).
+    sealed class MirrorRestore : IDisposable
+    {
+        readonly string? path = SettingsMirror.MirrorPath();
+        readonly byte[]? before;
+
+        public MirrorRestore()
+        {
+            if (path is not null && File.Exists(path)) before = File.ReadAllBytes(path);
+        }
+
+        public void Dispose()
+        {
+            if (path is null) return;
+            try
+            {
+                if (before is null) File.Delete(path); // absent before: drop what the test wrote
+                else File.WriteAllBytes(path, before);
+            }
+            catch { }
+        }
+    }
+
     [Fact]
     public void Save_then_load_preserves_every_field()
     {
@@ -259,6 +285,7 @@ public class PersistRoundTripTests
     {
         uint v1 = Reload.SettingsVersion();
         using var restore = new SettingsVersionRestore(v1);
+        using var mirror = new MirrorRestore();
         uint v2 = Reload.BumpSettingsVersion();
         Assert.Equal(unchecked(v1 + 1), v2);
     }
@@ -272,6 +299,7 @@ public class PersistRoundTripTests
         var (vk, mods) = Persist.LoadModeSwitchKey();
         uint before = Reload.SettingsVersion();
         using var restore = new SettingsVersionRestore(before);
+        using var mirror = new MirrorRestore();
         Assert.True(Persist.SaveModeSwitchKey(vk, mods));
         Assert.Equal(unchecked(before + 1), Reload.SettingsVersion());
     }

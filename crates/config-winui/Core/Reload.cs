@@ -21,10 +21,17 @@ public static class Reload
     /// Returns the new version.
     public static uint BumpSettingsVersion()
     {
-        using var key = Registry.CurrentUser.CreateSubKey(Persist.AppKey);
-        if (key is null) return SettingsVersion();
-        uint next = unchecked(SettingsVersion() + 1);
-        key.SetValue(SettingsVersionValue, next, RegistryValueKind.DWord);
+        uint next;
+        using (var key = Registry.CurrentUser.CreateSubKey(Persist.AppKey))
+        {
+            if (key is null) return SettingsVersion();
+            next = unchecked(SettingsVersion() + 1);
+            key.SetValue(SettingsVersionValue, next, RegistryValueKind.DWord);
+        }
+        // #173: sync AFTER the bump so the AppContainer-readable mirror carries
+        // the version that produced it. The pre-bump Sync() calls in Persist
+        // stay harmless (this one overwrites with the newer version).
+        SettingsMirror.Sync();
         SignalHost();
         return next;
     }
