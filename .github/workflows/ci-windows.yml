@@ -44,7 +44,10 @@ jobs:
       # The solution = app (WinUI XAML) + Core + Core.Tests; building it
       # runs the XAML compiler, so XAML/resource errors fail here.
       - run: dotnet build crates/config-winui/AvroKeyboardConfig.sln
-      - run: dotnet test crates/config-winui/Tests/AvroKeyboardConfig.Core.Tests.csproj
+      # console;verbosity=detailed prints ITestOutputHelper output of PASSING
+      # tests too - a skipped assert reported through the output must not look
+      # like a real pass at the console logger's default verbosity.
+      - run: dotnet test crates/config-winui/Tests/AvroKeyboardConfig.Core.Tests.csproj --logger "console;verbosity=detailed"
 
   # Issue #64 (notices freshness): THIRD-PARTY-NOTICES.md must always equal
   # what cargo-about regenerates — the MSI build's warn-and-keep fallback

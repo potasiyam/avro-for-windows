@@ -143,9 +143,13 @@ public class SettingsMirrorTests
                 // InvalidOperationException "The security identifier is not
                 // allowed to be the owner of this object", HResult
                 // 0x80131509 with no inner exception - so the filter cannot
-                // narrow on a native error code). Swallow it ONLY when the
-                // owner provably did not change; anything else is a real
-                // failure. xunit 2.9 has no Assert.Skip, so the skipped
+                // narrow on a native error code). The OWNER RE-CHECK below,
+                // not the exception type, is the discriminator: any of the
+                // caught types is swallowed only when the owner provably did
+                // not change - the filter is intentionally broad because the
+                // machine can refuse the owner change with several types.
+                // Anything else is a real failure.
+                // xunit 2.9 has no Assert.Skip, so the skipped
                 // assert is reported through the test output.
                 if (!Equals(info.GetAccessControl().GetOwner(typeof(SecurityIdentifier)), original)) throw;
                 _output.WriteLine($"skipped the refusal assert: cannot set a foreign owner here ({e.GetType().Name}: {e.Message})");
