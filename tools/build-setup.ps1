@@ -97,6 +97,80 @@ foreach ($e in $expected) {
   }
 }
 
+# #151/#159: the setup window icon is a hard launch dependency, not
+# cosmetics. WixStdBA loads Window/@IconFile with LoadImage and aborts
+# before any window if the file cannot be loaded (thmutil.cpp), and the
+# WiX compiler cannot validate that runtime string against the BA payload
+# name - so renaming the asset, the payload, or the theme value would
+# compile clean and ship a setup.exe that dies on launch. Fail closed if
+# the names drift apart (same discipline as the runtime pin above).
+# Parsed as XML rather than raw-text regexes: a comment that mentions an
+# attribute can neither satisfy nor trip the check, and the payload is
+# matched by NAME instead of "first <Payload> in the file".
+$wixDir = Join-Path $repo 'crates\installer\wix'
+try { [xml]$bundleXml = $wxs } catch {
+  Write-Error "setup-bundle.wxs is not well-formed XML: $($_.Exception.Message)"
+  exit 1
+}
+$baNode = $bundleXml.SelectSingleNode("/*[local-name()='Wix']/*[local-name()='Bundle']/*[local-name()='BootstrapperApplication']")
+$themeNode = if ($baNode) { $baNode.SelectSingleNode("*[local-name()='WixStandardBootstrapperApplication']") } else { $null }
+$themeFile = if ($themeNode) { $themeNode.GetAttribute('ThemeFile') } else { $null }
+$themePath = if ($themeFile) { Join-Path $wixDir $themeFile } else { $null }
+if (-not $themePath -or -not (Test-Path $themePath)) {
+  Write-Error "setup-bundle.wxs: ThemeFile '$themeFile' does not resolve under crates\installer\wix - refusing to build a bundle whose theme (and window icon) would be missing"
+  exit 1
+}
+try { [xml]$themeXml = Get-Content $themePath -Raw } catch {
+  Write-Error "$themeFile is not well-formed XML: $($_.Exception.Message)"
+  exit 1
+}
+# Exactly one Window may carry the icon; two would make the chosen one luck.
+$windowNodes = @($themeXml.SelectNodes("//*[local-name()='Window']") | Where-Object { $_.GetAttribute('IconFile') })
+$windowIcon = if ($windowNodes.Count -eq 1) { $windowNodes[0].GetAttribute('IconFile') } else { $null }
+# Scoped to the bootstrapper application: a same-named Payload elsewhere in
+# the bundle could not satisfy the BA's window lookup. The Payload is a
+# SIBLING of the theme element, not its child. (Assign into an array variable:
+# an if-expression unrolls a one-element array back to the element, whose
+# .Count is $null.)
+$iconPayloads = @()
+if ($baNode) { $iconPayloads = @($baNode.SelectNodes("*[local-name()='Payload']") | Where-Object { $_.GetAttribute('Name') -eq $windowIcon }) }
+$bundleNode = $bundleXml.SelectSingleNode("/*[local-name()='Wix']/*[local-name()='Bundle']")
+$sourceIcon = if ($bundleNode) { $bundleNode.GetAttribute('IconSourceFile') } else { $null }
+$payloadSource = if ($iconPayloads.Count -eq 1) { $iconPayloads[0].GetAttribute('SourceFile') } else { $null }
+if (-not $windowIcon -or -not $payloadSource -or -not $sourceIcon) {
+  Write-Error "setup window icon drift: theme Window/@IconFile='$windowIcon' must name exactly one BA Payload with a SourceFile (found $($iconPayloads.Count) named payloads, SourceFile='$payloadSource') and Bundle/@IconSourceFile must be set (got '$sourceIcon') - WixStdBA aborts at launch if the icon file is missing"
+  exit 1
+}
+# The bytes that ship are the ones the Payload EMBEDS (its SourceFile), not
+# the name it is filed under: resolve all three and require the same file,
+# so a payload pointing at a different avro-ink.ico in another directory
+# cannot pass on the shared leaf name.
+$payloadPath = [System.IO.Path]::GetFullPath((Join-Path $wixDir $payloadSource))
+$sourcePath = [System.IO.Path]::GetFullPath((Join-Path $wixDir $sourceIcon))
+$assetPath = [System.IO.Path]::GetFullPath((Join-Path $repo "assets\$windowIcon"))
+# GetFullPath returns $null for a malformed name (under this script's
+# ErrorActionPreference=Continue), and $null -eq $null is TRUE - so guard each
+# path explicitly or all-malformed input would pass the equality. Raw values
+# are shown alongside: an unresolved path would print as an empty string.
+if (-not $payloadPath -or -not $sourcePath -or -not $assetPath -or -not ($payloadPath -eq $sourcePath -and $payloadPath -eq $assetPath)) {
+  Write-Error "setup window icon drift: BA Payload SourceFile='$payloadSource' -> '$payloadPath', Bundle IconSourceFile='$sourceIcon' -> '$sourcePath', theme asset='$windowIcon' -> '$assetPath' must resolve to the same file"
+  exit 1
+}
+if (-not (Test-Path $payloadPath)) {
+  Write-Error "setup window icon asset missing: $payloadPath (named by theme IconFile, BA payload, and IconSourceFile)"
+  exit 1
+}
+# Test-Path passes for a zero-byte file, but WixStdBA's LoadImage fails on it
+# at launch - same launch abort as a missing icon. Get-Item can also return
+# $null (file vanished between the checks) or a DIRECTORY named avro-ink.ico
+# (DirectoryInfo.Length is $null, and $null -eq 0 is false): require a real
+# file and a non-zero length.
+$iconItem = Get-Item -LiteralPath $payloadPath -ErrorAction SilentlyContinue
+if ($iconItem -isnot [System.IO.FileInfo] -or $iconItem.Length -eq 0) {
+  Write-Error "setup window icon asset is missing, not a regular file, or empty (0 bytes): $payloadPath - WixStdBA's LoadImage fails unless it is a readable non-empty ico"
+  exit 1
+}
+
 # license RTF: the MSI's WixUI_Minimal dialogs still use it (build-msi.ps1
 # generates it); the bundle switched to LicenseUrl, so nothing here needs it.
 
