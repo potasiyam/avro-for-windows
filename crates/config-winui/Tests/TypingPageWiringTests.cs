@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Xunit;
 
 namespace AvroKeyboardConfig.Core.Tests;
@@ -29,16 +30,14 @@ public class TypingPageWiringTests
     [Fact]
     public void Recovery_covers_every_typing_section()
     {
-        const string tag = "<settings:SettingsExpander x:Name=\"";
+        // Match the x:Name attribute wherever it sits inside the tag - a
+        // section written with a different attribute order must still be
+        // seen, or set equality passes while the section is never recovered.
         var xaml = Xaml();
-        var declared = new HashSet<string>(StringComparer.Ordinal);
-        for (int i = xaml.IndexOf(tag, StringComparison.Ordinal);
-             i >= 0;
-             i = xaml.IndexOf(tag, i + tag.Length, StringComparison.Ordinal))
-        {
-            int start = i + tag.Length;
-            declared.Add(xaml[start..xaml.IndexOf('"', start)]);
-        }
+        var declared = new HashSet<string>(
+            Regex.Matches(xaml, "<settings:SettingsExpander\\b[^>]*?\\sx:Name=\"([^\"]+)\"")
+                .Select(m => m.Groups[1].Value),
+            StringComparer.Ordinal);
 
         Assert.NotEmpty(declared);
 
@@ -89,7 +88,12 @@ public class TypingPageWiringTests
 
         // The deferred callback must not touch a page that already unloaded,
         // and must restore the offset the collapse/expand passes clamp.
-        Assert.Contains("if (!IsLoaded) return;", code, StringComparison.Ordinal);
+        Assert.Contains("if (!IsLoaded)", code, StringComparison.Ordinal);
+        // ...and a callback that ran before Loaded must not drop the recovery:
+        // it retries once on Loaded (one-shot, no duplicate handlers).
+        Assert.Contains("Loaded -= RetryRecoveryOnLoaded;", code, StringComparison.Ordinal);
+        Assert.Contains("Loaded += RetryRecoveryOnLoaded;", code, StringComparison.Ordinal);
+        Assert.Contains("void RetryRecoveryOnLoaded(object sender, RoutedEventArgs e)", code, StringComparison.Ordinal);
         Assert.Contains("double offset = PageScroll.VerticalOffset;", code, StringComparison.Ordinal);
         Assert.Contains("PageScroll.ChangeView(null, offset, null, disableAnimation: true);", code, StringComparison.Ordinal);
 

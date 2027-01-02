@@ -49,8 +49,15 @@ public sealed partial class TypingPage : SettingsPage
     void RecoverExpanderLayout()
     {
         // The enqueue can outlive the page: a fast navigate-away must not
-        // touch a tree that already left the visual tree.
-        if (!IsLoaded) return;
+        // touch a tree that already left the visual tree. When the callback
+        // ran before Loaded the recovery is not dropped - it retries once on
+        // the next Loaded, so #166 cannot persist silently.
+        if (!IsLoaded)
+        {
+            Loaded -= RetryRecoveryOnLoaded;
+            Loaded += RetryRecoveryOnLoaded;
+            return;
+        }
 
         // The collapse -> UpdateLayout -> expand passes clamp the offset
         // against the shrunken extent and never restore it, so keep the
@@ -72,6 +79,12 @@ public sealed partial class TypingPage : SettingsPage
         }
 
         PageScroll.ChangeView(null, offset, null, disableAnimation: true);
+    }
+
+    void RetryRecoveryOnLoaded(object sender, RoutedEventArgs e)
+    {
+        Loaded -= RetryRecoveryOnLoaded;
+        RecoverExpanderLayout();
     }
 
     protected override void ApplyStrings()
