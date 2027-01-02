@@ -52,6 +52,8 @@ public static class SwitchInterop
     /// GetCurrentLanguage, ChangeCurrentLanguage, GetLanguageList,
     /// EnumLanguageProfiles, EnableLanguageProfile).
     internal const int SlotEnableLanguageProfile = 17;
+    /// ITfInputProcessorProfiles slot 18: IsEnabledLanguageProfile.
+    internal const int SlotIsEnabledLanguageProfile = 18;
 
     /// GUID_TFCAT_TIP_KEYBOARD (msctf.h) - the category GetActiveProfile
     /// reports: the active keyboard input, not a mouse/other TIP category.
@@ -82,6 +84,10 @@ public static class SwitchInterop
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     delegate int EnableLanguageProfileFn(IntPtr self, IntPtr pclsid, ushort langid,
         IntPtr pguidProfile, int fEnable);
+
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    delegate int IsEnabledLanguageProfileFn(IntPtr self, IntPtr pclsid, ushort langid,
+        IntPtr pguidProfile, out int pfEnable);
 
     public static ushort BanglaLangid() => BanglaLangidFor(Persist.LoadLocaleTag());
 
@@ -265,6 +271,39 @@ public static class SwitchInterop
         finally
         {
             Marshal.Release(obj);
+        }
+    }
+
+    /// #177: ask TSF whether Avro's exact profile is enabled for this user
+    /// (ITfInputProcessorProfiles::IsEnabledLanguageProfile, slot 18). No write,
+    /// no registry round-trip. null = TSF/COM could not answer, so the caller
+    /// may fall back to the registry; never treats an error as "disabled".
+    internal static unsafe bool? IsProfileEnabled(ushort langid)
+    {
+        try
+        {
+            IntPtr obj = CreateCom(IidTfInputProcessorProfiles);
+            try
+            {
+                IntPtr vtbl = Marshal.ReadIntPtr(obj);
+                IntPtr slot = Marshal.ReadIntPtr(vtbl, SlotIsEnabledLanguageProfile * IntPtr.Size);
+                var fn = (IsEnabledLanguageProfileFn)Marshal.GetDelegateForFunctionPointer(
+                    slot, typeof(IsEnabledLanguageProfileFn));
+                Guid clsid = ClsidAvro, profile = ProfileAvro;
+                int hr = fn(obj, (IntPtr)(&clsid), langid, (IntPtr)(&profile), out int enabled);
+                Log($"IsProfileEnabled: langid=0x{langid:X} hr=0x{hr:X8} enabled={enabled}");
+                return hr == 0 ? enabled != 0 : null;
+            }
+            finally
+            {
+                if (obj != IntPtr.Zero)
+                    Marshal.Release(obj);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log($"IsProfileEnabled: exception {ex.GetType().Name}: {ex.Message}");
+            return null;
         }
     }
 
