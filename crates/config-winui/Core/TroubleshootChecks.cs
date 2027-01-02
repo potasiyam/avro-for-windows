@@ -38,6 +38,19 @@ public static class TroubleshootChecks
             .ToList();
     }
 
+    /// Rows to show when the probe pass ITSELF threw (a COM/marshaling
+    /// exception in a probe, not a probe reporting a bad state): the failure
+    /// as one Unknown row plus the typing row - it is the only entry point to
+    /// the self-test, so dropping it on an error would remove the very
+    /// recovery the user needs. Never an empty list. Pure so it is pin-able.
+    public static List<TroubleshootRow> FailureRows(Exception ex, TroubleshootRow? typingRow) =>
+    [
+        .. typingRow is null ? Array.Empty<TroubleshootRow>() : [typingRow],
+        new("checks", Strings.S("troubleshoot_row_checks"), Health.Status.Unknown,
+            string.Format(Strings.S("troubleshoot_checks_error_fmt"), ex.GetType().Name),
+            null),
+    ];
+
     /// The next step for a failing/warning row - empty for Ok/Unknown (an
     /// Unknown already explains why it could not determine the state).
     public static string? NextStep(string key, Health.Status status) =>
