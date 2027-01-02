@@ -162,10 +162,12 @@ if (-not (Test-Path $payloadPath)) {
 }
 # Test-Path passes for a zero-byte file, but WixStdBA's LoadImage fails on it
 # at launch - same launch abort as a missing icon. Get-Item can also return
-# $null (file vanished between the checks): test the item, not just its length.
+# $null (file vanished between the checks) or a DIRECTORY named avro-ink.ico
+# (DirectoryInfo.Length is $null, and $null -eq 0 is false): require a real
+# file and a non-zero length.
 $iconItem = Get-Item -LiteralPath $payloadPath -ErrorAction SilentlyContinue
-if (-not $iconItem -or $iconItem.Length -eq 0) {
-  Write-Error "setup window icon asset is empty (0 bytes) or unreadable: $payloadPath - WixStdBA's LoadImage fails on a zero-byte ico"
+if ($iconItem -isnot [System.IO.FileInfo] -or $iconItem.Length -eq 0) {
+  Write-Error "setup window icon asset is missing, not a regular file, or empty (0 bytes): $payloadPath - WixStdBA's LoadImage fails unless it is a readable non-empty ico"
   exit 1
 }
 

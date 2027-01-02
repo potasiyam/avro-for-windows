@@ -8,14 +8,16 @@
 # and runs prelude + extracted block + 'exit 0' in a child powershell.exe.
 # The prelude pins $ErrorActionPreference='Continue' - build-setup.ps1 runs
 # with Continue, and the $null fail-open only reproduces under it.
-# Cases (expected exit code):
+# Cases (expected exit code; every failing case also pins the guard's message):
 #   baseline (real files unmutated)                                    -> 0
 #   BA Payload Name renamed (avro-ink.ico -> renamed.ico)              -> 1
 #   Payload SourceFile = same-leaf copy in another dir                 -> 1
+#   Payload SourceFile AND IconSourceFile moved together               -> 1
 #   theme Window IconFile renamed                                     -> 1
 #   Bundle IconSourceFile attribute removed                            -> 1
 #   theme ThemeFile points at a missing file                           -> 1
 #   assets\avro-ink.ico deleted                                        -> 1
+#   assets\avro-ink.ico replaced by a DIRECTORY                        -> 1
 #   all three paths malformed ('|' is invalid to GetFullPath)          -> 1
 #   zero-byte assets\avro-ink.ico                                      -> 1
 #   XML comment in wxs/theme mentioning IconFile/Payload attributes    -> 0
@@ -89,7 +91,7 @@ $runDir = Join-Path $tmpBase ('avro-setup-icon-tests-' + [guid]::NewGuid().ToStr
 Write-Host ('test run dir: ' + $runDir)
 
 function Invoke-Case {
-  param([string]$Name, [int]$Expected, [scriptblock]$Mutate = $null)
+  param([string]$Name, [int]$Expected, [string]$ExpectText = '', [scriptblock]$Mutate = $null)
   $caseDir = Join-Path $runDir $Name
   $repoDir = Join-Path $caseDir 'repo'
   $wixDir = Join-Path $repoDir 'crates\installer\wix'
@@ -114,28 +116,53 @@ function Invoke-Case {
 
   $prev = $ErrorActionPreference
   $ErrorActionPreference = 'Continue'
-  $text = (& powershell -NoProfile -ExecutionPolicy Bypass -File $runner 2>&1 | Out-String)
+  # Capture the error stream as OBJECTS, not through Out-String: formatting a
+  # native command's stderr in the parent interleaves 'At line'/'CategoryInfo'
+  # text between the child's lines. Keeping the ErrorRecord messages in order
+  # preserves the child's own text.
+  $raw = @(& powershell -NoProfile -ExecutionPolicy Bypass -File $runner 2>&1)
   $code = $LASTEXITCODE
   $ErrorActionPreference = $prev
+  $lines = @($raw | ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { [string]$_ } })
+  # PS 5.1 wraps error text at the host width (80 in a child console), so one
+  # message can straddle a line break - even mid-word. Compare with all
+  # whitespace removed: the expected text is still LITERAL (never a regex).
+  $flat = ($lines -join "`n") -replace '\s+', ''
+  $expectedFlat = $ExpectText -replace '\s+', ''
 
   $detail = ''
-  if ($code -ne $Expected) {
-    $firstError = @($text -split "`r?`n" | Where-Object { $_ -match '\S' } | Select-Object -First 1)
+  $ok = $code -eq $Expected
+  if (-not $ok) {
+    $firstError = @($lines | Where-Object { $_ -match '\S' } | Select-Object -First 1)
     $detail = 'expected exit ' + $Expected + ', got ' + $code
     if ($firstError.Count -and $firstError[0]) { $detail += '; ' + $firstError[0] }
+  } elseif ($Expected -ne 0) {
+    # An exit code alone does not pin WHICH guard failed: several guards exit
+    # 1, so dropping one would just fall through to the next (e.g.
+    # all-paths-malformed reaches the zero-byte guard once the $null guard is
+    # gone). Require the intended message as a LITERAL substring.
+    $firstError = @($lines | Where-Object { $_ -match '\S' } | Select-Object -First 1)
+    $firstLine = if ($firstError.Count -and $firstError[0]) { $firstError[0] } else { '<no output>' }
+    if (-not $ExpectText) {
+      $ok = $false
+      $detail = 'expected a non-zero exit to pin its message, but no -ExpectText was given'
+    } elseif (-not $flat.Contains($expectedFlat)) {
+      $ok = $false
+      $detail = 'expected output containing "' + $ExpectText + '", got: ' + $firstLine
+    }
   }
-  Check $Name ($code -eq $Expected) $detail
+  Check $Name $ok $detail
 }
 
 # --- the probe matrix ---
 Invoke-Case -Name 'baseline' -Expected 0
 
-Invoke-Case -Name 'payload-name-renamed' -Expected 1 -Mutate {
+Invoke-Case -Name 'payload-name-renamed' -Expected 1 -ExpectText 'must name exactly one BA Payload' -Mutate {
   param($w, $t, $a)
   Write-Text $w ((Read-Text $w) -replace '(<Payload\b[^>]*\bName=")[^"]*(")', '${1}renamed.ico${2}')
 }
 
-Invoke-Case -Name 'payload-sourcefile-other-dir' -Expected 1 -Mutate {
+Invoke-Case -Name 'payload-sourcefile-other-dir' -Expected 1 -ExpectText 'must resolve to the same file' -Mutate {
   param($w, $t, $a)
   $other = Join-Path (Split-Path -Parent $w) 'other'
   [void][System.IO.Directory]::CreateDirectory($other)
@@ -143,27 +170,49 @@ Invoke-Case -Name 'payload-sourcefile-other-dir' -Expected 1 -Mutate {
   Write-Text $w ((Read-Text $w) -replace '(<Payload\b[^>]*\bSourceFile=")[^"]*(")', '${1}other/avro-ink.ico${2}')
 }
 
-Invoke-Case -Name 'theme-window-iconfile-renamed' -Expected 1 -Mutate {
+# Payload SourceFile and Bundle IconSourceFile move TOGETHER (payloadPath -eq
+# sourcePath stays true) while the theme asset stays put: only the
+# '$payloadPath -eq $assetPath' conjunct rejects this.
+Invoke-Case -Name 'payload-and-source-moved-together' -Expected 1 -ExpectText 'must resolve to the same file' -Mutate {
+  param($w, $t, $a)
+  $other = Join-Path (Split-Path -Parent $w) 'other'
+  [void][System.IO.Directory]::CreateDirectory($other)
+  Copy-Item -LiteralPath $a -Destination (Join-Path $other 'avro-ink.ico')
+  $txt = Read-Text $w
+  $txt = $txt -replace '(<Payload\b[^>]*\bSourceFile=")[^"]*(")', '${1}other/avro-ink.ico${2}'
+  $txt = $txt -replace 'IconSourceFile="[^"]*"', 'IconSourceFile="other/avro-ink.ico"'
+  Write-Text $w $txt
+}
+
+Invoke-Case -Name 'theme-window-iconfile-renamed' -Expected 1 -ExpectText 'must name exactly one BA Payload' -Mutate {
   param($w, $t, $a)
   Write-Text $t ((Read-Text $t) -replace 'IconFile="avro-ink\.ico"', 'IconFile="renamed.ico"')
 }
 
-Invoke-Case -Name 'bundle-iconsourcefile-removed' -Expected 1 -Mutate {
+Invoke-Case -Name 'bundle-iconsourcefile-removed' -Expected 1 -ExpectText 'Bundle/@IconSourceFile must be set' -Mutate {
   param($w, $t, $a)
   Write-Text $w ((Read-Text $w) -replace 'IconSourceFile="[^"]*"', '')
 }
 
-Invoke-Case -Name 'theme-file-missing' -Expected 1 -Mutate {
+Invoke-Case -Name 'theme-file-missing' -Expected 1 -ExpectText 'does not resolve under' -Mutate {
   param($w, $t, $a)
   Write-Text $w ((Read-Text $w) -replace 'ThemeFile="setup-theme\.xml"', 'ThemeFile="missing-theme.xml"')
 }
 
-Invoke-Case -Name 'asset-deleted' -Expected 1 -Mutate {
+Invoke-Case -Name 'asset-deleted' -Expected 1 -ExpectText 'setup window icon asset missing' -Mutate {
   param($w, $t, $a)
   Remove-Item -LiteralPath $a -Force
 }
 
-Invoke-Case -Name 'all-paths-malformed' -Expected 1 -Mutate {
+# A DIRECTORY named avro-ink.ico passes Test-Path and Get-Item, and
+# DirectoryInfo.Length is $null - only the [System.IO.FileInfo] check rejects it.
+Invoke-Case -Name 'asset-is-a-directory' -Expected 1 -ExpectText 'not a regular file, or empty (0 bytes)' -Mutate {
+  param($w, $t, $a)
+  Remove-Item -LiteralPath $a -Force
+  [void][System.IO.Directory]::CreateDirectory($a)
+}
+
+Invoke-Case -Name 'all-paths-malformed' -Expected 1 -ExpectText 'must resolve to the same file' -Mutate {
   param($w, $t, $a)
   Write-Text $t ((Read-Text $t) -replace 'IconFile="avro-ink\.ico"', 'IconFile="a|b.ico"')
   $txt = Read-Text $w
@@ -173,7 +222,7 @@ Invoke-Case -Name 'all-paths-malformed' -Expected 1 -Mutate {
   Write-Text $w $txt
 }
 
-Invoke-Case -Name 'zero-byte-asset' -Expected 1 -Mutate {
+Invoke-Case -Name 'zero-byte-asset' -Expected 1 -ExpectText 'not a regular file, or empty (0 bytes)' -Mutate {
   param($w, $t, $a)
   [System.IO.File]::WriteAllBytes($a, (New-Object 'byte[]' 0))
 }
