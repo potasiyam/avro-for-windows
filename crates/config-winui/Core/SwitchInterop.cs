@@ -60,9 +60,13 @@ public static class SwitchInterop
     static readonly Guid CatidKeyboard = new("34745C63-B2F0-4784-8B67-5E12C8701A31");
 
     /// TF_INPUTPROCESSORPROFILE (msctf.h), field order exact:
-    /// dwProfileType, langid, clsid, guidProfile, catid, hkl. Sequential
-    /// layout gives the native padding (2 bytes after langid, hkl 8-aligned
-    /// on x64) - 64 bytes total, pinned by a test.
+    /// dwProfileType, langid, clsid, guidProfile, catid, hklSubstitute,
+    /// dwCaps, hkl, dwFlags. Sequential layout gives the native padding
+    /// (2 bytes after langid, hkl 8-aligned on x64) - 88 bytes total. The
+    /// trailing three fields are unused here but REQUIRED: GetActiveProfile
+    /// takes no size parameter, so TSF cannot detect a short buffer - it
+    /// writes the whole native struct and a shorter one overruns the stack.
+    /// Size pinned by Tests/TroubleshootTests.cs::InputProfile_layout_matches_the_native_struct.
     [StructLayout(LayoutKind.Sequential)]
     public struct InputProfile
     {
@@ -71,7 +75,10 @@ public static class SwitchInterop
         public Guid Clsid;
         public Guid GuidProfile;
         public Guid Catid;
+        public IntPtr HklSubstitute;
+        public uint DwCaps;
         public IntPtr Hkl;
+        public uint DwFlags;
     }
 
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
@@ -228,9 +235,10 @@ public static class SwitchInterop
     /// session states) is the caller's Unknown, never a silent Ok.
     public static unsafe (int Hr, InputProfile Profile) ActiveProfile()
     {
-        IntPtr mgr = CreateMgr();
+        IntPtr mgr = IntPtr.Zero;
         try
         {
+            mgr = CreateMgr();
             Guid catid = CatidKeyboard;
             IntPtr vtbl = Marshal.ReadIntPtr(mgr);
             IntPtr slot = Marshal.ReadIntPtr(vtbl, SlotGetActiveProfile * IntPtr.Size);
@@ -240,6 +248,11 @@ public static class SwitchInterop
             Log($"ActiveProfile: hr=0x{hr:X8} langid=0x{p.Langid:X} clsid={p.Clsid}");
             return (hr, p);
         }
+        catch (Exception ex)
+        {
+            Log($"ActiveProfile: exception {ex.Message}");
+            return (ex.HResult != 0 ? ex.HResult : unchecked((int)0x80004005), default);
+        }
         finally
         {
             // Marshal.Release(0) throws ArgumentNullException('pUnk') and
@@ -248,6 +261,14 @@ public static class SwitchInterop
                 Marshal.Release(mgr);
         }
     }
+
+    /// Pure #176 predicate: the session's active TSF profile is Avro's exact
+    /// CLSID + profile GUID, not merely a Bengali layout (any bn-IN/bn-BD HKL
+    /// satisfies langid, while a non-Avro TIP still passes Latin keys through).
+    internal static bool IsAvroProfile((int Hr, InputProfile Profile) observed) =>
+        observed.Hr == 0
+        && observed.Profile.Clsid == ClsidAvro
+        && observed.Profile.GuidProfile == ProfileAvro;
 
     /// Enable or disable ONE language profile for this user. This is the
     /// Settings-app API: it updates the persisted list AND the live switcher
@@ -336,6 +357,54 @@ public static class SwitchInterop
     /// primitive, shared with the Troubleshoot's typing probe.
     internal static bool PostInputLangChange(IntPtr hwnd, IntPtr hkl) =>
         PostMessageW(hwnd, WM_INPUTLANGCHANGEREQUEST, UIntPtr.Zero, hkl);
+
+    /// Pure #176 seam: the target windows of a language-change request in
+    /// order - the top-level frame plus the focused child when different.
+    /// Mirrors switch.rs::post_language_change: TSF-managed frames can swallow
+    /// the legacy message; only a proc chain reaching DefWindowProc (typically
+    /// the focused edit) acts on it, which is why Win11 packaged Notepad could
+    /// take the HKL yet keep typing English in the probe.
+    internal static IReadOnlyList<IntPtr> LanguageChangeTargets(IntPtr hwnd, IntPtr focused) =>
+        focused != IntPtr.Zero && focused != hwnd ? [hwnd, focused] : [hwnd];
+
+    /// Post to the probe's top-level HWND AND its focused child on the same
+    /// thread (see LanguageChangeTargets). Returns whether any post succeeded.
+    internal static bool PostInputLangChangeToFocused(IntPtr hwnd, IntPtr hkl)
+    {
+        var tid = GetWindowThreadProcessId(hwnd, out _);
+        var gti = new GUITHREADINFO { cbSize = Marshal.SizeOf<GUITHREADINFO>() };
+        var focused = tid != 0 && GetGUIThreadInfo(tid, ref gti) ? gti.hwndFocus : IntPtr.Zero;
+        var ok = false;
+        foreach (var target in LanguageChangeTargets(hwnd, focused))
+            ok |= PostInputLangChange(target, hkl);
+        return ok;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct GuiRect
+    {
+        public int Left, Top, Right, Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct GUITHREADINFO
+    {
+        public int cbSize;
+        public uint flags;
+        public IntPtr hwndActive;
+        public IntPtr hwndFocus;
+        public IntPtr hwndCapture;
+        public IntPtr hwndMenuOwner;
+        public IntPtr hwndMoveSize;
+        public IntPtr hwndCaret;
+        public GuiRect rcCaret;
+    }
+
+    [DllImport("user32.dll")]
+    static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO lpgui);
+
+    [DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
     [DllImport("ole32.dll")]
     static extern int CoCreateInstance(in Guid rclsid, IntPtr pUnkOuter,
