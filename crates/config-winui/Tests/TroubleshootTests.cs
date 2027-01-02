@@ -16,6 +16,191 @@ public class TroubleshootChecksTests
         Assert.Equal("bn-BD", TroubleshootChecks.OtherTag("bn-IN"));
     }
 
+    // ---- #143: probe window selection (HWND diff, pid-safe cleanup) --------
+
+    private static TypingSelfTest.WindowInfo Win(int pid, string title, string className = "Notepad") =>
+        new(pid, title, className);
+
+    private static HashSet<int> Pids(params int[] pids) => new(pids);
+
+    [Fact]
+    public void SelectProbeWindow_picks_the_new_notepad_hwnd()
+    {
+        // Win11-tab style: the SECOND window belongs to the SAME pid that
+        // already hosted Notepad — the HWND is new, the process is not.
+        var before = new Dictionary<long, TypingSelfTest.WindowInfo>
+        {
+            [1] = Win(100, "doc - Notepad"),
+        };
+        var after = new Dictionary<long, TypingSelfTest.WindowInfo>(before)
+        {
+            [2] = Win(100, "Untitled - Notepad"),
+        };
+        var picked = TypingSelfTest.SelectProbeWindow(before, after, new HashSet<int>(), Pids(100));
+        Assert.Equal(new IntPtr(2), picked.Hwnd);
+        // The window's pid existed before (same process opened a 2nd window):
+        // cleanup must NOT kill it.
+        Assert.True(picked.ProcessWasPreExisting);
+        Assert.Empty(picked.StartedPids);
+    }
+
+    [Fact]
+    public void SelectProbeWindow_kills_only_pids_the_probe_started()
+    {
+        var before = new Dictionary<long, TypingSelfTest.WindowInfo>
+        {
+            [1] = Win(100, "doc - Notepad"),
+        };
+        var after = new Dictionary<long, TypingSelfTest.WindowInfo>(before)
+        {
+            [2] = Win(300, "Untitled - Notepad"), // fresh pid
+        };
+        var picked = TypingSelfTest.SelectProbeWindow(before, after, new HashSet<int>(), Pids(300));
+        Assert.Equal(new int[] { 300 }, picked.StartedPids);
+        Assert.False(picked.ProcessWasPreExisting);
+    }
+
+    [Fact]
+    public void SelectProbeWindow_ignores_non_notepad_new_windows()
+    {
+        var before = new Dictionary<long, TypingSelfTest.WindowInfo>();
+        var after = new Dictionary<long, TypingSelfTest.WindowInfo>
+        {
+            [5] = Win(500, "Settings", "Windows.UI.Core.CoreWindow"),
+        };
+        var picked = TypingSelfTest.SelectProbeWindow(before, after, new HashSet<int>(), new HashSet<int>());
+        Assert.Equal(IntPtr.Zero, picked.Hwnd);
+        Assert.Equal("no_notepad", picked.Reason);
+    }
+
+    [Fact]
+    public void SelectProbeWindow_reports_no_notepad_when_nothing_changed()
+    {
+        var before = new Dictionary<long, TypingSelfTest.WindowInfo>
+        {
+            [1] = Win(100, "doc - Notepad"),
+        };
+        var picked = TypingSelfTest.SelectProbeWindow(before, before, new HashSet<int>(), new HashSet<int>());
+        Assert.Equal(IntPtr.Zero, picked.Hwnd);
+        Assert.Equal("no_notepad", picked.Reason);
+    }
+
+    [Fact]
+    public void SelectProbeWindow_hidden_preexisting_pid_never_killed()
+    {
+        // Win11 session restore: notepad.exe keeps running with ZERO visible
+        // windows, and the launch reuses that pid. The window diff alone says
+        // "fresh" - only the before-launch pid snapshot proves it pre-existed,
+        // so cleanup must not Kill() the process holding the user's tabs.
+        var before = new Dictionary<long, TypingSelfTest.WindowInfo>();
+        var after = new Dictionary<long, TypingSelfTest.WindowInfo>
+        {
+            [7] = Win(400, "Untitled - Notepad"),
+        };
+        var picked = TypingSelfTest.SelectProbeWindow(before, after, Pids(400), Pids(400));
+        Assert.Equal(new IntPtr(7), picked.Hwnd);
+        Assert.True(picked.ProcessWasPreExisting);
+        Assert.Empty(picked.StartedPids);
+    }
+
+    [Fact]
+    public void SelectProbeWindow_pid_match_beats_localized_titles()
+    {
+        // Title/class matching is not language-neutral ("Bloc de notas" would
+        // never match "Notepad"); a pid in the before-launch notepad set is a
+        // Notepad window no matter what words the title or class carry.
+        var before = new Dictionary<long, TypingSelfTest.WindowInfo>();
+        var after = new Dictionary<long, TypingSelfTest.WindowInfo>
+        {
+            [9] = Win(400, "Sans titre", "MaClasse"),
+        };
+        var picked = TypingSelfTest.SelectProbeWindow(before, after, Pids(400), Pids(400));
+        Assert.Equal(new IntPtr(9), picked.Hwnd);
+        Assert.True(picked.ProcessWasPreExisting);
+        Assert.Empty(picked.StartedPids);
+    }
+
+    [Fact]
+    public void SelectProbeWindow_hidden_preexisting_pid_is_filtered_from_started()
+    {
+        // The probe opened a genuinely fresh window (pid 300) while ANOTHER new
+        // HWND belongs to a hidden pre-existing Notepad pid (400, session
+        // restore) - and it enumerates FIRST. Selection must still prefer the
+        // fresh window: taking the pre-existing one would type into and close
+        // the user's restored tab. Only the fresh pid may be killed.
+        var before = new Dictionary<long, TypingSelfTest.WindowInfo>();
+        var after = new Dictionary<long, TypingSelfTest.WindowInfo>
+        {
+            [3] = Win(400, "restored tab - Notepad"),
+            [2] = Win(300, "Untitled - Notepad"),
+        };
+        var picked = TypingSelfTest.SelectProbeWindow(before, after, Pids(400), Pids(400, 300));
+        Assert.Equal(new IntPtr(2), picked.Hwnd);
+        Assert.False(picked.ProcessWasPreExisting);
+        Assert.Equal(new int[] { 300 }, picked.StartedPids);
+    }
+
+    [Fact]
+    public void SelectProbeWindow_fresh_pid_still_lands_in_started()
+    {
+        // A pid known to NEITHER snapshot (nor the pid set) is genuinely ours:
+        // StartedPids must keep it so cleanup Kills it, not WM_CLOSEs it.
+        var before = new Dictionary<long, TypingSelfTest.WindowInfo>();
+        var after = new Dictionary<long, TypingSelfTest.WindowInfo>
+        {
+            [3] = Win(300, "Untitled - Notepad"),
+        };
+        var picked = TypingSelfTest.SelectProbeWindow(before, after, Pids(999), Pids(999, 300));
+        Assert.Equal(new IntPtr(3), picked.Hwnd);
+        Assert.False(picked.ProcessWasPreExisting);
+        Assert.Equal(new int[] { 300 }, picked.StartedPids);
+    }
+
+    [Fact]
+    public void SelectProbeWindow_localized_fresh_window_still_found()
+    {
+        // Review fix: on a localized Windows a FRESH Notepad window ("Sans
+        // titre", non-Notepad class) never matched the title/class heuristic -
+        // the pid being a notepad process NOW identifies it.
+        var before = new Dictionary<long, TypingSelfTest.WindowInfo>();
+        var after = new Dictionary<long, TypingSelfTest.WindowInfo>
+        {
+            [9] = Win(700, "Sans titre", "MaClasse"),
+        };
+        var picked = TypingSelfTest.SelectProbeWindow(before, after, new HashSet<int>(), Pids(700));
+        Assert.Equal(new IntPtr(9), picked.Hwnd);
+        Assert.False(picked.ProcessWasPreExisting);
+        Assert.Equal(new int[] { 700 }, picked.StartedPids);
+    }
+
+    [Fact]
+    public void SelectProbeWindow_started_pid_without_window_is_still_cleaned()
+    {
+        // Review fix: a process the probe started may have no visible window
+        // (yet) - StartedPids comes from the name snapshot, so cleanup can
+        // still kill it instead of leaking the process.
+        var before = new Dictionary<long, TypingSelfTest.WindowInfo>();
+        var after = new Dictionary<long, TypingSelfTest.WindowInfo>
+        {
+            [3] = Win(300, "Untitled - Notepad"),
+        };
+        var picked = TypingSelfTest.SelectProbeWindow(before, after, new HashSet<int>(), Pids(300, 500));
+        Assert.Equal(new IntPtr(3), picked.Hwnd);
+        Assert.Equal(new int[] { 300, 500 }, picked.StartedPids);
+    }
+
+    [Fact]
+    public void ChordPlan_holds_the_modifier_until_the_key_is_up()
+    {
+        // Two separate Taps would release Ctrl before A is sent - the plan must
+        // be Ctrl down, A down, A up, Ctrl up, in ONE batch, in that order.
+        var plan = TypingSelfTest.ChordPlan(new ushort[] { 0x11, 0x41 });
+        Assert.Equal(new (ushort, bool)[] { (0x11, false), (0x41, false), (0x41, true), (0x11, true) }, plan);
+        // A single key is just down then up.
+        Assert.Equal(new (ushort, bool)[] { (0x2E, false), (0x2E, true) }, TypingSelfTest.ChordPlan(new ushort[] { 0x2E }));
+    }
+
+
     [Fact]
     public void OtherTag_defaults_to_bn_bd_and_trims_like_the_rust_twin()
     {
@@ -57,44 +242,38 @@ public class TroubleshootChecksTests
     [Fact]
     public void InputProfile_layout_matches_the_native_struct()
     {
-        // TF_INPUTPROCESSORPROFILE: 4 + 2 + pad2 + 16 + 16 + 16 + 8 (x64) = 64.
-        // A wrong size would corrupt the stack when the vtable slot writes
-        // through the out parameter.
-        Assert.Equal(64, Marshal.SizeOf<SwitchInterop.InputProfile>());
+        // TF_INPUTPROCESSORPROFILE: 4 + 2 + pad2 + 16 + 16 + 16 + 8 + 4 +
+        // pad4 + 8 + 4 + pad4 (x64) = 88. A wrong size would corrupt the stack
+        // when the vtable slot writes through the out parameter.
+        Assert.Equal(88, Marshal.SizeOf<SwitchInterop.InputProfile>());
     }
 
     [Fact]
-    public void ActiveRow_maps_the_session_profile_honestly()
+    public void TargetHkl_prefers_avros_own_layout_for_the_same_langid()
     {
-        var avro = new SwitchInterop.InputProfile { Clsid = SwitchInterop.ClsidAvro, Langid = 0x0845 };
-        var r = TroubleshootChecks.ActiveRow((0, avro));
-        Assert.Equal(Health.Status.Ok, r.Status);
-        Assert.Equal(Strings.S("troubleshoot_active_bangla"), r.Detail);
-
-        // Avro selected but English mode: informative, not a fault.
-        var en = avro with { Langid = 0x0409 };
-        r = TroubleshootChecks.ActiveRow((0, en));
-        Assert.Equal(Health.Status.Ok, r.Status);
-        Assert.Equal(Strings.S("troubleshoot_active_english"), r.Detail);
-
-        // A foreign Bangla TIP competing: warn.
-        var foreign = en with { Clsid = Guid.NewGuid(), Langid = 0x0845 };
-        r = TroubleshootChecks.ActiveRow((0, foreign));
-        Assert.Equal(Health.Status.Warn, r.Status);
-        Assert.Equal(Strings.S("troubleshoot_active_competitor"), r.Detail);
-
-        // Plain English keyboard: normal state, Ok.
-        r = TroubleshootChecks.ActiveRow((0, en with { Clsid = Guid.NewGuid() }));
-        Assert.Equal(Health.Status.Ok, r.Status);
-
-        // Query failure: Unknown, never Ok.
-        r = TroubleshootChecks.ActiveRow((unchecked((int)0x80004005), default));
-        Assert.Equal(Health.Status.Unknown, r.Status);
-
-        // S_FALSE = "no active profile" - a valid answer, not a failure.
-        r = TroubleshootChecks.ActiveRow((1, default));
-        Assert.Equal(Health.Status.Ok, r.Status);
-        Assert.Equal(Strings.S("troubleshoot_active_none"), r.Detail);
+        static SwitchInterop.InputProfile Prof(IntPtr hkl, Guid clsid) => new()
+        {
+            ProfileType = 1,
+            Langid = 0x0845,
+            Clsid = clsid,
+            GuidProfile = SwitchInterop.ProfileAvro,
+            Hkl = hkl,
+        };
+        // An HKL's LOW word is the langid (the high word is the layout handle).
+        var scanned = new IntPtr(0x00010845);
+        // Avro active + its own same-langid layout wins.
+        Assert.Equal(new IntPtr(0x00020845),
+            TypingSelfTest.TargetHkl((0, Prof(new IntPtr(0x00020845), SwitchInterop.ClsidAvro)), scanned, 0x0845));
+        // A foreign-language or absent profile layout falls back to the scan.
+        Assert.Equal(scanned,
+            TypingSelfTest.TargetHkl((0, Prof(new IntPtr(0x00010409), SwitchInterop.ClsidAvro)), scanned, 0x0845));
+        Assert.Equal(scanned,
+            TypingSelfTest.TargetHkl((0, Prof(IntPtr.Zero, SwitchInterop.ClsidAvro)), scanned, 0x0845));
+        // Not Avro's profile (foreign CLSID or a failed read) is never trusted.
+        Assert.Equal(scanned,
+            TypingSelfTest.TargetHkl((0, Prof(new IntPtr(0x00020845), Guid.Empty)), scanned, 0x0845));
+        Assert.Equal(scanned,
+            TypingSelfTest.TargetHkl((-1, Prof(new IntPtr(0x00020845), SwitchInterop.ClsidAvro)), scanned, 0x0845));
     }
 
     [Fact]
@@ -172,5 +351,39 @@ public class TroubleshootChecksTests
         // No action when the row is healthy.
         Assert.Null(TroubleshootChecks.ActionFor("registration", Health.Status.Ok));
         Assert.Null(TroubleshootChecks.ActionFor("host", Health.Status.Ok));
+    }
+
+    // ---- #176: exact TSF profile + focused-child language switch --------
+
+    [Fact]
+    public void IsAvroProfile_requires_hr_ok_and_both_avro_guids()
+    {
+        var avro = new SwitchInterop.InputProfile
+        {
+            Clsid = SwitchInterop.ClsidAvro,
+            GuidProfile = SwitchInterop.ProfileAvro,
+            Langid = 0x0845,
+        };
+        Assert.True(SwitchInterop.IsAvroProfile((0, avro)));
+        Assert.False(SwitchInterop.IsAvroProfile((-1, avro))); // unreadable session
+        Assert.False(SwitchInterop.IsAvroProfile((0, avro with { Clsid = Guid.Empty })));
+        Assert.False(SwitchInterop.IsAvroProfile((0, avro with { GuidProfile = Guid.Empty })));
+        // A Bengali langid with a foreign profile is NOT Avro.
+        Assert.False(SwitchInterop.IsAvroProfile((0, new SwitchInterop.InputProfile
+        {
+            Clsid = Guid.NewGuid(),
+            GuidProfile = Guid.NewGuid(),
+            Langid = 0x0445,
+        })));
+    }
+
+    [Fact]
+    public void LanguageChangeTargets_includes_the_focused_child_when_distinct()
+    {
+        var top = new IntPtr(100);
+        var child = new IntPtr(200);
+        Assert.Equal(new[] { top }, SwitchInterop.LanguageChangeTargets(top, IntPtr.Zero));
+        Assert.Equal(new[] { top }, SwitchInterop.LanguageChangeTargets(top, top));
+        Assert.Equal(new[] { top, child }, SwitchInterop.LanguageChangeTargets(top, child));
     }
 }

@@ -52,15 +52,21 @@ public static class SwitchInterop
     /// GetCurrentLanguage, ChangeCurrentLanguage, GetLanguageList,
     /// EnumLanguageProfiles, EnableLanguageProfile).
     internal const int SlotEnableLanguageProfile = 17;
+    /// ITfInputProcessorProfiles slot 18: IsEnabledLanguageProfile.
+    internal const int SlotIsEnabledLanguageProfile = 18;
 
     /// GUID_TFCAT_TIP_KEYBOARD (msctf.h) - the category GetActiveProfile
     /// reports: the active keyboard input, not a mouse/other TIP category.
     static readonly Guid CatidKeyboard = new("34745C63-B2F0-4784-8B67-5E12C8701A31");
 
     /// TF_INPUTPROCESSORPROFILE (msctf.h), field order exact:
-    /// dwProfileType, langid, clsid, guidProfile, catid, hkl. Sequential
-    /// layout gives the native padding (2 bytes after langid, hkl 8-aligned
-    /// on x64) - 64 bytes total, pinned by a test.
+    /// dwProfileType, langid, clsid, guidProfile, catid, hklSubstitute,
+    /// dwCaps, hkl, dwFlags. Sequential layout gives the native padding
+    /// (2 bytes after langid, hkl 8-aligned on x64) - 88 bytes total. The
+    /// trailing three fields are unused here but REQUIRED: GetActiveProfile
+    /// takes no size parameter, so TSF cannot detect a short buffer - it
+    /// writes the whole native struct and a shorter one overruns the stack.
+    /// Size pinned by Tests/TroubleshootTests.cs::InputProfile_layout_matches_the_native_struct.
     [StructLayout(LayoutKind.Sequential)]
     public struct InputProfile
     {
@@ -69,7 +75,10 @@ public static class SwitchInterop
         public Guid Clsid;
         public Guid GuidProfile;
         public Guid Catid;
+        public IntPtr HklSubstitute;
+        public uint DwCaps;
         public IntPtr Hkl;
+        public uint DwFlags;
     }
 
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
@@ -82,6 +91,10 @@ public static class SwitchInterop
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     delegate int EnableLanguageProfileFn(IntPtr self, IntPtr pclsid, ushort langid,
         IntPtr pguidProfile, int fEnable);
+
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    delegate int IsEnabledLanguageProfileFn(IntPtr self, IntPtr pclsid, ushort langid,
+        IntPtr pguidProfile, out int pfEnable);
 
     public static ushort BanglaLangid() => BanglaLangidFor(Persist.LoadLocaleTag());
 
@@ -237,22 +250,25 @@ public static class SwitchInterop
         }
         catch (Exception ex)
         {
-            // A COM or marshaling failure is an Unknown row, never an exception
-            // escaping into the page: through UIA it surfaces as an opaque
-            // E_POINTER and takes the whole Troubleshoot page down.
-            Log($"ActiveProfile failed: {ex.GetType().Name}: {ex.Message}");
-            return (unchecked((int)0x80004005), default);
+            Log($"ActiveProfile: exception {ex.Message}");
+            return (ex.HResult != 0 ? ex.HResult : unchecked((int)0x80004005), default);
         }
         finally
         {
+            // Marshal.Release(0) throws ArgumentNullException('pUnk') and
+            // would mask the real answer - release only a live pointer.
             if (mgr != IntPtr.Zero)
-            {
-                // Release can fail on its own (it must not replace the result).
-                try { Marshal.Release(mgr); }
-                catch (Exception ex) { Log($"ActiveProfile release failed: {ex.GetType().Name}: {ex.Message}"); }
-            }
+                Marshal.Release(mgr);
         }
     }
+
+    /// Pure #176 predicate: the session's active TSF profile is Avro's exact
+    /// CLSID + profile GUID, not merely a Bengali layout (any bn-IN/bn-BD HKL
+    /// satisfies langid, while a non-Avro TIP still passes Latin keys through).
+    internal static bool IsAvroProfile((int Hr, InputProfile Profile) observed) =>
+        observed.Hr == 0
+        && observed.Profile.Clsid == ClsidAvro
+        && observed.Profile.GuidProfile == ProfileAvro;
 
     /// Enable or disable ONE language profile for this user. This is the
     /// Settings-app API: it updates the persisted list AND the live switcher
@@ -276,6 +292,39 @@ public static class SwitchInterop
         finally
         {
             Marshal.Release(obj);
+        }
+    }
+
+    /// #177: ask TSF whether Avro's exact profile is enabled for this user
+    /// (ITfInputProcessorProfiles::IsEnabledLanguageProfile, slot 18). No write,
+    /// no registry round-trip. null = TSF/COM could not answer, so the caller
+    /// may fall back to the registry; never treats an error as "disabled".
+    internal static unsafe bool? IsProfileEnabled(ushort langid)
+    {
+        try
+        {
+            IntPtr obj = CreateCom(IidTfInputProcessorProfiles);
+            try
+            {
+                IntPtr vtbl = Marshal.ReadIntPtr(obj);
+                IntPtr slot = Marshal.ReadIntPtr(vtbl, SlotIsEnabledLanguageProfile * IntPtr.Size);
+                var fn = (IsEnabledLanguageProfileFn)Marshal.GetDelegateForFunctionPointer(
+                    slot, typeof(IsEnabledLanguageProfileFn));
+                Guid clsid = ClsidAvro, profile = ProfileAvro;
+                int hr = fn(obj, (IntPtr)(&clsid), langid, (IntPtr)(&profile), out int enabled);
+                Log($"IsProfileEnabled: langid=0x{langid:X} hr=0x{hr:X8} enabled={enabled}");
+                return hr == 0 ? enabled != 0 : null;
+            }
+            finally
+            {
+                if (obj != IntPtr.Zero)
+                    Marshal.Release(obj);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log($"IsProfileEnabled: exception {ex.GetType().Name}: {ex.Message}");
+            return null;
         }
     }
 
@@ -308,6 +357,54 @@ public static class SwitchInterop
     /// primitive, shared with the Troubleshoot's typing probe.
     internal static bool PostInputLangChange(IntPtr hwnd, IntPtr hkl) =>
         PostMessageW(hwnd, WM_INPUTLANGCHANGEREQUEST, UIntPtr.Zero, hkl);
+
+    /// Pure #176 seam: the target windows of a language-change request in
+    /// order - the top-level frame plus the focused child when different.
+    /// Mirrors switch.rs::post_language_change: TSF-managed frames can swallow
+    /// the legacy message; only a proc chain reaching DefWindowProc (typically
+    /// the focused edit) acts on it, which is why Win11 packaged Notepad could
+    /// take the HKL yet keep typing English in the probe.
+    internal static IReadOnlyList<IntPtr> LanguageChangeTargets(IntPtr hwnd, IntPtr focused) =>
+        focused != IntPtr.Zero && focused != hwnd ? [hwnd, focused] : [hwnd];
+
+    /// Post to the probe's top-level HWND AND its focused child on the same
+    /// thread (see LanguageChangeTargets). Returns whether any post succeeded.
+    internal static bool PostInputLangChangeToFocused(IntPtr hwnd, IntPtr hkl)
+    {
+        var tid = GetWindowThreadProcessId(hwnd, out _);
+        var gti = new GUITHREADINFO { cbSize = Marshal.SizeOf<GUITHREADINFO>() };
+        var focused = tid != 0 && GetGUIThreadInfo(tid, ref gti) ? gti.hwndFocus : IntPtr.Zero;
+        var ok = false;
+        foreach (var target in LanguageChangeTargets(hwnd, focused))
+            ok |= PostInputLangChange(target, hkl);
+        return ok;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct GuiRect
+    {
+        public int Left, Top, Right, Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct GUITHREADINFO
+    {
+        public int cbSize;
+        public uint flags;
+        public IntPtr hwndActive;
+        public IntPtr hwndFocus;
+        public IntPtr hwndCapture;
+        public IntPtr hwndMenuOwner;
+        public IntPtr hwndMoveSize;
+        public IntPtr hwndCaret;
+        public GuiRect rcCaret;
+    }
+
+    [DllImport("user32.dll")]
+    static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO lpgui);
+
+    [DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
     [DllImport("ole32.dll")]
     static extern int CoCreateInstance(in Guid rclsid, IntPtr pUnkOuter,

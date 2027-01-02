@@ -20,7 +20,6 @@ public static class TroubleshootChecks
             FromProbe(probes, Health.Kind.Dictionary, "dictionary"),
             FromProbe(probes, Health.Kind.UserDict, "user_dict"),
             HostProcess(),
-            ActiveService(),
         };
         // Alert-only rows: an absent legacy engine or a clean locale list is
         // nothing to report - a green "not running" row is pure noise.
@@ -135,39 +134,6 @@ public static class TroubleshootChecks
                 string.Format(Strings.S("troubleshoot_host_running_fmt"), $"pid {pids}"))
             : new TroubleshootRow("host", Strings.S("troubleshoot_row_host"), Health.Status.Fail,
                 Strings.S("troubleshoot_host_missing"));
-    }
-
-    /// The session's active keyboard input via TSF GetActiveProfile - real
-    /// cross-app truth (the row used to read this app's own foreground HKL
-    /// and could never say Ok). The typing self-test remains the row that
-    /// answers "can I type right now"; this one names who has the input.
-    static TroubleshootRow ActiveService() => ActiveRow(SwitchInterop.ActiveProfile());
-
-    /// Pure mapper (pinned by tests): never a fake green and never a Warn on
-    /// a healthy English default.
-    public static TroubleshootRow ActiveRow((int Hr, SwitchInterop.InputProfile P) r)
-    {
-        var title = Strings.S("troubleshoot_row_active");
-        // S_FALSE (1) = "no active profile" from GetActiveProfile - a valid
-        // answer meaning the default English layout, not a query failure.
-        if (r.Hr == 1)
-            return new TroubleshootRow("active", title, Health.Status.Ok, Strings.S("troubleshoot_active_none"));
-        if (r.Hr != 0)
-            return new TroubleshootRow("active", title, Health.Status.Unknown,
-                Strings.S("troubleshoot_active_query_failed"));
-        if (r.P.Clsid == SwitchInterop.ClsidAvro)
-        {
-            var bangla = IsBanglaLangid(r.P.Langid);
-            return new TroubleshootRow("active", title, Health.Status.Ok,
-                bangla ? Strings.S("troubleshoot_active_bangla") : Strings.S("troubleshoot_active_english"),
-                // The one useful verb: Avro is selected in English mode.
-                bangla ? null : Strings.S("btn_switch_bangla"));
-        }
-        if (IsBanglaLangid(r.P.Langid))
-            return new TroubleshootRow("active", title, Health.Status.Warn,
-                Strings.S("troubleshoot_active_competitor"));
-        return new TroubleshootRow("active", title, Health.Status.Ok,
-            Strings.S("troubleshoot_active_none"));
     }
 
     /// Alert-only (null when absent): a running legacy engine steals keys.

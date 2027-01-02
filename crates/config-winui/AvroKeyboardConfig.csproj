@@ -17,7 +17,7 @@
          [workspace.package].version in the root Cargo.toml; release.yml and
          tools/build-msi.ps1 override AvroVersion. VersionInfo.FileVersion
          reads this value. -->
-    <AvroVersion>0.0.1-alpha.10</AvroVersion>
+    <AvroVersion>0.0.1-alpha.12</AvroVersion>
     <Version>$(AvroVersion)</Version>
     <FileVersion>$(AvroVersion)</FileVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
@@ -73,7 +73,7 @@
     <ProjectReference Include="Core\AvroKeyboardConfig.Core.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <Content Include="Assets\avro-titlebar-48.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\avro-titlebar-96.png" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <Compile Remove="Core\**\*.cs" />

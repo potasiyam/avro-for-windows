@@ -142,21 +142,22 @@ pub fn composed_mode_value_name(tid: u32) -> String {
 /// Publish one thread's composed mode (see [`composed_mode_value_name`]).
 pub fn publish_composed_mode(tid: u32, bangla: bool) {
     if let Ok(key) = CURRENT_USER.create(APP_KEY) {
-        let _ = key.set_u32(&composed_mode_value_name(tid), u32::from(bangla));
+        let _ = key.set_u32(composed_mode_value_name(tid), u32::from(bangla));
     }
 }
 
 /// Forget a thread's composed mode (it no longer hosts the TIP).
 pub fn clear_composed_mode(tid: u32) {
     if let Ok(key) = CURRENT_USER.create(APP_KEY) {
-        let _ = key.remove_value(&composed_mode_value_name(tid));
+        let _ = key.remove_value(composed_mode_value_name(tid));
     }
 }
 
 /// A thread's published composed mode, or None when it never published.
+#[cfg(test)]
 pub fn composed_mode_for_tid(tid: u32) -> Option<bool> {
     let key = CURRENT_USER.open(APP_KEY).ok()?;
-    key.get_u32(&composed_mode_value_name(tid))
+    key.get_u32(composed_mode_value_name(tid))
         .ok()
         .map(|v| v != 0)
 }
@@ -195,6 +196,18 @@ fn touch_pill_from_getter(get: impl Fn(&str) -> Option<String>) -> bool {
         None => sd::bool_default(sd::KEY_TOUCH_MODE_PILL),
         Some(v) => !matches!(v.as_str(), "NO" | "FALSE" | "0"),
     }
+}
+
+/// Write the global pill switch (`TouchModePill`, YES/NO) - the SAME value
+/// the settings app's Language & Keys toggle writes, so the pill's
+/// right-click "Hide pill" and that toggle are one switch, not two (the
+/// toggle is the documented re-show path).
+pub fn set_touch_pill_enabled(enabled: bool) -> bool {
+    let Ok(key) = CURRENT_USER.create(APP_KEY) else {
+        return false;
+    };
+    key.set_string(sd::KEY_TOUCH_MODE_PILL, if enabled { "YES" } else { "NO" })
+        .is_ok()
 }
 
 /// Per-app pill opt-out (`TouchModePillHiddenApps` REG_SZ, comma-separated
@@ -254,6 +267,56 @@ pub fn set_touch_pill_hidden_app(app: &str, hidden: bool) -> bool {
         key.remove_value(KEY_TOUCH_PILL_HIDDEN_APPS).is_ok()
     } else {
         key.set_string(KEY_TOUCH_PILL_HIDDEN_APPS, apps.join(","))
+            .is_ok()
+    }
+}
+
+/// Persisted drag offset of the mode pill (`TouchModePillOffset` REG_SZ
+/// "dx,dy", applied to the anchor-derived placement). Written ONLY by the TSF
+/// pill itself when a drag ends; read on every placement. Deliberately has no
+/// settings-app twin (unlike `TouchModePill`/`TouchModePillHiddenApps`): the
+/// value is a direct-manipulation artifact no UI shows or edits, and a
+/// settings reset clears it back to the anchored default.
+pub const KEY_TOUCH_PILL_OFFSET: &str = "TouchModePillOffset";
+
+/// Upper bound on one offset axis: a corrupt or hand-edited value can never
+/// fling the pill absurdly far from its anchor (placement clamps into the
+/// work area anyway).
+pub const PILL_OFFSET_LIMIT: i32 = 10_000;
+
+/// The persisted drag offset, (0, 0) when absent or malformed.
+pub fn load_touch_pill_offset() -> (i32, i32) {
+    let key = CURRENT_USER.open(APP_KEY).ok();
+    pill_offset_from_raw(
+        key.as_ref()
+            .and_then(|k| k.get_string(KEY_TOUCH_PILL_OFFSET).ok())
+            .as_deref(),
+    )
+}
+
+/// Pure decode of "dx,dy": each axis parses independently (malformed ->
+/// 0) and clamps to ±[`PILL_OFFSET_LIMIT`].
+fn pill_offset_from_raw(raw: Option<&str>) -> (i32, i32) {
+    let mut parts = raw.unwrap_or_default().split(',');
+    let axis = |p: Option<&str>| {
+        p.and_then(|v| v.trim().parse::<i32>().ok())
+            .unwrap_or(0)
+            .clamp(-PILL_OFFSET_LIMIT, PILL_OFFSET_LIMIT)
+    };
+    (axis(parts.next()), axis(parts.next()))
+}
+
+/// Persist the drag offset; (0, 0) deletes the value (absent = default).
+/// Reports false when the delete hits an already-absent value (DeleteValue
+/// fails on a missing value) - harmless, absent IS the default; recorded.
+pub fn save_touch_pill_offset(dx: i32, dy: i32) -> bool {
+    let Ok(key) = CURRENT_USER.create(APP_KEY) else {
+        return false;
+    };
+    if dx == 0 && dy == 0 {
+        key.remove_value(KEY_TOUCH_PILL_OFFSET).is_ok()
+    } else {
+        key.set_string(KEY_TOUCH_PILL_OFFSET, format!("{dx},{dy}"))
             .is_ok()
     }
 }
@@ -862,40 +925,70 @@ mod tests {
         );
     }
 
-    /// RAII restore for the per-app list in the real hive: a panic in the
-    /// round-trip test below must not leave the user's registry modified.
-    struct HiveRestore(Option<String>);
+    /// RAII restore for one settings value in the real hive: a panic in the
+    /// round-trip tests below must not leave the user's registry modified.
+    struct HiveRestore(&'static str, Option<String>);
 
     impl Drop for HiveRestore {
         fn drop(&mut self) {
             if let Ok(k) = CURRENT_USER.create(APP_KEY) {
-                match &self.0 {
+                match &self.1 {
                     Some(v) => {
-                        let _ = k.set_string(KEY_TOUCH_PILL_HIDDEN_APPS, v);
+                        let _ = k.set_string(self.0, v);
                     }
                     None => {
-                        let _ = k.remove_value(KEY_TOUCH_PILL_HIDDEN_APPS);
+                        let _ = k.remove_value(self.0);
                     }
                 }
             }
         }
     }
 
+    fn hive_value(name: &str) -> Option<String> {
+        CURRENT_USER
+            .open(APP_KEY)
+            .ok()
+            .and_then(|k| k.get_string(name).ok())
+    }
+
     #[test]
     fn pill_hidden_app_round_trips_in_the_hive() {
         // Real-hive round trip (the publish_mode_open precedent), with the
         // user's own list saved and restored around it (RAII: also on panic).
-        let before = CURRENT_USER
-            .open(APP_KEY)
-            .ok()
-            .and_then(|k| k.get_string(KEY_TOUCH_PILL_HIDDEN_APPS).ok());
-        let _restore = HiveRestore(before);
+        let _restore = HiveRestore(
+            KEY_TOUCH_PILL_HIDDEN_APPS,
+            hive_value(KEY_TOUCH_PILL_HIDDEN_APPS),
+        );
         let app = format!("avro-selftest-{}.exe", std::process::id());
         assert!(set_touch_pill_hidden_app(&app, true));
         assert!(load_touch_pill_hidden_apps().iter().any(|a| a == &app));
         assert!(set_touch_pill_hidden_app(&app, true)); // idempotent
         assert!(set_touch_pill_hidden_app(&app, false));
         assert!(!load_touch_pill_hidden_apps().iter().any(|a| a == &app));
+    }
+
+    #[test]
+    fn pill_offset_parses_and_defaults() {
+        // #164: the persisted drag offset is "dx,dy"; each axis is
+        // independent, malformed -> 0, and absurd values clamp.
+        assert_eq!(pill_offset_from_raw(None), (0, 0));
+        assert_eq!(pill_offset_from_raw(Some("")), (0, 0));
+        assert_eq!(pill_offset_from_raw(Some("12,-7")), (12, -7));
+        assert_eq!(pill_offset_from_raw(Some(" 12 , -7 ")), (12, -7));
+        assert_eq!(pill_offset_from_raw(Some("oops,5")), (0, 5));
+        assert_eq!(pill_offset_from_raw(Some("999999")), (PILL_OFFSET_LIMIT, 0));
+    }
+
+    #[test]
+    fn pill_offset_round_trips_in_the_hive() {
+        // Real-hive round trip, user's value restored around it; (0,0)
+        // deletes the value (absent = default).
+        let _restore = HiveRestore(KEY_TOUCH_PILL_OFFSET, hive_value(KEY_TOUCH_PILL_OFFSET));
+        assert!(save_touch_pill_offset(12, -7));
+        assert_eq!(load_touch_pill_offset(), (12, -7));
+        assert!(save_touch_pill_offset(0, 0));
+        assert_eq!(hive_value(KEY_TOUCH_PILL_OFFSET), None);
+        assert_eq!(load_touch_pill_offset(), (0, 0));
     }
 
     #[test]
@@ -907,6 +1000,18 @@ mod tests {
         assert!(touch_pill_from_getter(|_| Some("yes".into())));
         assert!(!touch_pill_from_getter(|_| Some("NO".into())));
         assert!(!touch_pill_from_getter(|_| Some("0".into())));
+    }
+
+    #[test]
+    fn touch_pill_switch_round_trips_in_the_hive() {
+        // #165: the pill's right-click "Hide pill" writes the SAME
+        // TouchModePill value the settings app's toggle writes, so the two
+        // are one switch (and the toggle is the re-show path).
+        let _restore = HiveRestore(sd::KEY_TOUCH_MODE_PILL, hive_value(sd::KEY_TOUCH_MODE_PILL));
+        assert!(set_touch_pill_enabled(false));
+        assert!(!load_touch_pill_enabled());
+        assert!(set_touch_pill_enabled(true));
+        assert!(load_touch_pill_enabled());
     }
 
     /// The version counter must treat an absent hive/value as 0 and never

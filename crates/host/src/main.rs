@@ -3583,6 +3583,15 @@ fn main() {
     // Win+Space list.
     if std::env::args().any(|a| a == "--enable-tip") {
         let _ = avro_keyboard_config::input_list::ensure_tip_enabled();
+        // #152: the EnableTIP CA runs impersonated as the installing user, so
+        // it can also sync the "Start with Windows" Run entry. sync_startup_entry
+        // honors the user's opt-out and points the entry at this installed exe;
+        // on a fresh install the ARP entry may not be published yet, so this
+        // can be a no-op there (StartHost / the startup sync below are the
+        // effective path). No test pins this call - the EnableTIP CA comment in
+        // crates/installer/wix/main.wxs is the other half of the record; keep
+        // them in sync.
+        let _ = persist::sync_startup_entry();
         return;
     }
     // MSI uninstall custom-action mode (impersonated, same as above): take
@@ -3810,9 +3819,9 @@ fn main() {
             first_run_armed: false,
         });
         with_host(|h| h.load_combo());
-        // First run only: one balloon teaching the left-click toggle. Post it
-        // BEFORE Settings comes up: the balloon anchors to the tray icon and
-        // is easily missed behind the window that takes focus.
+        // First run only: one balloon teaching the left-click toggle. The
+        // host opens nothing else at start - Settings is user-invoked (tray
+        // menu, middle click, Start menu) - so the balloon has the stage.
         // #55: showing it only ARMS the hint. The latch is written from
         // WM_APP_TRAY on NIN_BALLOONUSERCLICK / NIN_BALLOONTIMEOUT for THIS
         // balloon - Shell_NotifyIconW returns TRUE even when Focus Assist or
@@ -3835,8 +3844,8 @@ fn main() {
                 h.first_run_armed = true;
             }
         });
-        // #170: bring up Settings alongside the tray on a clean startup.
-        with_host(|h| h.spawn_settings());
+        // Settings is user-invoked only (Start menu / tray menu / middle
+        // click) - the host starting must not pop it open.
         // Arm the first automatic check (first run: ~1 s; otherwise the
         // remaining 24 h + jitter / backoff interval from LastUpdateCheck).
         with_host(|h| h.schedule_update_timer());

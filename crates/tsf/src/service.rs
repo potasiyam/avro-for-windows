@@ -15,9 +15,13 @@ use windows::core::{
 };
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOINTERFACE, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
+use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState};
 use windows::Win32::UI::TextServices::*;
-use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetForegroundWindow, GA_ROOT};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumThreadWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetParent,
+    GetWindowThreadProcessId, GA_ROOT,
+};
 
 use crate::edit_session::{EditRequestState, EditSession, SessionAction};
 use crate::version::IAvroVersion;
@@ -36,6 +40,34 @@ fn bounded_candidates(all: &[String]) -> Vec<String> {
         .take(MAX_RECONVERSION_CANDIDATES)
         .map(|s| s.chars().take(MAX_RECONVERSION_CANDIDATE_CHARS).collect())
         .collect()
+}
+
+/// Seam input for the caption row (#163). Named fields instead of bare bools
+/// so swapping `predicting` and `latin_preedit` at the call site is a
+/// compile error, not a silently passing test.
+struct CaptionInput<'a> {
+    predicting: bool,
+    latin_preedit: bool,
+    buffer: &'a str,
+    candidates: &'a [String],
+}
+
+/// Caption row of the candidate strip (#163): the Latin buffer is only a
+/// useful caption when the "Latin preview while typing" setting is ON, and
+/// only when it is not already one of the candidate rows. On the normal path
+/// Engine::compose appends the raw English as the last row, so the caption
+/// would duplicate it; the no-db/OnlyChar/`show_prev_window`-off early return
+/// (`engine.rs` compose) builds only `[t1, t2]`, and that is the one path
+/// where the ON caption can still appear. Predicting keeps its own window
+/// content: no caption. An empty buffer reserves no caption height either.
+fn latin_caption(input: CaptionInput<'_>) -> Option<&str> {
+    if input.predicting || !input.latin_preedit || input.buffer.is_empty() {
+        return None;
+    }
+    if input.candidates.iter().any(|c| c == input.buffer) {
+        return None;
+    }
+    Some(input.buffer)
 }
 
 /// One committed word captured BEFORE `engine.commit()` clears the buffer.
@@ -296,6 +328,18 @@ fn advise_then_force_open(
     }
 }
 
+/// Pure verdict of one OPENCLOSE write: is the requested value in force?
+/// A read-back that disagrees with `want` wins over a successful SetValue
+/// (a compartment can accept the call and keep its value); an unreadable
+/// read-back falls back to the write's own HRESULT. `written=false` with
+/// `readback=Some(want)` is still success: the value was already there.
+fn openclose_took(written: bool, readback: Option<bool>, want: bool) -> bool {
+    match readback {
+        Some(got) => got == want,
+        None => written,
+    }
+}
+
 /// VT_I4 extraction for compartment values (VT_EMPTY = unset -> None).
 fn variant_i32(v: &windows::Win32::System::Variant::VARIANT) -> Option<i32> {
     use windows::Win32::System::Variant::{VARENUM, VT_I4};
@@ -401,6 +445,10 @@ pub struct TextService {
     /// setting + Bangla-profile activation (visible whenever active on a
     /// Bangla profile, not only mid-composition).
     mode_pill: RefCell<Option<crate::candidate_window::ModePill>>,
+    /// The popup owner last written to the log by `popup_owner` (as the raw
+    /// HWND value; 0 = null). The owner is resolved per keystroke while the
+    /// strip shows, so only a CHANGE of the chosen owner gets a line.
+    popup_owner_last: Cell<Option<isize>>,
     /// The last ITfContext a session was requested on — the click handler
     /// and focus-loss commit need a context to finalize through.
     last_ctx: RefCell<Option<ITfContext>>,
@@ -577,6 +625,7 @@ impl TextService {
             composition_sink: RefCell::new(None),
             candidate_window: RefCell::new(None),
             mode_pill: RefCell::new(None),
+            popup_owner_last: Cell::new(None),
             last_ctx: RefCell::new(None),
             caret_anchor: RefCell::new(None),
             test_key_down_pending: Cell::new(0),
@@ -640,6 +689,20 @@ impl TextService {
     /// Global Latin compatibility mode, or an explicit advanced host override.
     pub(crate) fn latin_preedit(&self) -> bool {
         self.latin_preedit.get() || latin_preedit_host_override()
+    }
+
+    /// Caption row for the candidate strip at the real call site (#163):
+    /// derived from the LIVE setting and engine state, not built inline, so a
+    /// test can pin the wiring without a candidate window or a TSF host.
+    fn caption(&self, predicting: bool) -> Option<String> {
+        let engine = self.engine.borrow();
+        latin_caption(CaptionInput {
+            predicting,
+            latin_preedit: self.latin_preedit(),
+            buffer: engine.buffer(),
+            candidates: engine.last_candidates(),
+        })
+        .map(str::to_string)
     }
 
     /// Capture the single commit choke point's engine state BEFORE
@@ -721,10 +784,19 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
             .set(crate::settings::load_latin_preedit());
 
         // Create the candidate window on this (host UI) thread — the host
-        // message pump drives our wndproc.
-        *self.candidate_window.borrow_mut() =
-            crate::candidate_window::CandidateWindow::create(std::ptr::from_ref(self));
-        crate::alog!("candidate window created");
+        // message pump drives our wndproc. A new activation re-creates the
+        // window, so the owner log cache restarts with it.
+        self.popup_owner_last.set(None);
+        let candidate_window = crate::candidate_window::CandidateWindow::create(
+            std::ptr::from_ref(self),
+            self.popup_owner(),
+        );
+        if candidate_window.is_some() {
+            crate::alog!("candidate window created");
+        } else {
+            crate::alog!("candidate window: not created (CreateWindowExW failed)");
+        }
+        *self.candidate_window.borrow_mut() = candidate_window;
 
         // SAFETY: ITfThreadMgrEx::GetActiveFlags on a successfully cast live interface; best-effort, silence on failure.
         unsafe {
@@ -2236,24 +2308,51 @@ impl TextService_Impl {
         self.keyboard_disabled.get()
     }
 
-    /// Flip the OPENCLOSE compartment (language-bar click). The OnChange
-    /// sink updates the cell + refreshes the icon on success.
+    /// Flip the OPENCLOSE compartment (language-bar / pill click).
     pub(crate) fn toggle_openclose(&self) {
+        self.set_openclose(!self.compartment_open.get());
+    }
+
+    /// Set the OPENCLOSE compartment to `open` (true = Bangla conversion) and
+    /// report whether that value is in force afterwards. SetValue's HRESULT
+    /// is checked, then the value is READ BACK: a compartment can accept the
+    /// call and keep its value, and the cached cell alone is not proof.
+    fn set_openclose(&self, open: bool) -> bool {
         let comp = self.openclose.borrow().clone(); // bind first (hygiene)
         let Some(comp) = comp else {
-            // No compartment (shouldn't happen): flip the cell directly.
-            let open = !self.compartment_open.get();
-            self.compartment_open.set(open);
-            crate::settings::publish_mode_open(open);
-            self.sync_composed_mode();
-            return;
+            // No compartment (shouldn't happen): record the answer directly.
+            self.apply_openclose(open);
+            return true;
         };
-        let open = !self.compartment_open.get();
         let var = windows::Win32::System::Variant::VARIANT::from(if open { 1i32 } else { 0i32 });
-        // SAFETY: COM call on an interface obtained/validated above in the same function; out-params are locals; failures are handled, never unwrapped.
-        unsafe {
-            let _ = comp.SetValue(0, &var);
+        // SAFETY: COM calls on an interface obtained/validated above in the same function; out-params are locals; failures are handled, never unwrapped.
+        let (written, readback) = unsafe {
+            let written = comp.SetValue(0, &var).is_ok();
+            let readback = comp
+                .GetValue()
+                .ok()
+                .and_then(|v| variant_i32(&v))
+                .map(|v| v != 0);
+            (written, readback)
+        };
+        // Keep the cell honest with what the compartment actually holds: the
+        // OnChange sink does this on a real change, this covers a stale cell
+        // when the value did not change (so no OnChange fires).
+        if let Some(got) = readback {
+            if got != self.compartment_open.get() {
+                self.apply_openclose(got);
+            }
         }
+        openclose_took(written, readback, open)
+    }
+
+    /// Record one OPENCLOSE answer in the cell, the tray mirror and the pill
+    /// face (the no-compartment path; the OnChange sink does this for real
+    /// changes).
+    fn apply_openclose(&self, open: bool) {
+        self.compartment_open.set(open);
+        crate::settings::publish_mode_open(open);
+        self.sync_composed_mode();
     }
 
     /// Re-query icon/tooltip/status after a compartment change.
@@ -2286,7 +2385,9 @@ impl TextService_Impl {
             return;
         }
         if self.mode_pill.borrow().is_none() {
-            let Some(pill) = crate::candidate_window::ModePill::create(self as *const _) else {
+            let Some(pill) =
+                crate::candidate_window::ModePill::create(self as *const _, self.popup_owner())
+            else {
                 return;
             };
             *self.mode_pill.borrow_mut() = Some(pill);
@@ -2397,7 +2498,11 @@ impl TextService_Impl {
             return;
         }
         if self.mode_pill_should_show() {
-            pill.show_near_foreground();
+            // #164: with no strip on screen the pill anchors to the caret line
+            // TSF last reported (the same box the strip follows); the
+            // foreground corner stays the fallback when no anchor exists.
+            let caret = *self.caret_anchor.borrow();
+            pill.show_near_foreground(caret);
         } else {
             pill.hide();
         }
@@ -2408,6 +2513,13 @@ impl TextService_Impl {
     /// Shared by `sync_mode_pill_visibility` and the candidate strip's
     /// anchor path, so typing in an opted-out app cannot re-show the pill.
     fn mode_pill_should_show(&self) -> bool {
+        // The global switch is part of the decision, not just creation: a
+        // "Hide pill" from the pill menu (TouchModePill=NO) takes effect on
+        // the very next sync, before the settings-version reload destroys
+        // the window.
+        if !crate::settings::load_touch_pill_enabled() {
+            return false;
+        }
         // SAFETY: pointerless Win32 thread/state query; nothing to violate.
         let self_tid = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
         let (fg_tid, fg_pid) = crate::candidate_window::foreground_owner();
@@ -2419,6 +2531,52 @@ impl TextService_Impl {
             self.pill_editable_context.get(),
             crate::candidate_window::pill_hidden_for_foreground_pid(fg_pid),
         )
+    }
+
+    /// Apply one pill right-click command (#165): force the mode the pure
+    /// decision asks for through the SAME OPENCLOSE path the pill click and
+    /// the language bar use, then perform the hidden-list write.
+    pub(crate) fn apply_pill_menu_action(
+        &self,
+        action: crate::candidate_window::PillMenuAction,
+        app_exe: &str,
+    ) {
+        use crate::candidate_window::{Mode, PillHiddenWrite};
+        if action.language_change == Some(Mode::Bangla) {
+            self.force_bangla_mode();
+        }
+        match action.write_hidden {
+            PillHiddenWrite::Global => {
+                if crate::settings::set_touch_pill_enabled(false) {
+                    crate::alog!("pill: global hide written");
+                }
+            }
+            PillHiddenWrite::App => {
+                // set_* returns true when the app was already listed -
+                // report whether this click actually changed the list.
+                let already = crate::settings::load_touch_pill_hidden_apps()
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(app_exe));
+                if crate::settings::set_touch_pill_hidden_app(app_exe, true) {
+                    crate::alog!("pill: app opt-out hidden=true changed={}", !already);
+                }
+            }
+        }
+        // Re-sync on every path: the menu deferred foreground/probe events
+        // while it was open, and the writes above change the answer.
+        self.sync_mode_pill_visibility();
+    }
+
+    /// Force Bangla conversion ON (#165): an idempotent SET, not a toggle -
+    /// a stale cached cell must not leave the user in English with the pill
+    /// hidden. [`Self::set_openclose`] checks the write's HRESULT and the
+    /// read-back; a refusal is logged because the pill is gone afterwards.
+    /// (The layout-vs-OPENCLOSE leg is separate: this is the in-DLL switch
+    /// the pill click and language bar use, not the config exe's TIP switch.)
+    fn force_bangla_mode(&self) {
+        if !self.set_openclose(true) {
+            crate::alog!("pill: force Bangla refused by the compartment");
+        }
     }
 
     /// Apply our display attribute to the composition range so hosts style
@@ -2508,12 +2666,27 @@ impl TextService_Impl {
         self.refresh_candidate_window();
     }
 
+    /// True when `owner` differs from the owner `popup_owner` logged last
+    /// (and records it). The owner is resolved on every keystroke while the
+    /// strip shows, so only a CHANGE is worth a log line.
+    fn popup_owner_changed(&self, owner: HWND) -> bool {
+        // Some(handle), never None for a null HWND: a first resolution that
+        // yields NO owner (foreign foreground) is a change worth a line.
+        let owner = Some(owner.0 as isize);
+        if self.popup_owner_last.get() == owner {
+            return false;
+        }
+        self.popup_owner_last.set(owner);
+        true
+    }
+
     /// The popup owner follows the MS rule: the active view's document
     /// window (`ITfContextView::GetWnd`, promoted to its top-level ancestor
-    /// — an owner must be top-level), the thread focus window as fallback,
+    /// that is still in-process), the thread focus window as fallback,
     /// the foreground window last (an MDI child view can make GetWnd
-    /// non-root, where fg is the more correct owner). No RefCell borrow is
-    /// held across the COM calls.
+    /// non-root, where fg is the more correct owner; a foreign fg yields no
+    /// owner). Each resolution logs only when the chosen owner changes. No
+    /// RefCell borrow is held across the COM calls.
     fn popup_owner(&self) -> HWND {
         // SAFETY: COM call on an interface obtained/validated above in the same function; out-params are locals; failures are handled, never unwrapped.
         unsafe {
@@ -2522,17 +2695,60 @@ impl TextService_Impl {
                 if let Ok(view) = ctx.GetActiveView() {
                     if let Ok(wnd) = view.GetWnd() {
                         if !wnd.0.is_null() {
-                            let root = GetAncestor(wnd, GA_ROOT);
-                            return if root.0.is_null() { wnd } else { root };
+                            let owner = in_process_top(wnd);
+                            // A foreign view window yields no owner: fall
+                            // through to the next source instead of giving up
+                            // (the UWP goal needs SOME owner).
+                            if !owner.0.is_null() {
+                                let root = GetAncestor(wnd, GA_ROOT);
+                                if self.popup_owner_changed(owner) {
+                                    crate::alog!(
+                                        "popup_owner: src=view hwnd=0x{:X} root=0x{:X} owner=0x{:X}",
+                                        wnd.0 as usize,
+                                        root.0 as usize,
+                                        owner.0 as usize
+                                    );
+                                }
+                                return owner;
+                            }
                         }
                     }
                 }
             }
             let focus = GetFocus();
             if !focus.0.is_null() {
-                return focus;
+                let owner = in_process_top(focus);
+                if !owner.0.is_null() {
+                    if self.popup_owner_changed(owner) {
+                        crate::alog!("popup_owner: src=focus hwnd=0x{:X}", owner.0 as usize);
+                    }
+                    return owner;
+                }
             }
-            GetForegroundWindow()
+            // UWP hosts: our thread owns the app's CoreWindow; an owned popup
+            // under it is not shell-cloaked (an unowned top-level is).
+            let mut core = HWND::default();
+            let _ = EnumThreadWindows(
+                GetCurrentThreadId(),
+                Some(find_core_window),
+                LPARAM(&mut core as *mut HWND as isize),
+            );
+            if !core.0.is_null() {
+                if self.popup_owner_changed(core) {
+                    crate::alog!("popup_owner: src=core hwnd=0x{:X}", core.0 as usize);
+                }
+                return core;
+            }
+            // Foreground last, but only when it is in-process: a foreign
+            // window must never become the popup's owner (it would tie the
+            // popup's lifetime to another process).
+            let fg = GetForegroundWindow();
+            let owner = in_process_top(fg);
+            if self.popup_owner_changed(owner) {
+                // Log the CHOSEN owner, not fg: a foreign fg yields no owner.
+                crate::alog!("popup_owner: src=fg hwnd=0x{:X}", owner.0 as usize);
+            }
+            owner // null when every source was foreign: no owner beats a foreign one
         }
     }
 
@@ -2559,19 +2775,14 @@ impl TextService_Impl {
             if new_word {
                 window.reset_view();
             }
-            // Caption row: the English buffer (classic lblPreview) in
-            // Bangla-preedit hosts. Latin-preedit hosts pass None — the
-            // inline preedit already shows the typed Latin; the selected
-            // candidate row shows the Bangla.
-            let caption: Option<&str> = if predicting || self.latin_preedit() {
-                None
-            } else {
-                Some(engine.buffer())
-            };
+            // Caption row (#163): follows the Latin-preedit setting instead
+            // of inverting it, and never repeats a row Engine::compose
+            // already put in the list (see TextService::caption).
+            let caption = self.caption(predicting);
             window.update(
                 engine.last_candidates(),
                 engine.selected_index(),
-                caption,
+                caption.as_deref(),
                 predicting,
             );
             let follow = engine.options.follow_caret;
@@ -3058,6 +3269,139 @@ mod tests {
         assert_eq!(vk_to_char_with_shift(0x39, false), '9');
     }
 
+    // #163: the caption row follows the "Latin preview while typing"
+    // setting. Before the fix it was inverted (shown exactly when the
+    // setting was OFF).
+    #[test]
+    fn latin_caption_follows_the_latin_preedit_setting() {
+        let candidates = vec!["আমি".to_string(), "আমার".to_string()];
+        assert_eq!(
+            latin_caption(CaptionInput {
+                predicting: false,
+                latin_preedit: false,
+                buffer: "ami",
+                candidates: &candidates,
+            }),
+            None
+        );
+        assert_eq!(
+            latin_caption(CaptionInput {
+                predicting: false,
+                latin_preedit: true,
+                buffer: "ami",
+                candidates: &candidates,
+            }),
+            Some("ami")
+        );
+    }
+
+    // #163: on the normal path Engine::compose appends the raw English as the
+    // last candidate row, so a caption equal to any row would render the
+    // buffer twice.
+    #[test]
+    fn latin_caption_hides_a_buffer_already_shown_as_a_candidate_row() {
+        let candidates = vec!["আমি".to_string(), "ami".to_string()];
+        assert_eq!(
+            latin_caption(CaptionInput {
+                predicting: false,
+                latin_preedit: true,
+                buffer: "ami",
+                candidates: &candidates,
+            }),
+            None
+        );
+        // A buffer no row shows still gets its caption.
+        assert_eq!(
+            latin_caption(CaptionInput {
+                predicting: false,
+                latin_preedit: true,
+                buffer: "amix",
+                candidates: &candidates,
+            }),
+            Some("amix")
+        );
+    }
+
+    // #163: predicting keeps the pre-existing rule - no caption row.
+    #[test]
+    fn latin_caption_is_none_while_predicting() {
+        let candidates = vec!["আমি".to_string()];
+        assert_eq!(
+            latin_caption(CaptionInput {
+                predicting: true,
+                latin_preedit: false,
+                buffer: "ami",
+                candidates: &candidates,
+            }),
+            None
+        );
+        assert_eq!(
+            latin_caption(CaptionInput {
+                predicting: true,
+                latin_preedit: true,
+                buffer: "ami",
+                candidates: &candidates,
+            }),
+            None
+        );
+    }
+
+    // #163 NIT: an empty buffer must not reserve caption height.
+    #[test]
+    fn latin_caption_is_none_for_an_empty_buffer() {
+        assert_eq!(
+            latin_caption(CaptionInput {
+                predicting: false,
+                latin_preedit: true,
+                buffer: "",
+                candidates: &[],
+            }),
+            None
+        );
+    }
+
+    // #163 review SHOULD: the seam tests above pin `latin_caption` itself, not
+    // that the call site feeds it the LIVE setting. This one drives a real
+    // TextService (constructed, never TSF-activated) with a bare engine:
+    // show_prev_window OFF keeps the compose list at [t1, t2] - the one path
+    // where an ON caption can still appear, since the normal path already
+    // appends the raw English row that the dedupe hides.
+    #[test]
+    fn caption_at_the_call_site_follows_the_live_latin_preedit_setting() {
+        let svc =
+            TextService::with_autocorrect(avro_keyboard_parser::Autocorrect::empty()).into_object();
+        let mut engine = Engine::new(EngineOptions {
+            show_prev_window: false,
+            ..Default::default()
+        });
+        for ch in "ami".chars() {
+            engine.translate(ch);
+        }
+        *svc.engine.borrow_mut() = engine;
+        let buffer = svc.engine.borrow().buffer().to_string();
+        assert!(
+            !buffer.is_empty(),
+            "the wiring test needs a composing buffer"
+        );
+        assert!(
+            !svc.engine
+                .borrow()
+                .last_candidates()
+                .iter()
+                .any(|c| c == &buffer),
+            "the fixture must not trip the duplicate-row guard"
+        );
+        // OFF: no caption - unless this machine configures an advanced-host
+        // override, which latin_preedit() ORs in.
+        svc.latin_preedit.set(false);
+        assert_eq!(svc.caption(false).is_some(), latin_preedit_host_override());
+        // ON: the buffer is the caption - the wiring under test.
+        svc.latin_preedit.set(true);
+        assert_eq!(svc.caption(false), Some(buffer));
+        // Predicting keeps its own window content: no caption.
+        assert_eq!(svc.caption(true), None);
+    }
+
     // #136: the real vk_to_char path reads the machine's Shift/CapsLock
     // state; the override must fully decide letter case so tests are
     // hermetic on a Caps Lock machine.
@@ -3094,6 +3438,20 @@ mod tests {
         assert!(advise_then_force_open(|| {}, || false, true));
         // Successful write: the forced value wins even from closed.
         assert!(advise_then_force_open(|| {}, || true, false));
+    }
+
+    // #165 review: forcing Bangla must be an idempotent SET with an honest
+    // verdict - a successful SetValue alone is not proof (the compartment can
+    // accept the call and keep its value), and an already-Bangla compartment
+    // counts as success even when the write itself was refused.
+    #[test]
+    fn openclose_verdict_prefers_the_read_back_over_the_write() {
+        assert!(openclose_took(true, Some(true), true));
+        assert!(!openclose_took(true, Some(false), true)); // silently refused
+        assert!(openclose_took(false, Some(true), true)); // already there
+        assert!(!openclose_took(false, Some(false), true));
+        assert!(openclose_took(true, None, true)); // unreadable: trust write
+        assert!(!openclose_took(false, None, true));
     }
 
     #[test]
@@ -4917,5 +5275,255 @@ mod tests {
             assert!(!svc.is_composing());
             assert_eq!(sets.borrow().as_slice(), ["আমি\r\n".to_string()]);
         }
+
+        #[test]
+        fn owner_climbs_to_the_in_process_boundary_window() {
+            // SAFETY: creates and destroys two of our own STATIC popup
+            // windows on this thread; handles are checked and torn down here.
+            unsafe {
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_POPUP,
+                };
+                let owner = CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    windows::core::w!("STATIC"),
+                    None,
+                    WS_POPUP,
+                    0,
+                    0,
+                    10,
+                    10,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .expect("owner window");
+                let owned = CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    windows::core::w!("STATIC"),
+                    None,
+                    WS_POPUP,
+                    0,
+                    0,
+                    10,
+                    10,
+                    Some(owner),
+                    None,
+                    None,
+                    None,
+                )
+                .expect("owned window");
+                assert_eq!(
+                    in_process_top(owned),
+                    owner,
+                    "climbs from the owned window to its in-process owner"
+                );
+                assert_eq!(
+                    in_process_top(owner),
+                    owner,
+                    "an ownerless top-level is its own boundary"
+                );
+                let _ = DestroyWindow(owned);
+                let _ = DestroyWindow(owner);
+            }
+        }
+
+        #[test]
+        fn child_climbs_to_its_in_process_popup_parent() {
+            // SAFETY: creates and destroys two of our own STATIC windows on
+            // this thread (a popup parent + a WS_CHILD child); handles are
+            // checked and torn down here.
+            unsafe {
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_CHILD, WS_POPUP,
+                };
+                let parent = CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    windows::core::w!("STATIC"),
+                    None,
+                    WS_POPUP,
+                    0,
+                    0,
+                    10,
+                    10,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .expect("popup parent");
+                let child = CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    windows::core::w!("STATIC"),
+                    None,
+                    WS_CHILD,
+                    0,
+                    0,
+                    5,
+                    5,
+                    Some(parent),
+                    None,
+                    None,
+                    None,
+                )
+                .expect("child window");
+                assert_eq!(
+                    in_process_top(child),
+                    parent,
+                    "a child climbs to its in-process popup parent"
+                );
+                let _ = DestroyWindow(child);
+                let _ = DestroyWindow(parent);
+            }
+        }
+
+        #[test]
+        fn foreign_window_has_no_in_process_top() {
+            // SAFETY: read-only queries on a system-provided window handle;
+            // nothing is created or destroyed.
+            unsafe {
+                assert_eq!(
+                    in_process_top(HWND::default()),
+                    HWND::default(),
+                    "null input yields no owner"
+                );
+                use windows::Win32::UI::WindowsAndMessaging::GetShellWindow;
+                let foreign = GetShellWindow();
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(foreign, Some(&mut pid));
+                if foreign.0.is_null() || pid == GetCurrentProcessId() {
+                    return; // no foreign window to probe on this desktop
+                }
+                assert_eq!(
+                    in_process_top(foreign),
+                    HWND::default(),
+                    "a foreign start window yields no owner"
+                );
+            }
+        }
+
+        /// Pins the PLATFORM assumption the popup ownership relies on (a
+        /// creation owner is readable back as GW_OWNER), not our code: it
+        /// would pass with the production change reverted.
+        #[test]
+        fn creation_owner_is_reported_as_gw_owner() {
+            // SAFETY: creates and destroys two of our own STATIC popup
+            // windows on this thread; handles are checked and torn down here.
+            unsafe {
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    CreateWindowExW, DestroyWindow, GetWindow, GW_OWNER, WINDOW_EX_STYLE, WS_POPUP,
+                };
+                let owner = CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    windows::core::w!("STATIC"),
+                    None,
+                    WS_POPUP,
+                    0,
+                    0,
+                    10,
+                    10,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .expect("owner window");
+                let owned = CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    windows::core::w!("STATIC"),
+                    None,
+                    WS_POPUP,
+                    0,
+                    0,
+                    10,
+                    10,
+                    Some(owner),
+                    None,
+                    None,
+                    None,
+                )
+                .expect("owned popup");
+                assert_eq!(
+                    GetWindow(owned, GW_OWNER).expect("GW_OWNER read"),
+                    owner,
+                    "the platform reports the creation owner through GW_OWNER"
+                );
+                let _ = DestroyWindow(owned);
+                let _ = DestroyWindow(owner);
+            }
+        }
+    }
+}
+
+/// Highest ancestor of `wnd` that still belongs to this process; null when
+/// `wnd` itself is null or foreign.
+///
+/// A candidate popup's owner must be in-process because an owned window is
+/// destroyed together with its owner: a foreign owner would tie the popup's
+/// lifetime to another process's window. (Measured: a cross-process owner is
+/// NOT rejected — CreateWindowExW accepts it and a runtime change succeeds,
+/// visible or hidden; the lifetime coupling is the real reason.) In UWP hosts
+/// the boundary window is the app's own CoreWindow (an owned popup under it is
+/// not shell-cloaked, unlike an unowned top-level).
+///
+/// # Safety
+/// `wnd` must be a valid window handle or null; the walk stops at the desktop
+/// root, which is not a window of this process.
+unsafe fn in_process_top(wnd: HWND) -> HWND {
+    if wnd.0.is_null() {
+        return HWND::default();
+    }
+    let pid = GetCurrentProcessId();
+    let mut cur = wnd;
+    loop {
+        let Ok(parent) = GetParent(cur) else {
+            break;
+        };
+        if parent.0.is_null() {
+            break;
+        }
+        let mut parent_pid = 0u32;
+        GetWindowThreadProcessId(parent, Some(&mut parent_pid));
+        if parent_pid != pid {
+            break;
+        }
+        cur = parent;
+    }
+    // Validate the RESULT, not the input: cross-process parent/child pairs
+    // exist, so a foreign start window can still have an in-process ancestor.
+    let mut cur_pid = 0u32;
+    GetWindowThreadProcessId(cur, Some(&mut cur_pid));
+    if cur_pid == pid {
+        cur
+    } else {
+        HWND::default()
+    }
+}
+
+/// `EnumThreadWindows` callback: records the first `Windows.UI.Core.CoreWindow`
+/// on the thread into the HWND behind `lparam`.
+///
+/// The first CoreWindow enumerated on our thread is the app's own window (the
+/// boundary the popup owner is promoted to). A multi-view UWP process can have
+/// several CoreWindows; the first one wins here.
+extern "system" fn find_core_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    // SAFETY: lparam is a valid *mut HWND for the duration of the enumeration
+    // (a local in popup_owner), and the class buffer is a local array.
+    unsafe {
+        let mut buf = [0u16; 64];
+        let n = GetClassNameW(hwnd, &mut buf) as usize;
+        // Compare the UTF-16 slice directly (no String allocation per
+        // enumerated window); the class name is ASCII, so encode_utf16 is
+        // exact.
+        if buf[..n]
+            .iter()
+            .copied()
+            .eq("Windows.UI.Core.CoreWindow".encode_utf16())
+        {
+            *(lparam.0 as *mut HWND) = hwnd;
+            return BOOL(0);
+        }
+        BOOL(1)
     }
 }

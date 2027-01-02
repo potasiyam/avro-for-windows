@@ -666,7 +666,10 @@ impl Engine {
         // off = classic's contains() gate stands.
         if self.options.restore_saved_candidate && self.options.save_candidate {
             if let Some(saved) = self.candidate_dict.get(&mid) {
-                if !list.contains(saved) {
+                // #162: the raw-English row is pushed unconditionally just
+                // below, so injecting a saved pick equal to it would list it
+                // twice. (Off path never reaches this block.)
+                if saved != &self.english && !list.contains(saved) {
                     list.push(saved.clone());
                 }
             }

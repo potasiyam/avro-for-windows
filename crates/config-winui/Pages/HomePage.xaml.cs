@@ -174,9 +174,14 @@ public sealed partial class HomePage : Page
                 : Health.Status.Ok;
         var roundel = StatusVisual.BrushFor(summary);
         string glyph = StatusVisual.GlyphFor(summary);
+        // Home counts only the install probes (Health.RunAll, Fail rows), while
+        // Troubleshoot adds the runtime and typing rows and counts warnings too
+        // - so the hero uses its own "install check" wording instead of the
+        // shared health_fail_* keys, which would claim a global total it
+        // cannot see.
         string title = fails > 0
             ? string.Format(
-                Strings.S(fails == 1 ? "health_fail_one_fmt" : "health_fail_many_fmt"),
+                Strings.S(fails == 1 ? "health_fail_one_install_fmt" : "health_fail_many_install_fmt"),
                 Strings.Current.Digits(fails.ToString()))
             : Strings.S("health_ok_title");
         string sub = fails > 0

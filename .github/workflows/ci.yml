@@ -131,6 +131,13 @@ jobs:
             echo "::error::workspace crate(s) in neither the ubuntu-tested list nor the windows-only list:$unclassified - add each to PORTABLE (builds without the windows crate) or WINDOWS_ONLY"
             exit 1
           fi
+      - name: Cargo.lock is up to date
+        shell: bash
+        # A version bump that forgets Cargo.lock leaves a stale lock that
+        # every local cargo run silently rewrites: the tree is dirty after a
+        # plain `cargo test` and the next commit can pick the rewrite up by
+        # accident. --locked fails instead of rewriting (#138).
+        run: cargo metadata --locked --format-version 1 > /dev/null
       - name: test every portable crate
         shell: bash
         run: |

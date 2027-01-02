@@ -71,7 +71,9 @@ public sealed partial class MainWindow : Window
         SetFooterState(Persist.InputModeNow());
 
         ContentFrame.Navigate(typeof(HomePage));
-        ((NavigationViewItem)Nav.MenuItems[0]).IsSelected = true;
+        // By name, not MenuItems[0]: the nav order is a design choice that has
+        // already changed once (#150) - the landing page must not follow it.
+        NavHome.IsSelected = true;
 
         // GetDpiForWindow per the winui-design skill; the resize itself waits
         // for the first activation — resizing inside the ctor (before the XAML

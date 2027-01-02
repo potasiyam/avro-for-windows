@@ -6,14 +6,20 @@
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
+use std::sync::OnceLock;
 
 use windows::core::{
     implement, ComObjectInner, ComObjectInterface, IUnknown, Interface, Ref, Result, GUID, HRESULT,
+    PCWSTR,
 };
 use windows::Win32::{
     Foundation::{CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_POINTER, HMODULE, TRUE},
     System::{
         Com::{CoLockObjectExternal, IClassFactory, IClassFactory_Impl},
+        LibraryLoader::{
+            GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        },
         SystemServices::DLL_PROCESS_ATTACH,
     },
 };
@@ -33,9 +39,36 @@ static G_LOCKS: AtomicI32 = AtomicI32::new(0);
 /// an idle-heuristic unload would land the next COM callback in freed code.
 pub(crate) static G_OBJECTS: AtomicI32 = AtomicI32::new(0);
 
-/// Module handle of this DLL (null if not yet loaded via DllMain).
+/// Module handle of this DLL: the `DllMain`-captured base when it exists,
+/// otherwise the base resolved from an address inside this module.
+///
+/// The fallback covers contexts where `DllMain` never runs (the test
+/// executable), so callers never have to carry a second resolver.
 pub(crate) fn module_handle() -> HMODULE {
-    HMODULE(G_HINSTANCE.load(Ordering::Relaxed))
+    let stored = HMODULE(G_HINSTANCE.load(Ordering::Relaxed));
+    if !stored.0.is_null() {
+        return stored;
+    }
+    static RESOLVED: OnceLock<isize> = OnceLock::new();
+    let raw = *RESOLVED.get_or_init(|| {
+        // SAFETY: FROM_ADDRESS resolves OUR module from an address inside it
+        // (no name lookup); UNCHANGED_REFCOUNT avoids pinning the DLL after
+        // unload.
+        unsafe {
+            let addr = (module_handle as fn() -> HMODULE) as *const () as usize as *const u16;
+            let mut module = HMODULE::default();
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                    | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                PCWSTR(addr),
+                &mut module,
+            )
+            .ok()
+            .map(|_| module.0 as isize)
+            .unwrap_or(0)
+        }
+    });
+    HMODULE(raw as _)
 }
 
 #[no_mangle]

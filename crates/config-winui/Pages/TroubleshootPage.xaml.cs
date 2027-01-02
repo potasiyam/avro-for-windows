@@ -133,8 +133,16 @@ public sealed partial class TroubleshootPage : Page
                 TypingSelfTest.Result.Pass => TypingRow(Health.Status.Ok,
                     string.Format(Strings.S("troubleshoot_typing_pass_fmt"), TypingSelfTest.Expected)),
                 TypingSelfTest.Result.Fail => TypingRow(Health.Status.Fail,
-                    string.Format(Strings.S("troubleshoot_typing_fail_fmt"),
-                        string.IsNullOrEmpty(outcome.ReadBack) ? "-" : outcome.ReadBack)),
+                    outcome.Reason switch
+                    {
+                        "tip_not_composing" => string.Format(
+                            Strings.S("troubleshoot_typing_fail_compose_fmt"),
+                            string.IsNullOrEmpty(outcome.ReadBack) ? "-" : outcome.ReadBack),
+                        "avro_activate_failed" =>
+                            Strings.S("troubleshoot_typing_fail_profile"),
+                        _ => string.Format(Strings.S("troubleshoot_typing_fail_fmt"),
+                            string.IsNullOrEmpty(outcome.ReadBack) ? "-" : outcome.ReadBack),
+                    }),
                 _ => TypingRow(Health.Status.Unknown, ReasonText(outcome.Reason)),
             };
             Reprobe();
