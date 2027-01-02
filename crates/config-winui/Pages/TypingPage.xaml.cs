@@ -48,6 +48,15 @@ public sealed partial class TypingPage : SettingsPage
     /// real content height; do not move the cards back to Items.
     void RecoverExpanderLayout()
     {
+        // The enqueue can outlive the page: a fast navigate-away must not
+        // touch a tree that already left the visual tree.
+        if (!IsLoaded) return;
+
+        // The collapse -> UpdateLayout -> expand passes clamp the offset
+        // against the shrunken extent and never restore it, so keep the
+        // user's position and put it back once the layout has settled.
+        double offset = PageScroll.VerticalOffset;
+
         PageColumn.InvalidateMeasure();
         PageScroll.UpdateLayout();
 
@@ -61,6 +70,8 @@ public sealed partial class TypingPage : SettingsPage
                 PageScroll.UpdateLayout();
             }
         }
+
+        PageScroll.ChangeView(null, offset, null, disableAnimation: true);
     }
 
     protected override void ApplyStrings()
