@@ -2,10 +2,13 @@ using Microsoft.Win32;
 
 namespace AvroKeyboardConfig.Core;
 
-/// Mirror of crates/config/src/health.rs for the install-layer probes.
+/// Counterpart of crates/config/src/health.rs for the install-layer probes.
 /// The runtime rows (host, active service, legacy engine, other locale) live
 /// in TroubleshootChecks, which builds on these probes; the Home page shows only
 /// the summary hero.
+/// #177: the InputList probe is TSF-first here and the Rust twin is still
+/// registry-only - the Rust health rows have no UI consumer (the host uses
+/// only tip_dll_path), so the C# side is authoritative for that row.
 public static class Health
 {
     public enum Status { Ok, Warn, Fail, Unknown }
@@ -106,21 +109,49 @@ public static class Health
     internal static string LangidHexFor(string localeTag) =>
         localeTag == "bn-IN" ? "0445" : "0845";
 
-    /// The per-user language-list DWORD is the real "selectable" signal
-    /// (input_list.rs::tip_enabled_for_user); the CTF\TIP enable key can lie.
+    /// Windows display name of the Avro keyboard for the selected locale
+    /// (the input_list.rs / InstallLayoutOrTip profile). Pure, pinned by tests;
+    /// #177: failure details name the keyboard instead of a raw value name.
+    internal static string KeyboardName(string localeTag) =>
+        localeTag == "bn-IN" ? "Bangla (India) - Avro" : "Bangla (Bangladesh) - Avro";
+
+    /// Pure #177 seam: TSF's IsEnabledLanguageProfile is authoritative when it
+    /// answers; the per-user registry DWORD is only a fallback when TSF cannot
+    /// answer (COM/HKL failure). A healthy install where that key is absent but
+    /// TSF reports the profile enabled must not fail the Keyboard list check.
+    internal static Probe InputListProbe(bool? tsfEnabled, int? registryDword, string localeTag)
+    {
+        var name = KeyboardName(localeTag);
+        // TSF is authoritative when it answers; the registry DWORD is only a
+        // fallback signal (input_list.rs::tip_enabled_for_user). Neither
+        // answering is UNKNOWN, never a fake Fail: the Troubleshoot row then
+        // offers no Repair for a state nobody determined.
+        bool? enabled = tsfEnabled ?? (registryDword is int d ? d == 1 : null);
+        var source = tsfEnabled.HasValue ? "TSF" : "registry";
+        return new Probe(Kind.InputList,
+            enabled is null ? Status.Unknown : enabled.Value ? Status.Ok : Status.Fail,
+            "Input list",
+            enabled switch
+            {
+                true => $"{name} is enabled for this user ({source}).",
+                false => $"{name} is not enabled for this user ({source}).",
+                null => $"Could not determine whether {name} is enabled (TSF unavailable, no registry value).",
+            });
+    }
+
+    /// Ask TSF first; only read the registry when TSF cannot answer.
     static Probe ProbeInputList(string localeTag)
     {
-        // One builder for the TIP value name - TipInterop.BanglaTipString is
-        // the single C# source (Rust twin: input_list.rs::bangla_tip_string);
-        // drift here would mean the detector and the installer disagree.
-        string valueName = TipInterop.BanglaTipString(localeTag);
-        using var key = Registry.CurrentUser.OpenSubKey(
-            $@"Control Panel\International\User Profile\{localeTag}");
-        var enabled = key?.GetValue(valueName) is int v && v == 1;
-        return new Probe(Kind.InputList,
-            enabled ? Status.Ok : Status.Fail,
-            "Input list",
-            enabled ? "Enabled for this user" : valueName);
+        var tsf = SwitchInterop.IsProfileEnabled(SwitchInterop.BanglaLangidFor(localeTag));
+        int? dword = null;
+        if (!tsf.HasValue)
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(
+                $@"Control Panel\International\User Profile\{localeTag}");
+            if (key?.GetValue(TipInterop.BanglaTipString(localeTag)) is int v)
+                dword = v;
+        }
+        return InputListProbe(tsf, dword, localeTag);
     }
 
     /// Walk up from <paramref name="startDir"/> looking for Database.db3 —

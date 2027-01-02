@@ -242,12 +242,39 @@ public class TroubleshootChecksTests
     [Fact]
     public void InputProfile_layout_matches_the_native_struct()
     {
-        // TF_INPUTPROCESSORPROFILE: 4 + 2 + pad2 + 16 + 16 + 16 + 8 (x64) = 64.
-        // A wrong size would corrupt the stack when the vtable slot writes
-        // through the out parameter.
-        Assert.Equal(64, Marshal.SizeOf<SwitchInterop.InputProfile>());
+        // TF_INPUTPROCESSORPROFILE: 4 + 2 + pad2 + 16 + 16 + 16 + 8 + 4 +
+        // pad4 + 8 + 4 + pad4 (x64) = 88. A wrong size would corrupt the stack
+        // when the vtable slot writes through the out parameter.
+        Assert.Equal(88, Marshal.SizeOf<SwitchInterop.InputProfile>());
     }
 
+    [Fact]
+    public void TargetHkl_prefers_avros_own_layout_for_the_same_langid()
+    {
+        static SwitchInterop.InputProfile Prof(IntPtr hkl, Guid clsid) => new()
+        {
+            ProfileType = 1,
+            Langid = 0x0845,
+            Clsid = clsid,
+            GuidProfile = SwitchInterop.ProfileAvro,
+            Hkl = hkl,
+        };
+        // An HKL's LOW word is the langid (the high word is the layout handle).
+        var scanned = new IntPtr(0x00010845);
+        // Avro active + its own same-langid layout wins.
+        Assert.Equal(new IntPtr(0x00020845),
+            TypingSelfTest.TargetHkl((0, Prof(new IntPtr(0x00020845), SwitchInterop.ClsidAvro)), scanned, 0x0845));
+        // A foreign-language or absent profile layout falls back to the scan.
+        Assert.Equal(scanned,
+            TypingSelfTest.TargetHkl((0, Prof(new IntPtr(0x00010409), SwitchInterop.ClsidAvro)), scanned, 0x0845));
+        Assert.Equal(scanned,
+            TypingSelfTest.TargetHkl((0, Prof(IntPtr.Zero, SwitchInterop.ClsidAvro)), scanned, 0x0845));
+        // Not Avro's profile (foreign CLSID or a failed read) is never trusted.
+        Assert.Equal(scanned,
+            TypingSelfTest.TargetHkl((0, Prof(new IntPtr(0x00020845), Guid.Empty)), scanned, 0x0845));
+        Assert.Equal(scanned,
+            TypingSelfTest.TargetHkl((-1, Prof(new IntPtr(0x00020845), SwitchInterop.ClsidAvro)), scanned, 0x0845));
+    }
 
     [Fact]
     public void NextStep_only_for_rows_that_need_attention()
@@ -324,5 +351,39 @@ public class TroubleshootChecksTests
         // No action when the row is healthy.
         Assert.Null(TroubleshootChecks.ActionFor("registration", Health.Status.Ok));
         Assert.Null(TroubleshootChecks.ActionFor("host", Health.Status.Ok));
+    }
+
+    // ---- #176: exact TSF profile + focused-child language switch --------
+
+    [Fact]
+    public void IsAvroProfile_requires_hr_ok_and_both_avro_guids()
+    {
+        var avro = new SwitchInterop.InputProfile
+        {
+            Clsid = SwitchInterop.ClsidAvro,
+            GuidProfile = SwitchInterop.ProfileAvro,
+            Langid = 0x0845,
+        };
+        Assert.True(SwitchInterop.IsAvroProfile((0, avro)));
+        Assert.False(SwitchInterop.IsAvroProfile((-1, avro))); // unreadable session
+        Assert.False(SwitchInterop.IsAvroProfile((0, avro with { Clsid = Guid.Empty })));
+        Assert.False(SwitchInterop.IsAvroProfile((0, avro with { GuidProfile = Guid.Empty })));
+        // A Bengali langid with a foreign profile is NOT Avro.
+        Assert.False(SwitchInterop.IsAvroProfile((0, new SwitchInterop.InputProfile
+        {
+            Clsid = Guid.NewGuid(),
+            GuidProfile = Guid.NewGuid(),
+            Langid = 0x0445,
+        })));
+    }
+
+    [Fact]
+    public void LanguageChangeTargets_includes_the_focused_child_when_distinct()
+    {
+        var top = new IntPtr(100);
+        var child = new IntPtr(200);
+        Assert.Equal(new[] { top }, SwitchInterop.LanguageChangeTargets(top, IntPtr.Zero));
+        Assert.Equal(new[] { top }, SwitchInterop.LanguageChangeTargets(top, top));
+        Assert.Equal(new[] { top, child }, SwitchInterop.LanguageChangeTargets(top, child));
     }
 }
