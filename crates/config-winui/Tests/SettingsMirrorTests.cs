@@ -2,6 +2,7 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using AvroKeyboardConfig.Core;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace AvroKeyboardConfig.Core.Tests;
 
@@ -10,6 +11,10 @@ namespace AvroKeyboardConfig.Core.Tests;
 /// lines skipped, everything after the FIRST `=` is the value.
 public class SettingsMirrorTests
 {
+    readonly ITestOutputHelper _output;
+
+    public SettingsMirrorTests(ITestOutputHelper output) => _output = output;
+
     static Dictionary<string, string> ParseLikeTheDll(string text)
     {
         var map = new Dictionary<string, string>();
@@ -130,10 +135,20 @@ public class SettingsMirrorTests
                 acl.SetOwner(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null));
                 info.SetAccessControl(acl);
             }
-            catch (Exception e) when (e is UnauthorizedAccessException or PrivilegeNotHeldException or IOException)
+            catch (Exception e) when (e is UnauthorizedAccessException or PrivilegeNotHeldException or IOException
+                or InvalidOperationException)
             {
-                // The machine refuses the owner change: the pure
-                // OwnerIsCurrentUser test still covers the decision.
+                // The machine refuses the owner change (measured on a
+                // non-elevated desktop: SetAccessControl throws
+                // InvalidOperationException "The security identifier is not
+                // allowed to be the owner of this object", HResult
+                // 0x80131509 with no inner exception - so the filter cannot
+                // narrow on a native error code). Swallow it ONLY when the
+                // owner provably did not change; anything else is a real
+                // failure. xunit 2.9 has no Assert.Skip, so the skipped
+                // assert is reported through the test output.
+                if (!Equals(info.GetAccessControl().GetOwner(typeof(SecurityIdentifier)), original)) throw;
+                _output.WriteLine($"skipped the refusal assert: cannot set a foreign owner here ({e.GetType().Name}: {e.Message})");
                 return;
             }
             Assert.False(SettingsMirror.PrepareDirectory(dir),
