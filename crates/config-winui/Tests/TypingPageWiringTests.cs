@@ -20,6 +20,46 @@ public class TypingPageWiringTests
                 xaml, StringComparison.Ordinal);
     }
 
+    /// The recovery array in RecoverExpanderLayout is hand-named, while the
+    /// ItemsHeader count test only counts tags. A fifth Typing section added
+    /// with its ItemsHeader (count bumped to 5) would keep both tests green
+    /// even though the recovery never touches it - that section would stay
+    /// broken after a cached re-entry. Compare the name sets exactly, both
+    /// directions: a missing section and a stale name both fail.
+    [Fact]
+    public void Recovery_covers_every_typing_section()
+    {
+        const string tag = "<settings:SettingsExpander x:Name=\"";
+        var xaml = Xaml();
+        var declared = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = xaml.IndexOf(tag, StringComparison.Ordinal);
+             i >= 0;
+             i = xaml.IndexOf(tag, i + tag.Length, StringComparison.Ordinal))
+        {
+            int start = i + tag.Length;
+            declared.Add(xaml[start..xaml.IndexOf('"', start)]);
+        }
+
+        Assert.NotEmpty(declared);
+
+        const string arrayStart = "foreach (var expander in new[] {";
+        var code = Code();
+        int at = code.IndexOf(arrayStart, StringComparison.Ordinal);
+        Assert.True(at >= 0, "recovery array not found in RecoverExpanderLayout");
+        int open = at + arrayStart.Length;
+        var recovered = new HashSet<string>(
+            code[open..code.IndexOf('}', open)]
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+            StringComparer.Ordinal);
+
+        Assert.True(
+            declared.SetEquals(recovered),
+            "recovery list differs from the XAML: only in XAML: "
+            + string.Join(", ", declared.Except(recovered).Order())
+            + "; only in recovery: "
+            + string.Join(", ", recovered.Except(declared).Order()));
+    }
+
     [Fact]
     public void Custom_chip_renders_the_catalog_string()
     {

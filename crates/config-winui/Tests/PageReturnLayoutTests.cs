@@ -8,11 +8,14 @@ namespace AvroKeyboardConfig.Core.Tests;
 /// Automation in an interactive run.
 public class PageReturnLayoutTests
 {
-    [Theory]
-    [InlineData(false, false)] // first visit: the normal first-load measure runs
-    [InlineData(true, true)]   // cached re-entry: the deferred recovery must run
-    public void Recovery_runs_only_on_a_re_entry(bool shownBefore, bool expected)
-        => Assert.Equal(expected, PageReturnLayout.NeedsRecovery(shownBefore));
+    /// The first visit lays out normally; only a cached re-entry recovers.
+    /// Pinned here because the wiring test only matches the call's source text.
+    [Fact]
+    public void Recovery_runs_only_on_a_re_entry()
+    {
+        Assert.False(PageReturnLayout.NeedsRecovery(false));
+        Assert.True(PageReturnLayout.NeedsRecovery(true));
+    }
 
     [Fact]
     public void Expanded_section_is_collapsed_then_re_expanded()
