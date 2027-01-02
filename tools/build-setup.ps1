@@ -97,6 +97,32 @@ foreach ($e in $expected) {
   }
 }
 
+# #151/#159: the setup window icon is a hard launch dependency, not
+# cosmetics. WixStdBA loads Window/@IconFile with LoadImage and aborts
+# before any window if the file cannot be loaded (thmutil.cpp), and the
+# WiX compiler cannot validate that runtime string against the BA payload
+# name - so renaming the asset, the payload, or the theme value would
+# compile clean and ship a setup.exe that dies on launch. Fail closed if
+# the three names drift apart (same discipline as the runtime pin above).
+$themeFile = if ($wxs -match 'ThemeFile="([^"]+)"') { $Matches[1] } else { $null }
+$themePath = if ($themeFile) { Join-Path $repo "crates\installer\wix\$themeFile" } else { $null }
+if (-not $themePath -or -not (Test-Path $themePath)) {
+  Write-Error "setup-bundle.wxs: ThemeFile '$themeFile' does not resolve under crates\installer\wix - refusing to build a bundle whose theme (and window icon) would be missing"
+  exit 1
+}
+$theme = Get-Content $themePath -Raw
+$windowIcon = if ($theme -match '<Window\b[^>]*\bIconFile="([^"]+)"') { $Matches[1] } else { $null }
+$payloadIcon = if ($wxs -match '<Payload\b[^>]*\bName="([^"]+)"') { $Matches[1] } else { $null }
+$sourceIcon = if ($wxs -match 'IconSourceFile="([^"]+)"') { ($Matches[1] -split '[/\\]')[-1] } else { $null }
+if (-not $windowIcon -or $windowIcon -ne $payloadIcon -or $windowIcon -ne $sourceIcon) {
+  Write-Error "setup window icon drift: theme IconFile='$windowIcon', BA Payload Name='$payloadIcon', Bundle IconSourceFile basename='$sourceIcon' must all match - WixStdBA aborts at launch if the icon file is missing"
+  exit 1
+}
+if (-not (Test-Path (Join-Path $repo "assets\$windowIcon"))) {
+  Write-Error "setup window icon asset missing: assets\$windowIcon (named by theme IconFile, BA payload, and IconSourceFile)"
+  exit 1
+}
+
 # license RTF: the MSI's WixUI_Minimal dialogs still use it (build-msi.ps1
 # generates it); the bundle switched to LicenseUrl, so nothing here needs it.
 
